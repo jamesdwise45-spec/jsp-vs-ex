@@ -1,0 +1,354 @@
+Patch 3015 (J-Stars, output only): the tick lock's concealment loop and fade are settings (default 60 ms / 64 ms), and an AUDIO_REC_MIX recorder.
+
+- AUDIO_LOCK_CONCEAL_LOOP_MS (default 60, clamped to 5..80): the length of the loop that conceals a short stall (patch 3007 looped the last 15 ms).
+  AUDIO_LOCK_CONCEAL_DECAY_MS (default 64, clamped to 10..200): the time constant of the loop's fading gain (3007: 50). Unset or empty: the default;
+  out of range or not a number: the nearest limit. Read once, with the other AUDIO_LOCK_* settings, at the first lock; one
+  "[audio-lock] concealment: N ms loop, gain time constant M ms" line then. AUDIO_LOCK_CONCEAL_MS (the 150 ms after which concealment is silence)
+  keeps its meaning.
+- AUDIO_LOCK_CONCEAL_LOOP_MS=15 AUDIO_LOCK_CONCEAL_DECAY_MS=50 is 3007's concealment bit for bit (the test compares it with a transcription of that
+  code, and a replay of a real fight's recording gave byte-identical output to the build before this patch).
+- Why: a 15 ms loop repeats at ~67 Hz, so a stall sounds like a buzz; loops of 50 ms and more do not sound pitched, and 64 ms is the time constant
+  Dolphin's audio uses. The loop's content does not change the timing: on that replay the gaps and the concealed time are the same for every loop
+  length (28 gaps, 3827 ms). An earlier compile-time 60 ms build counted 25 and 2304 ms only because it could not conceal until a whole loop and
+  its seam (62 ms) had been played, so the fight's start went silent.
+- The history ring now holds the longest loop (80 ms + the 2 ms seam). Concealment still starts once LK_H frames (17 ms, as before) have been
+  played, or the loop's own frames for a shorter loop; until a longer loop's worth has been played (a lock's first ~60 ms) it loops what there is.
+- The seam crossfade (LK_X, 2 ms at both ends of the loop) and the crossfade back into the real block (LK_F) are unchanged.
+- AUDIO_REC_MIX=<file> (diagnostic, off unless set; moved here from a local work copy): the lock's input as it comes, for an offline replay
+  harness. Per mixed, unmuted block that reaches lk_submit_block with a device open, one record: 4 little-endian f32 (ms since the first record;
+  1.0 if the block is the first of a burst, else 0.0; the published time-sync stretch g_ps3_audio_lock_stretch_us in us; the device level before
+  the block in ms), then the block (CELL_AUDIO_BLOCK_SAMPLES = 256 stereo f32 frames, interleaved L R). No file header; one file for the run
+  (every lock in it); flushed at each lock's end. Record size 16 + 2048 bytes.
+- Test: test_audio_lock_race.c part 9 (the settings, their clamps, 15 / 50 against the transcription, a lock's start, the recorder's records).
+- Guest-visible behaviour (blocks mixed, read index, notify events) does not change.
+
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+index 3a08a2a..bb2980c 100644
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -858,14 +858,40 @@ static int audio_lock_step(void (*output)(void))
+  *  - nothing is dropped while it can be avoided: a block that does not fit is time-compressed into the room left (counted), only under half a block of
+  *    room is it dropped (counted);
+  *  - concealment instead of silence: when the device level falls under AUDIO_LOCK_LOW_MS (default 12) between ticks, the last 15 ms played are looped
+- *    with crossfaded seams and a decaying gain (AUDIO_LOCK_CONCEAL_MS, default 150, after which it is silence), and the next real block crossfades in;
++ *    with crossfaded seams and a decaying gain (AUDIO_LOCK_CONCEAL_MS, default 150, after which it is silence), and the next real block crossfades in
++ *    (patch 3015: the loop's length and the gain's time constant are settings, AUDIO_LOCK_CONCEAL_LOOP_MS / AUDIO_LOCK_CONCEAL_DECAY_MS);
+  *  - counters: one "[audio-lock]" line when the lock ends (every ~5 s with AUDIO_LOCK_LOG=1, also with the smoothing off).
+  * Output only: blocks mixed, read index and notify events are exactly as in 3005 (determinism untouched); the mix thread never waits on the device. */
+ static int lk_env(const char* e, int def) { return (e && *e) ? atoi(e) : def; }
+ #define LK_N   CELL_AUDIO_BLOCK_SAMPLES
+-#define LK_L   720                 /* concealment loop: 15 ms */
++#define LK_L   720                 /* concealment loop: 15 ms (patch 3015: the least a longer loop starts with; the loop is s_lk_loop) */
+ #define LK_X   96                  /* its seam crossfade: 2 ms */
+-#define LK_H   (LK_L + LK_X)       /* history kept: the loop and the frames before it */
++#define LK_H   (LK_L + LK_X)       /* history kept: the loop and the frames before it (patch 3015: the least history concealment needs) */
++/* J-Stars patch 3015 (AUDIO_LOCK_CONCEAL_LOOP_MS=15 AUDIO_LOCK_CONCEAL_DECAY_MS=50 is the sound before it, bit for bit): the concealment's loop
++ * length and the time constant of its fading gain, read once with the other settings. A 15 ms loop repeats at ~67 Hz, which a stall makes a buzz;
++ * 50 ms and more does not sound pitched. On a real fight's replay (AUDIO_REC_MIX, below) 60 ms with 64 ms gave 25 gaps and 2304 ms concealed,
++ * 15 ms with 50 ms 28 gaps and 3827 ms. The history holds the longest loop; until a longer loop's worth has been played (a lock's first ~60 ms)
++ * concealment loops what there is, never less than LK_L (as before), so a fight's start is not left silent. */
++#define LK_LOOP_MIN_MS  5
++#define LK_LOOP_MAX_MS  80
++#define LK_LOOP_DEF_MS  60
++#define LK_DECAY_MIN_MS 10
++#define LK_DECAY_MAX_MS 200
++#define LK_DECAY_DEF_MS 64
++#define LK_LMAX (LK_LOOP_MAX_MS * (CELL_AUDIO_SAMPLE_RATE / 1000))
++#define LK_HMAX (LK_LMAX + LK_X)   /* the history kept: the longest loop and the frames before it */
++_Static_assert(LK_LOOP_MIN_MS * (CELL_AUDIO_SAMPLE_RATE / 1000) >= 2 * LK_X && LK_LMAX >= LK_L, "a loop holds its seam crossfades; the history holds LK_L");
++static int   s_lk_loop_ms = LK_LOOP_DEF_MS, s_lk_decay_ms = LK_DECAY_DEF_MS;
++static int   s_lk_loop = LK_LOOP_DEF_MS * (CELL_AUDIO_SAMPLE_RATE / 1000), s_lk_conc_l = LK_L;   /* frames: the loop setting, the running concealment's loop */
++static float s_lk_decay_frames = LK_DECAY_DEF_MS * (CELL_AUDIO_SAMPLE_RATE / 1000);
++static int lk_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
++static void lk_conc_settings(void)   /* patch 3015: unset or empty = the default; out of range = the nearest limit */
++{
++    s_lk_loop_ms = lk_clamp(lk_env(getenv("AUDIO_LOCK_CONCEAL_LOOP_MS"), LK_LOOP_DEF_MS), LK_LOOP_MIN_MS, LK_LOOP_MAX_MS);
++    s_lk_decay_ms = lk_clamp(lk_env(getenv("AUDIO_LOCK_CONCEAL_DECAY_MS"), LK_DECAY_DEF_MS), LK_DECAY_MIN_MS, LK_DECAY_MAX_MS);
++    s_lk_loop = s_lk_loop_ms * (CELL_AUDIO_SAMPLE_RATE / 1000);
++    s_lk_decay_frames = (float)(s_lk_decay_ms * (CELL_AUDIO_SAMPLE_RATE / 1000));   /* exact: 50 ms is the 50.0f * 48 of before */
++}
+ #define LK_F   128                 /* crossfade into the first real block after concealment */
+ #define LK_OUTMAX (LK_N * 2 + 16)
+ /* J-Stars patch 3008 (AUDIO_LOCK_FF=0 turns it off): feed-forward of the time-sync stretch. The peer that is ahead makes each tick period longer by up
+@@ -885,8 +911,8 @@ static int    s_lk_smooth = -1, s_lk_cushion_ms = 50, s_lk_drc = 4, s_lk_log = 0
+ static int    s_lk_active = 0, s_lk_burst = 1, s_lk_have_last = 0;
+ static float  s_lk_out[LK_OUTMAX * 2], s_lk_tmp[LK_OUTMAX * 2], s_lk_fill[LK_N * 2];
+ static float  s_lk_prev[2]; static double s_lk_pos = 0.0, s_lk_ema = -1.0, s_lk_skew = 0.0;
+-static float  s_lk_ring[LK_H * 2]; static unsigned long long s_lk_ring_w = 0;   /* the last LK_H frames sent */
+-static float  s_lk_seg[LK_H * 2]; static int s_lk_conc = 0, s_lk_conc_p = 0, s_lk_conc_first = 0; static long s_lk_conc_t = 0;
++static float  s_lk_ring[LK_HMAX * 2]; static unsigned long long s_lk_ring_w = 0;   /* the last LK_HMAX frames sent (patch 3015) */
++static float  s_lk_seg[LK_HMAX * 2]; static int s_lk_conc = 0, s_lk_conc_p = 0, s_lk_conc_first = 0; static long s_lk_conc_t = 0;
+ static unsigned long long s_lk_blocks, s_lk_dry, s_lk_conceals, s_lk_conc_frames, s_lk_long_gaps, s_lk_drops, s_lk_squeezed, s_lk_bursts;
+ static double s_lk_trough_sum, s_lk_skew_min, s_lk_skew_max; static long s_lk_trough_min = -1;
+ /* J-Stars patch 3009 (AUDIO_LOCK_SLOW_MIN=0 or 100 turns it off): slow pace. When a PC cannot hold 30 fps the whole lockstep fight runs slower (test8:
+@@ -969,6 +995,11 @@ static double s_lk_eng_lo = 1.0;                             /* the lowest rate
+ static int    s_lk_q_n = 0, s_lk_q_eng = 0; static unsigned long long s_lk_q_entries;
+ static double s_lk_q_r[LK_Q_WIN], s_lk_q_long[LK_Q_WIN];      /* the last complete quick buckets' rates and longest ticks (ms), newest first */
+ static double s_lk_q_longest = 0.0, s_lk_burst_t = -1.0, s_lk_burst_lvl = 0.0;
++/* J-Stars patch 3015 (diagnostic, off by default): AUDIO_REC_MIX=<file> records the lock's input as it comes, so an offline harness can replay a real
++ * fight's sound and timing through any version of this output. Per mixed, unmuted block that reaches lk_submit_block with a device: 4 f32 (ms since
++ * the first record, 1 if the block is a burst's first else 0, the published time-sync stretch in us, the device level before the block in ms),
++ * then the block (LK_N stereo f32 frames, interleaved). Little-endian, no file header; one file for the whole run (every lock in it). */
++static FILE* s_lk_rec_mix = (FILE*)-1; static double s_lk_rec_t0 = -1.0;   /* -1 = AUDIO_REC_MIX not read yet; a float ms keeps 0.1 ms over ~20 min */
+ static double s_lk_gap_t = -1.0, s_lk_gap_since = 0.0, s_lk_gap_lvl = 0.0;   /* the gap being concealed: when, ms since the burst, level before it */
+ static lk_slow_mark s_lk_q[LK_Q_WIN + 1];                    /* patch 3010: the start of the quick bucket being filled [0] and of the ones before it */
+ /* patch 3012: the fast pace (see lk_slow_burst) */
+@@ -1224,6 +1255,8 @@ static void lk_begin(void)
+         s_lk_drc_boost = lk_env(getenv("AUDIO_LOCK_DRC_BOOST"), 16); if (s_lk_drc_boost < 0) s_lk_drc_boost = 0; if (s_lk_drc_boost > 20) s_lk_drc_boost = 20;
+         s_lk_stretch = lk_env(getenv("AUDIO_LOCK_STRETCH"), 1) != 0;   /* patch 3011 */
+         s_lk_fast = lk_env(getenv("AUDIO_LOCK_FAST"), 1) != 0;         /* patch 3012 */
++        lk_conc_settings();                                            /* patch 3015 */
++        fprintf(stderr, "[audio-lock] concealment: %d ms loop, gain time constant %d ms\n", s_lk_loop_ms, s_lk_decay_ms);
+     }
+     s_lk_active = 1; s_lk_burst = 1; s_lk_have_last = 0; s_lk_pos = 0.0; s_lk_ema = -1.0; s_lk_skew = 0.0; s_lk_ring_w = 0; s_lk_conc = 0;
+     s_lk_blocks = s_lk_dry = s_lk_conceals = s_lk_conc_frames = s_lk_long_gaps = s_lk_drops = s_lk_squeezed = s_lk_bursts = 0;
+@@ -1272,30 +1305,31 @@ static void lk_report(const char* why)
+             s_lk_fast_bursts, s_lk_fast_ms / 1000.0, s_lk_fast_lo, !s_lk_smooth ? "off (smoothing off)" : !s_lk_stretch ? "off (needs the stretch)" : !s_lk_slow_min ? "off (AUDIO_LOCK_SLOW_MIN=0)"
+                                                 : s_lk_fast ? "on" : "off (AUDIO_LOCK_FAST=0)");
+ }
+-static void lk_end(void) { if (!s_lk_active) return; s_lk_active = 0; lk_report("lock ended"); }
++static void lk_end(void) { if (!s_lk_active) return; s_lk_active = 0; lk_report("lock ended"); if (s_lk_rec_mix && s_lk_rec_mix != (FILE*)-1) fflush(s_lk_rec_mix); }
+ static void lk_send(const float* f, u32 n)   /* to the device, and into the history */
+ {
+     audio_backend_submit(f, n);
+-    for (u32 i = 0; i < n; i++) { const u32 w = (u32)(s_lk_ring_w++ % LK_H); s_lk_ring[w * 2] = f[i * 2]; s_lk_ring[w * 2 + 1] = f[i * 2 + 1]; }
++    for (u32 i = 0; i < n; i++) { const u32 w = (u32)(s_lk_ring_w++ % LK_HMAX); s_lk_ring[w * 2] = f[i * 2]; s_lk_ring[w * 2 + 1] = f[i * 2 + 1]; }
+     s_lk_have_last = 1;
+ }
+-/* One concealment frame: the loop over the history snapshot (seg[0..X) the frames before the loop, seg[X..H) the loop, seg[H-1] the last frame played). */
++/* One concealment frame: the loop over the history snapshot (seg[0..X) the frames before the loop, seg[X..X+L) the loop, seg[X+L-1] the last frame
++ * played; L = s_lk_conc_l, patch 3015). */
+ static void lk_conc_frame(float* o)
+ {
+-    float v[2];
++    float v[2]; const int L = s_lk_conc_l;
+     if (s_lk_conc_first) {   /* the first X frames: from the time-reversed end (continuous with the last frame played) into the loop */
+         const int j = s_lk_conc_p; const float w = (float)j / LK_X;
+-        for (int c = 0; c < 2; c++) v[c] = s_lk_seg[(LK_H - 1 - j) * 2 + c] * (1.0f - w) + s_lk_seg[(LK_X + j) * 2 + c] * w;
++        for (int c = 0; c < 2; c++) v[c] = s_lk_seg[(L + LK_X - 1 - j) * 2 + c] * (1.0f - w) + s_lk_seg[(LK_X + j) * 2 + c] * w;
+         if (++s_lk_conc_p == LK_X) { s_lk_conc_first = 0; s_lk_conc_p = LK_X; }
+     } else {
+         const int p = s_lk_conc_p;
+-        if (p < LK_L - LK_X) for (int c = 0; c < 2; c++) v[c] = s_lk_seg[(LK_X + p) * 2 + c];
+-        else { const int j = p - (LK_L - LK_X); const float w = (float)j / LK_X;   /* the loop's end crossfades into the frames before its start */
++        if (p < L - LK_X) for (int c = 0; c < 2; c++) v[c] = s_lk_seg[(LK_X + p) * 2 + c];
++        else { const int j = p - (L - LK_X); const float w = (float)j / LK_X;   /* the loop's end crossfades into the frames before its start */
+                for (int c = 0; c < 2; c++) v[c] = s_lk_seg[(LK_X + p) * 2 + c] * (1.0f - w) + s_lk_seg[j * 2 + c] * w; }
+-        if (++s_lk_conc_p == LK_L) s_lk_conc_p = 0;
++        if (++s_lk_conc_p == L) s_lk_conc_p = 0;
+     }
+     const long lim = (long)s_lk_conceal_ms * (CELL_AUDIO_SAMPLE_RATE / 1000);
+-    const float g = s_lk_conc_t >= lim ? 0.0f : expf(-(float)s_lk_conc_t / (50.0f * (CELL_AUDIO_SAMPLE_RATE / 1000)));   /* -8.7 dB per 50 ms */
++    const float g = s_lk_conc_t >= lim ? 0.0f : expf(-(float)s_lk_conc_t / s_lk_decay_frames);   /* -8.7 dB per AUDIO_LOCK_CONCEAL_DECAY_MS (3015) */
+     o[0] = v[0] * g; o[1] = v[1] * g; s_lk_conc_t++;
+ }
+ static void lk_conc_start(void)
+@@ -1303,7 +1337,11 @@ static void lk_conc_start(void)
+     if (s_lk_refill) {   /* patch 3010: for the gap line */
+         s_lk_gap_t = lk_now_ms(); s_lk_gap_since = s_lk_burst_t < 0 ? -1.0 : s_lk_gap_t - s_lk_burst_t; s_lk_gap_lvl = s_lk_burst_lvl;
+     }
+-    for (int i = 0; i < LK_H; i++) { const u32 r = (u32)((s_lk_ring_w - LK_H + i) % LK_H); s_lk_seg[i * 2] = s_lk_ring[r * 2]; s_lk_seg[i * 2 + 1] = s_lk_ring[r * 2 + 1]; }
++    /* patch 3015: the loop setting, or what the lock has played if that is less (lk_idle_tail waits for LK_H frames, or a shorter loop's) */
++    const unsigned long long have = s_lk_ring_w - LK_X;
++    s_lk_conc_l = have < (unsigned long long)s_lk_loop ? (int)have : s_lk_loop;
++    const int h = s_lk_conc_l + LK_X;
++    for (int i = 0; i < h; i++) { const u32 r = (u32)((s_lk_ring_w - h + i) % LK_HMAX); s_lk_seg[i * 2] = s_lk_ring[r * 2]; s_lk_seg[i * 2 + 1] = s_lk_ring[r * 2 + 1]; }
+     s_lk_conc = 1; s_lk_conc_first = 1; s_lk_conc_p = 0; s_lk_conc_t = 0; s_lk_conceals++;
+ }
+ static void lk_conc_stop(void)
+@@ -1323,7 +1361,7 @@ static void lk_conc_stop(void)
+ /* Idle between ticks (every ~2 ms): keep the device over the low-water mark with concealment while no real block comes. */
+ static void lk_idle_tail(void)
+ {
+-    if (!s_lk_smooth || s_lk_ring_w < LK_H) return;
++    if (!s_lk_smooth || s_lk_ring_w < (unsigned long long)(s_lk_loop < LK_L ? s_lk_loop : LK_L) + LK_X) return;   /* patch 3015: a short loop needs less */
+     /* the room first: it may take over a re-opened device (wasapi_service_reopen), and the capacity must be that device's */
+     int rm = audio_backend_room();
+     const int cap = lk_cap_frames();
+@@ -1347,6 +1385,13 @@ static void lk_submit_block(void)
+     const int rm = audio_backend_room(), cap = lk_cap_frames();   /* the room first: it may take over a re-opened device, and cap must be that one's */
+     if (rm < 0 || cap <= 0) { audio_backend_submit(s_mix_buffer, LK_N); s_lk_burst = 0; return; }   /* no device: as before */
+     const int level = cap - rm, cushion = lk_cushion_frames();
++    if (s_lk_rec_mix == (FILE*)-1) { const char* e = getenv("AUDIO_REC_MIX"); s_lk_rec_mix = e && *e ? fopen(e, "wb") : NULL; }   /* patch 3015 */
++    if (s_lk_rec_mix) {
++        const double now = lk_now_ms(); if (s_lk_rec_t0 < 0) s_lk_rec_t0 = now;
++        const float hd[4] = { (float)(now - s_lk_rec_t0), (float)s_lk_burst, (float)__atomic_load_n(&g_ps3_audio_lock_stretch_us, __ATOMIC_RELAXED),
++                              (float)(level / (CELL_AUDIO_SAMPLE_RATE / 1000.0)) };
++        fwrite(hd, sizeof hd, 1, s_lk_rec_mix); fwrite(s_mix_buffer, sizeof(float) * 2, LK_N, s_lk_rec_mix);
++    }
+     if (s_lk_burst) {   /* the first block after an idle wait: the level now is the low point before this tick's burst */
+         s_lk_burst = 0; s_lk_bursts++; s_lk_trough_sum += level; if (s_lk_trough_min < 0 || level < s_lk_trough_min) s_lk_trough_min = level;
+         if (level == 0 && s_lk_have_last && !s_lk_conc) s_lk_dry++;
+diff --git a/libs/audio/tests/test_audio_lock_race.c b/libs/audio/tests/test_audio_lock_race.c
+index 89fc772..ef50b57 100644
+--- a/libs/audio/tests/test_audio_lock_race.c
++++ b/libs/audio/tests/test_audio_lock_race.c
+@@ -25,7 +25,15 @@
+  *    chirp at rates 0.6 (slow pace), 1/1.0625 (refill) and 1.032 (over the cushion): the pitch stays (the linear resampler of 3010 shifts it), no
+  *    click (the largest sample-to-sample step stays near the signal's own), the sine stays pure (Goertzel), the length is the input / rate; the
+  *    CPU per burst; and parts 6's fights again with it on. Parts 1-6 run with it off (AUDIO_LOCK_STRETCH=0), so their numbers are 3010's.
+- *    AUDIO_LOCK_WAV_DIR=dir: also writes a test signal (an arpeggio, a chirp and clicks) before and after both rates, linear and WSOLA, as WAVs. */
++ *    AUDIO_LOCK_WAV_DIR=dir: also writes a test signal (an arpeggio, a chirp and clicks) before and after both rates, linear and WSOLA, as WAVs.
++ * 8. patch 3012: the fast pace (see part 8 below).
++ * 9. patch 3015: the concealment settings. Through the real lk_submit_block / lk_idle_tail on a recording fake device, the concealment frames are
++ *    compared bit for bit with a transcription of the pre-3015 concealment over the same history: AUDIO_LOCK_CONCEAL_LOOP_MS=15 with
++ *    AUDIO_LOCK_CONCEAL_DECAY_MS=50 is that code exactly; the defaults (60 / 64), 40 / 100 and the largest loop are the same algorithm with that loop and
++ *    time constant (and differ from 15 / 50); the clamps (5..80, 10..200; unset or empty = the default); a lock's start with less history than the
++ *    loop loops what there is (never silence once LK_H frames were played; before that, as before, no concealment). And the AUDIO_REC_MIX recorder:
++ *    one record per block, 4 floats (ms, burst flag, stretch us, level ms) and the block, as the replay harness reads it.
++ *    Parts 1-8 run with the default concealment: its content never changes the timing, so their counts are the same as with 15 / 50. */
+ #include "../cellAudio.c"
+ #include <assert.h>
+ 
+@@ -662,6 +670,142 @@ static void test_fast_pace(void)
+     }
+ }
+ 
++/* ---- 9. patch 3015: the concealment settings ---- */
++/* The pre-3015 concealment (patch 3007), transcribed, with the loop L and the gain's time constant as parameters: frame t of a gap over the history
++ * h (the last L + LK_X frames sent). After the first LK_X frames the loop position is t % L. */
++static void ref_conc(const float* h, int L, float decay, long n, float* out)
++{
++    const long lim = (long)s_lk_conceal_ms * (CELL_AUDIO_SAMPLE_RATE / 1000);
++    for (long t = 0; t < n; t++) {
++        float v[2];
++        if (t < LK_X) { const int j = (int)t; const float w = (float)j / LK_X;
++            for (int c = 0; c < 2; c++) v[c] = h[(L + LK_X - 1 - j) * 2 + c] * (1.0f - w) + h[(LK_X + j) * 2 + c] * w; }
++        else { const int p = (int)(t % L);
++            if (p < L - LK_X) for (int c = 0; c < 2; c++) v[c] = h[(LK_X + p) * 2 + c];
++            else { const int j = p - (L - LK_X); const float w = (float)j / LK_X;
++                   for (int c = 0; c < 2; c++) v[c] = h[(LK_X + p) * 2 + c] * (1.0f - w) + h[j * 2 + c] * w; } }
++        const float g = t >= lim ? 0.0f : expf(-(float)t / decay);
++        out[t * 2] = v[0] * g; out[t * 2 + 1] = v[1] * g;
++    }
++}
++static void set_conc_env(const char* loop, const char* decay)   /* NULL = unset */
++{
++    char b[96];
++    snprintf(b, sizeof b, "AUDIO_LOCK_CONCEAL_LOOP_MS=%s", loop ? loop : ""); _putenv(b);
++    snprintf(b, sizeof b, "AUDIO_LOCK_CONCEAL_DECAY_MS=%s", decay ? decay : ""); _putenv(b);
++    lk_conc_settings();
++}
++static void noise_block(int k)   /* a tone with noise, the channels different: no two windows of it alike */
++{
++    for (int i = 0; i < CELL_AUDIO_BLOCK_SAMPLES; i++) {
++        s_mix_buffer[i * 2] = 0.4f * sinf((k * 256 + i) * 0.0576f) + 0.2f * (float)(prnd() - 0.5);
++        s_mix_buffer[i * 2 + 1] = 0.3f * sinf((k * 256 + i) * 0.0213f) + 0.2f * (float)(prnd() - 0.5);
++    }
++}
++static float s_ref[48000 * 2];
++/* `blocks` blocks of noise_block through lk_submit_block, the device runs dry, then ~240 ms of lk_idle_tail; the concealment's frames are
++ * compared with ref_conc(L, decay) over the frames sent before it. Returns 1 if they are equal bit for bit (-1: no concealment at all). */
++static size_t s_conc_n0;   /* the frames sent before the last run_conc's gap (its concealment is s_rec[s_conc_n0..]) */
++static int run_conc(int blocks, int L, float decay, int* conc_l, long* nconc)   /* L = 0: the loop the code took */
++{
++    static fake_dev d;
++    fake_init(&d, 14400); wasapi_dev w = fake_wasapi(&d, 60); wasapi_adopt(&w);
++    ps3r_audio_dev_opened(&s_wasapi_st, GetTickCount64() + 3600 * 1000ull);
++    d.rec = s_rec; d.rec_n = 0; d.rec_max = sizeof s_rec / sizeof s_rec[0] / 2;
++    lk_begin(); s_prng = 777;
++    for (int k = 0; k < blocks; k++) { s_lk_burst = k % 6 == 0; noise_block(k); lk_submit_block(); }
++    const size_t n0 = d.rec_n; d.padding = 0;   /* a late tick: the device ran dry */
++    for (int i = 0; i < 240; i++) { lk_idle_tail(); play(&d, 48); }
++    const long n = (long)(d.rec_n - n0);
++    *conc_l = s_lk_conc ? s_lk_conc_l : 0; *nconc = n;
++    const int conc = s_lk_conc;
++    lk_end(); d.rec = NULL; s_conc_n0 = n0;
++    if (!conc) { CHECK(n == 0); return -1; }
++    if (L == 0) L = *conc_l;
++    CHECK(s_lk_conceals == 1 && n >= 150 * 48 && n <= 48000 && n0 >= (size_t)(L + LK_X));
++    ref_conc(s_rec + (n0 - L - LK_X) * 2, L, decay, n, s_ref);
++    return memcmp(s_rec + n0 * 2, s_ref, (size_t)n * 2 * sizeof(float)) == 0;
++}
++static void test_conceal_settings(void)
++{
++    int cl; long n;
++    /* the clamps, unset and empty */
++    set_conc_env(NULL, NULL); CHECK(s_lk_loop_ms == 60 && s_lk_decay_ms == 64 && s_lk_loop == 2880 && s_lk_decay_frames == 3072.0f);
++    set_conc_env("15", "50"); CHECK(s_lk_loop_ms == 15 && s_lk_decay_ms == 50 && s_lk_loop == LK_L && s_lk_decay_frames == 50.0f * (CELL_AUDIO_SAMPLE_RATE / 1000));
++    set_conc_env("4", "9");     CHECK(s_lk_loop_ms == 5 && s_lk_decay_ms == 10);
++    set_conc_env("0", "-5");    CHECK(s_lk_loop_ms == 5 && s_lk_decay_ms == 10);
++    set_conc_env("abc", "x");   CHECK(s_lk_loop_ms == 5 && s_lk_decay_ms == 10);   /* not a number: atoi's 0, the lower limit */
++    set_conc_env("81", "201");  CHECK(s_lk_loop_ms == 80 && s_lk_decay_ms == 200);
++    set_conc_env("1000", "99999"); CHECK(s_lk_loop_ms == 80 && s_lk_decay_ms == 200 && s_lk_loop == LK_LMAX);
++    set_conc_env("5", "10");    CHECK(s_lk_loop_ms == 5 && s_lk_decay_ms == 10);
++    set_conc_env("80", "200");  CHECK(s_lk_loop_ms == 80 && s_lk_decay_ms == 200);
++    /* 15 / 50 is the pre-3015 concealment bit for bit (LK_L, 50.0f * 48 as that code had it) */
++    set_conc_env("15", "50");
++    CHECK(run_conc(30, LK_L, 50.0f * (CELL_AUDIO_SAMPLE_RATE / 1000), &cl, &n) == 1 && cl == LK_L);
++    printf("concealment 15 ms / 50 ms: %ld frames, the pre-3015 concealment bit for bit\n", n);
++    /* the defaults: a 60 ms loop, 64 ms; not the 15 / 50 sound */
++    set_conc_env(NULL, NULL);
++    CHECK(run_conc(30, 2880, 3072.0f, &cl, &n) == 1 && cl == 2880);
++    CHECK(run_conc(30, LK_L, 50.0f * 48, &cl, &n) == 0);
++    CHECK(run_conc(30, 2880, 2400.0f, &cl, &n) == 0 && run_conc(30, LK_L, 3072.0f, &cl, &n) == 0);   /* both settings matter */
++    printf("concealment default (60 ms / 64 ms): %ld frames, the same algorithm with that loop and gain; differs from 15 / 50\n", n);
++    set_conc_env("40", "100"); CHECK(run_conc(30, 1920, 4800.0f, &cl, &n) == 1 && cl == 1920);
++    set_conc_env("1000", "5");  CHECK(run_conc(30, LK_LMAX, 480.0f, &cl, &n) == 1 && cl == LK_LMAX);   /* the history holds the largest loop */
++    set_conc_env("5", "200");   CHECK(run_conc(30, 240, 9600.0f, &cl, &n) == 1 && cl == 240);
++    /* what the settings mean, apart from the transcription: decay 100 ms, loop 40 ms: frame 4800 (100 ms) is in the loop's plain part at 960, and
++     * its gain is 1/e; frame 4800 + 1920 is the same source frame one loop later */
++    set_conc_env("40", "100"); CHECK(run_conc(30, 1920, 4800.0f, &cl, &n) == 1);
++    { const float* h = s_rec + (s_conc_n0 - 1920 - LK_X) * 2; const float* o = s_rec + s_conc_n0 * 2;
++      for (int c = 0; c < 2; c++) {
++          CHECK(fabsf(o[4800 * 2 + c] - h[(LK_X + 960) * 2 + c] * 0.36787944f) <= 1e-5f);
++          CHECK(fabsf(o[(4800 + 1920) * 2 + c] - h[(LK_X + 960) * 2 + c] * expf(-6720.0f / 4800.0f)) <= 1e-5f);
++      } }
++    /* a lock's start: less history than the loop. 3 blocks (under LK_H frames): no concealment, as before; 5 blocks: the loop is what was played */
++    set_conc_env(NULL, NULL);
++    CHECK(run_conc(3, 2880, 3072.0f, &cl, &n) == -1);
++    CHECK(run_conc(5, 0, 3072.0f, &cl, &n) == 1);
++    CHECK(cl >= LK_L && cl < 2880 && (size_t)cl == s_conc_n0 - LK_X);   /* all that was played, less the seam's frames before the loop */
++    { double e = 0.0; for (int i = 0; i < 15 * 48; i++) e += (double)s_ref[i * 2] * s_ref[i * 2]; CHECK(e / (15 * 48) > 0.01); }   /* not silence */
++    printf("concealment at a lock's start: under %d frames played none (as before), 5 blocks played: a %d-frame loop of them (setting 2880)\n", LK_H, cl);
++    set_conc_env("15", "50"); CHECK(run_conc(5, LK_L, 2400.0f, &cl, &n) == 1 && cl == LK_L);   /* 15 ms: as before there too */
++    set_conc_env("5", "50");  CHECK(run_conc(2, 240, 2400.0f, &cl, &n) == 1 && cl == 240);       /* a 5 ms loop needs only its own 7 ms */
++    set_conc_env(NULL, NULL);
++}
++static void test_rec_mix(void)   /* patch 3015: the AUDIO_REC_MIX recorder's records */
++{
++    char dir[MAX_PATH], path[MAX_PATH + 32], env[MAX_PATH + 48];
++    CHECK(GetTempPathA(MAX_PATH, dir) > 0);
++    snprintf(path, sizeof path, "%sjsp_rec_mix_%lu.mix", dir, (unsigned long)GetCurrentProcessId());
++    snprintf(env, sizeof env, "AUDIO_REC_MIX=%s", path); _putenv(env);
++    s_lk_rec_mix = (FILE*)-1; s_lk_rec_t0 = -1.0;   /* read the variable again */
++    static fake_dev d;
++    fake_init(&d, 14400); wasapi_dev w = fake_wasapi(&d, 60); wasapi_adopt(&w);
++    ps3r_audio_dev_opened(&s_wasapi_st, GetTickCount64() + 3600 * 1000ull);
++    lk_begin(); s_lk_test_ms = 100.0; s_prng = 5;
++    for (int k = 0; k < 12; k++) {
++        s_lk_burst = k % 6 == 0; g_ps3_audio_lock_stretch_us = k < 6 ? 0 : 1500; noise_block(k);
++        lk_submit_block(); s_lk_test_ms += 5.0; play(&d, 96);
++    }
++    lk_end(); s_lk_test_ms = -1.0; g_ps3_audio_lock_stretch_us = 0;
++    CHECK(s_lk_rec_mix && s_lk_rec_mix != (FILE*)-1); fclose(s_lk_rec_mix); s_lk_rec_mix = NULL;
++    _putenv("AUDIO_REC_MIX=");
++    FILE* f = fopen(path, "rb"); CHECK(f);
++    float hd[4]; static float blk[CELL_AUDIO_BLOCK_SAMPLES * 2]; int recs = 0; float lvl_prev = -1.0f;
++    s_prng = 5;
++    while (fread(hd, sizeof hd, 1, f) == 1) {
++        CHECK(fread(blk, sizeof(float) * 2, CELL_AUDIO_BLOCK_SAMPLES, f) == CELL_AUDIO_BLOCK_SAMPLES);
++        CHECK(fabsf(hd[0] - 5.0f * recs) < 1e-3f);                        /* ms since the first record */
++        CHECK(hd[1] == (recs % 6 == 0 ? 1.0f : 0.0f));                    /* the burst flag */
++        CHECK(hd[2] == (recs < 6 ? 0.0f : 1500.0f));                      /* the stretch, us */
++        CHECK(hd[3] >= 0.0f && hd[3] <= 300.0f && (recs == 0 ? hd[3] == 0.0f : 1));   /* the level in ms (the first block: an empty device) */
++        noise_block(recs); CHECK(memcmp(blk, s_mix_buffer, sizeof blk) == 0);   /* the block as mixed */
++        lvl_prev = hd[3]; recs++;
++    }
++    fclose(f); remove(path);
++    CHECK(recs == 12);
++    printf("AUDIO_REC_MIX: %d records of 4 floats + %d stereo frames, last level %.1f ms\n", recs, CELL_AUDIO_BLOCK_SAMPLES, lvl_prev);
++}
++
+ int main(int argc, char** argv)
+ {
+     vm_base = (uint8_t*)VirtualAlloc(NULL, 0x100000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+@@ -675,6 +819,8 @@ int main(int argc, char** argv)
+     test_refill();
+     test_time_stretch();
+     test_fast_pace();   /* patch 3012 */
++    test_conceal_settings();   /* patch 3015 */
++    test_rec_mix();            /* patch 3015 */
+     puts("audio lock: all passed");
+     return 0;
+ }
