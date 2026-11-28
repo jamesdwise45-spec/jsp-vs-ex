@@ -1,0 +1,287 @@
+Patch 7950 (J-Stars, rollback sound barrier): sys_lwcond_signal / _all / _to count their signals per lwcond, and every sys_lwcond_wait records which lwcond it waits on and that counter at its entry (runtime/ppu/ps3_lwcond_track.h). No behaviour change.
+
+test13 (BARRIER-COST.md): sys_lwcond_wait is "release the lwmutex, Sleep(1), take it back" and the three signal calls did nothing,
+so a thread sitting in the wait said nothing about work posted for it. The J-Stars port's rollback sound barrier waits until the
+sound library's file threads ("CRI FS ...") sit in their wait at lr 0x004D3D4C; a thread whose request was posted during its poll
+sleep looked idle for up to 1-2 ms. In this title the only lwcond users are the CRI event wait (func_004D3CE4, sys_lwcond_wait at
+0x004D3D4C only while the event flag +0x14 is 0) and the CRI event set (func_004D3E64: lwmutex, sys_lwcond_signal_all at
+0x004D3EBC, flag = 1, unlock); sys_lwcond_signal and _to are not imported.
+runtime/ppu/ps3_lwcond_track.h (new, header-only so a host test drives the same code):
+- 1024 signal counters, slot = a hash of the lwcond's guest address (two lwconds in one slot only make a reader's test stricter).
+- Per thread id 1..64: the lwcond of the latest wait entry, its counter at that entry (taken while the thread still holds the
+  lwmutex, after the guest checked its predicate), waits entered, waits that returned with a signal since their entry ("signalled
+  wakes"), and the QueryPerformanceCounter value of the latest one. Totals: signals, waits, signalled wakes.
+runtime/ppu/ppu_sysprx.cpp: the signal calls bump the counter (still no wake); sys_lwcond_wait records its entry before it releases
+the lwmutex and its exit after the write-back. Accessors: ps3_lwcond_thread_view(tid, out[5], &woke_qpc), ps3_lwcond_signal_count(ea),
+ps3_lwcond_totals(out[3]).
+runtime/ppu/tests/test_lwcond_track.c (new): sequences (the signal-while-sleeping race, stale records, shared slots) and counts under
+contention (4 signalling threads, 2 waiting threads).
+
+diff --git a/runtime/ppu/ppu_sysprx.cpp b/runtime/ppu/ppu_sysprx.cpp
+index 157b636..e3da2fd 100644
+--- a/runtime/ppu/ppu_sysprx.cpp
++++ b/runtime/ppu/ppu_sysprx.cpp
+@@ -21,6 +21,7 @@
+  * lwmutex exclusion) and the POSIX shims elsewhere -- Sleep, DWORD, QPC. */
+ #include "../platform/win32_compat.h"
+ #include "../memory/vm.h"   /* VM_HLE_INJECT_BASE -- not platform-specific */
++#include "ps3_lwcond_track.h"   /* patch 7950: lwcond signal counters, per-thread wait records */
+ #ifndef _WIN32
+ /* sys_timer.h: not included, its lv2 headers redefine ppu_context. */
+ extern "C" uint64_t host_monotonic_ns(void);
+@@ -509,9 +510,23 @@ static void sys_lwcond_create(ppu_context* ctx)
+     ctx->gpr[3] = 0;
+ }
+ static void sys_lwcond_destroy(ppu_context* ctx)    { ctx->gpr[3] = 0; }
+-static void sys_lwcond_signal(ppu_context* ctx)     { ctx->gpr[3] = 0; }
+-static void sys_lwcond_signal_all(ppu_context* ctx) { ctx->gpr[3] = 0; }
+-static void sys_lwcond_signal_to(ppu_context* ctx)  { ctx->gpr[3] = 0; }
++/* Patch 7950 (ps3_lwcond_track.h): the signals still wake nobody (the wait below polls), but each one bumps its lwcond's counter and each wait records
++ * the counter it went in with, so a reader can tell "parked with nothing posted" from "parked, work already posted". Read through the accessors below. */
++static ps3_lwc_track s_lwc;
++static void sys_lwcond_signal(ppu_context* ctx)     { ps3_lwc_on_signal(&s_lwc, (uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
++static void sys_lwcond_signal_all(ppu_context* ctx) { ps3_lwc_on_signal(&s_lwc, (uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
++static void sys_lwcond_signal_to(ppu_context* ctx)  { ps3_lwc_on_signal(&s_lwc, (uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
++static int64_t lwc_now(void) { LARGE_INTEGER q; QueryPerformanceCounter(&q); return (int64_t)q.QuadPart; }
++/* Patch 7950 accessors (read-only, take no lock). ps3_lwcond_thread_view: see ps3_lwc_view; *woke_qpc is a QueryPerformanceCounter value.
++ * ps3_lwcond_signal_count: the counter of an lwcond (shared by lwconds that hash to the same slot). ps3_lwcond_totals: out[0] signals, out[1] waits
++ * entered, out[2] signalled wakes, all lwconds and threads since start. */
++extern "C" int ps3_lwcond_thread_view(uint32_t tid, uint32_t* out, int64_t* woke_qpc) { return ps3_lwc_view(&s_lwc, tid, out, woke_qpc); }
++extern "C" uint32_t ps3_lwcond_signal_count(uint32_t lwcond_ea) { return ps3_lwc_sig(&s_lwc, lwcond_ea); }
++extern "C" void ps3_lwcond_totals(uint64_t* out)
++{
++    out[0] = __atomic_load_n(&s_lwc.signals, __ATOMIC_RELAXED); out[1] = __atomic_load_n(&s_lwc.waits, __ATOMIC_RELAXED);
++    out[2] = __atomic_load_n(&s_lwc.wakes_sig, __ATOMIC_RELAXED);
++}
+ /* Now that the lwmutex is REAL, a no-op wait that keeps holding it deadlocks the
+  * signaler. Release the paired lwmutex, wait briefly, reacquire (poll-style: the
+  * guest's while(!predicate) loop re-checks; signalers stay no-ops). Handles the
+@@ -527,12 +542,14 @@ static void sys_lwcond_wait(ppu_context* ctx)
+         vm_write32(lwmutex + LWM_RECUR, 0);
+         vm_write32(lwmutex + LWM_OWNER, 0);
+         ppu_thread_note_block(ctx->thread_id);
++        const uint32_t lwc_seq = ps3_lwc_on_wait_enter(&s_lwc, ctx->thread_id, lwcond);   /* patch 7950: still holding the lwmutex */
+         lwm_release(sl);
+         Sleep(1);
+         if (g_ps3_hle_mark_on) ps3_hle_mark_enter(ctx->thread_id, 3, 1, lwmutex, 0);   /* patch 7911: the reacquire is in transit, the Sleep above is parked */
+         lwm_acquire(sl, 0);
+         vm_write32(lwmutex + LWM_OWNER, own);
+         vm_write32(lwmutex + LWM_RECUR, rc ? rc : 1);
++        ps3_lwc_on_wait_exit(&s_lwc, ctx->thread_id, lwcond, lwc_seq, lwc_now());   /* patch 7950: a signalled or a poll wake */
+         if (g_ps3_hle_mark_on) ps3_hle_mark_leave(ctx->thread_id);   /* after the write-back: the host word is held with guest owner 0 until here */
+     }
+     ctx->gpr[3] = 0;
+diff --git a/runtime/ppu/ps3_lwcond_track.h b/runtime/ppu/ps3_lwcond_track.h
+new file mode 100644
+index 0000000..1fded24
+--- /dev/null
++++ b/runtime/ppu/ps3_lwcond_track.h
+@@ -0,0 +1,88 @@
++/*
++ * ps3recomp - lwcond signal counters and per-thread wait records (patch 7950)
++ *
++ * sys_lwcond_wait is a poll (release the lwmutex, sleep about 1 ms, take it back) and sys_lwcond_signal* wake nobody, so a thread
++ * sitting in sys_lwcond_wait says nothing about whether work was posted for it since it went in. These counters say it:
++ *  - every sys_lwcond_signal / _all / _to adds 1 to its lwcond's counter (slot = a hash of the lwcond's guest address);
++ *  - every sys_lwcond_wait records, per thread, which lwcond it waits on and that counter's value when it went in. The record is
++ *    taken while the thread still holds the paired lwmutex, after the guest checked its predicate under that lwmutex; a signaller
++ *    that holds the lwmutex (the usual pattern) therefore bumps the counter after the record;
++ *  - a wait that returns with the counter moved counts as a signalled wake (with the caller's clock), the others are poll wakes.
++ * A reader (the J-Stars port's rollback sound barrier) calls a thread "idle with nothing posted" when it is inside the wait AND its
++ * lwcond's counter still equals the value recorded at its entry. Two lwconds sharing a slot only make that test stricter (a signal
++ * on one moves the other's counter), never looser. Takes no lock; every counter is a 32-bit word updated with an atomic add.
++ * Header-only so a host test can drive the same code (runtime/ppu/tests/test_lwcond_track.c).
++ */
++#ifndef PS3_LWCOND_TRACK_H
++#define PS3_LWCOND_TRACK_H
++
++#include <stdint.h>
++
++#define PS3_LWC_SLOTS   1024u   /* signal counters (power of two) */
++#define PS3_LWC_THREADS 65u     /* thread ids 1..64 (PPU_THREAD_MAX); 0 and larger ids are not recorded */
++
++typedef struct {
++    volatile uint32_t ea;        /* lwcond of the latest wait entry (0 = none yet) */
++    volatile uint32_t seq;       /* its counter at that entry */
++    volatile uint32_t entered;   /* waits entered */
++    volatile uint32_t woke_sig;  /* waits that returned with the counter moved since their entry */
++    volatile int64_t woke_t;     /* the caller's clock at the latest such return */
++} ps3_lwc_thread;
++
++typedef struct {
++    volatile uint32_t sig[PS3_LWC_SLOTS];
++    ps3_lwc_thread thr[PS3_LWC_THREADS];
++    volatile uint64_t signals, waits, wakes_sig;   /* totals over all lwconds and threads */
++} ps3_lwc_track;
++
++static inline uint32_t ps3_lwc_slot(uint32_t ea) { return ((ea >> 3) ^ (ea >> 13)) & (PS3_LWC_SLOTS - 1u); }
++static inline uint32_t ps3_lwc_sig(const ps3_lwc_track* t, uint32_t ea) { return __atomic_load_n(&t->sig[ps3_lwc_slot(ea)], __ATOMIC_SEQ_CST); }
++
++/* sys_lwcond_signal / _all / _to: the counter's new value */
++static inline uint32_t ps3_lwc_on_signal(ps3_lwc_track* t, uint32_t ea)
++{
++    __atomic_add_fetch(&t->signals, 1, __ATOMIC_RELAXED);
++    return __atomic_add_fetch(&t->sig[ps3_lwc_slot(ea)], 1, __ATOMIC_SEQ_CST);
++}
++
++/* sys_lwcond_wait, before it releases the lwmutex: the counter value it goes in with (kept by the caller for ps3_lwc_on_wait_exit) */
++static inline uint32_t ps3_lwc_on_wait_enter(ps3_lwc_track* t, uint64_t tid, uint32_t ea)
++{
++    const uint32_t s = ps3_lwc_sig(t, ea);
++    __atomic_add_fetch(&t->waits, 1, __ATOMIC_RELAXED);
++    if (tid == 0 || tid >= PS3_LWC_THREADS) return s;
++    ps3_lwc_thread* r = &t->thr[tid];
++    __atomic_store_n(&r->ea, ea, __ATOMIC_SEQ_CST);
++    __atomic_store_n(&r->seq, s, __ATOMIC_SEQ_CST);
++    __atomic_add_fetch(&r->entered, 1, __ATOMIC_SEQ_CST);
++    return s;
++}
++
++/* sys_lwcond_wait, after it has the lwmutex back: 1 = a signal arrived since the entry (a signalled wake), 0 = a poll wake */
++static inline int ps3_lwc_on_wait_exit(ps3_lwc_track* t, uint64_t tid, uint32_t ea, uint32_t seq, int64_t now)
++{
++    if (ps3_lwc_sig(t, ea) == seq) return 0;
++    __atomic_add_fetch(&t->wakes_sig, 1, __ATOMIC_RELAXED);
++    if (tid != 0 && tid < PS3_LWC_THREADS) {
++        __atomic_store_n(&t->thr[tid].woke_t, now, __ATOMIC_SEQ_CST);
++        __atomic_add_fetch(&t->thr[tid].woke_sig, 1, __ATOMIC_SEQ_CST);
++    }
++    return 1;
++}
++
++/* A reader's view of thread tid: out[0] lwcond of its latest entry, out[1] the counter at that entry, out[2] waits entered,
++ * out[3] signalled wakes, out[4] that lwcond's counter now. *woke_t = the clock of the latest signalled wake. 0 = no such thread slot. */
++static inline int ps3_lwc_view(const ps3_lwc_track* t, uint32_t tid, uint32_t* out, int64_t* woke_t)
++{
++    if (tid == 0 || tid >= PS3_LWC_THREADS) return 0;
++    const ps3_lwc_thread* r = &t->thr[tid];
++    out[2] = __atomic_load_n(&r->entered, __ATOMIC_SEQ_CST);
++    out[0] = __atomic_load_n(&r->ea, __ATOMIC_SEQ_CST);
++    out[1] = __atomic_load_n(&r->seq, __ATOMIC_SEQ_CST);
++    out[3] = __atomic_load_n(&r->woke_sig, __ATOMIC_SEQ_CST);
++    out[4] = out[0] ? ps3_lwc_sig(t, out[0]) : 0;
++    if (woke_t) *woke_t = __atomic_load_n(&r->woke_t, __ATOMIC_SEQ_CST);
++    return 1;
++}
++
++#endif /* PS3_LWCOND_TRACK_H */
+diff --git a/runtime/ppu/tests/test_lwcond_track.c b/runtime/ppu/tests/test_lwcond_track.c
+new file mode 100644
+index 0000000..04077b3
+--- /dev/null
++++ b/runtime/ppu/tests/test_lwcond_track.c
+@@ -0,0 +1,114 @@
++/*
++ * Host test of patch 7950 (runtime/ppu/ps3_lwcond_track.h): the lwcond signal counters and the per-thread wait records the J-Stars port's
++ * sound barrier reads. No guest, no game: the header's functions are driven the way sys_lwcond_wait / sys_lwcond_signal* call them.
++ *   x86_64-w64-mingw32-clang -std=gnu11 -O2 -Wall -Wextra -Werror -I include runtime/ppu/tests/test_lwcond_track.c -lsynchronization -o test_lwcond_track.exe
++ * (installer/tools/lwcond_track_test.sh in the J-Stars repository builds and runs it.)
++ */
++#include <windows.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "../ps3_lwcond_track.h"
++
++static int g_fail = 0;
++#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
++
++static ps3_lwc_track T;   /* zeroed */
++
++/* "idle with nothing posted", the reader's test: in the wait on lwcond ea (the caller knows that from the HLE marker) and no signal since the entry */
++static int nothing_posted(uint32_t tid, uint32_t ea)
++{
++    uint32_t v[5]; int64_t wt = 0;
++    if (!ps3_lwc_view(&T, tid, v, &wt)) return 0;
++    return v[0] == ea && v[4] == v[1];
++}
++
++static void test_sequences(void)
++{
++    memset(&T, 0, sizeof T);
++    const uint32_t A = 0x10010000u, B = 0x10010040u;   /* two CRI events' lwconds */
++    CHECK(ps3_lwc_slot(A) != ps3_lwc_slot(B));
++    /* thread 10 waits on A: nothing posted */
++    uint32_t s10 = ps3_lwc_on_wait_enter(&T, 10, A);
++    CHECK(s10 == 0 && nothing_posted(10, A));
++    /* the race of BARRIER-COST.md section 2: a request is posted (signal) while thread 10 sleeps inside the wait. The leaky test (in the wait) says idle,
++     * the counter says a signal arrived since the entry */
++    CHECK(ps3_lwc_on_signal(&T, A) == 1);
++    CHECK(!nothing_posted(10, A));
++    /* a signal on another lwcond does not touch thread 10 */
++    ps3_lwc_on_signal(&T, B);
++    CHECK(ps3_lwc_sig(&T, A) == 1 && ps3_lwc_sig(&T, B) == 1);
++    /* thread 10 wakes (after its poll sleep): a signalled wake, stamped with the clock */
++    CHECK(ps3_lwc_on_wait_exit(&T, 10, A, s10, 12345) == 1);
++    uint32_t v[5]; int64_t wt = 0;
++    CHECK(ps3_lwc_view(&T, 10, v, &wt) && v[2] == 1 && v[3] == 1 && wt == 12345);
++    /* it works on the request and enters again: the new entry has the new counter, nothing posted */
++    s10 = ps3_lwc_on_wait_enter(&T, 10, A);
++    CHECK(s10 == 1 && nothing_posted(10, A));
++    /* a poll wake (no signal) is not counted as signalled, and the record stays */
++    CHECK(ps3_lwc_on_wait_exit(&T, 10, A, s10, 99999) == 0);
++    CHECK(ps3_lwc_view(&T, 10, v, &wt) && v[3] == 1 && wt == 12345);
++    /* stale record: thread 10 is between its exit and the next entry; a signal then makes the stale record say "posted" (the reader waits: stricter) */
++    ps3_lwc_on_signal(&T, A);
++    CHECK(!nothing_posted(10, A));
++    s10 = ps3_lwc_on_wait_enter(&T, 10, A);
++    CHECK(s10 == 2 && nothing_posted(10, A));
++    /* a record for another lwcond than the one the marker shows does not count as idle */
++    CHECK(!nothing_posted(10, B));
++    /* thread ids outside 1..64 are counted in the totals only */
++    ps3_lwc_on_wait_enter(&T, 0, A); ps3_lwc_on_wait_enter(&T, 65, A);
++    CHECK(!ps3_lwc_view(&T, 0, v, &wt) && !ps3_lwc_view(&T, 65, v, &wt));
++    CHECK(T.signals == 3 && T.waits == 5 && T.wakes_sig == 1);
++    /* two lwconds in one slot: a signal on either moves both (stricter, never looser) */
++    uint32_t C = 0;
++    for (uint32_t ea = A + 8; ea < A + 0x100000u; ea += 8) if (ps3_lwc_slot(ea) == ps3_lwc_slot(A)) { C = ea; break; }
++    CHECK(C != 0);
++    ps3_lwc_on_signal(&T, C);
++    CHECK(!nothing_posted(10, A));
++}
++
++/* counters under contention: 4 signalling threads, 2 waiting threads, every count exact */
++#define SIGNALLERS 4
++#define PER 200000
++static volatile LONG g_go = 0;
++static DWORD WINAPI signaller(LPVOID p)
++{
++    const uint32_t ea = (uint32_t)(uintptr_t)p;
++    while (!g_go) YieldProcessor();
++    for (int i = 0; i < PER; i++) ps3_lwc_on_signal(&T, ea);
++    return 0;
++}
++static DWORD WINAPI waiter(LPVOID p)
++{
++    const uint64_t tid = (uint64_t)(uintptr_t)p;
++    while (!g_go) YieldProcessor();
++    for (int i = 0; i < PER; i++) { const uint32_t s = ps3_lwc_on_wait_enter(&T, tid, 0x20000008u); ps3_lwc_on_wait_exit(&T, tid, 0x20000008u, s, i); }
++    return 0;
++}
++static void test_contention(void)
++{
++    memset(&T, 0, sizeof T);
++    HANDLE h[SIGNALLERS + 2];
++    for (int i = 0; i < SIGNALLERS; i++) h[i] = CreateThread(NULL, 0, signaller, (LPVOID)(uintptr_t)(i < 2 ? 0x20000008u : 0x20000010u), 0, NULL);
++    h[SIGNALLERS] = CreateThread(NULL, 0, waiter, (LPVOID)(uintptr_t)11, 0, NULL);
++    h[SIGNALLERS + 1] = CreateThread(NULL, 0, waiter, (LPVOID)(uintptr_t)12, 0, NULL);
++    InterlockedExchange(&g_go, 1);
++    WaitForMultipleObjects(SIGNALLERS + 2, h, TRUE, INFINITE);
++    for (int i = 0; i < SIGNALLERS + 2; i++) CloseHandle(h[i]);
++    CHECK(ps3_lwc_sig(&T, 0x20000008u) == 2u * PER);
++    CHECK(ps3_lwc_slot(0x20000008u) != ps3_lwc_slot(0x20000010u) && ps3_lwc_sig(&T, 0x20000010u) == 2u * PER);
++    CHECK(T.signals == (uint64_t)SIGNALLERS * PER && T.waits == 2ull * PER);
++    uint32_t v[5]; int64_t wt;
++    CHECK(ps3_lwc_view(&T, 11, v, &wt) && v[2] == PER && v[0] == 0x20000008u);
++    CHECK(ps3_lwc_view(&T, 12, v, &wt) && v[2] == PER);
++    /* every wake that saw the counter move was counted once, and no more wakes than waits */
++    CHECK(T.wakes_sig <= 2ull * PER);
++}
++
++int main(void)
++{
++    test_sequences();
++    test_contention();
++    printf("%s test_lwcond_track (%d failures)\n", g_fail ? "FAIL" : "PASS", g_fail);
++    return g_fail ? 1 : 0;
++}

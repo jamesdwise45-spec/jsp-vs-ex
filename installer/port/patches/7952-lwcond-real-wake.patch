@@ -1,0 +1,182 @@
+Patch 7952 (J-Stars, experiment, PS3_LWCOND_WAKE=1, off by default): sys_lwcond_wait wakes on a signal instead of sleeping a fixed 1 ms (WaitOnAddress on patch 7950's counter, 1 ms timeout kept as the poll fallback).
+
+With the poll, a CRI file thread notices a posted request 0-2 ms late, at every handoff (server -> file access -> decompression),
+and the J-Stars rollback barrier waits for it at every tick boundary. With PS3_LWCOND_WAKE=1:
+- the wait sleeps on its lwcond's signal counter with WaitOnAddress, compared against the value recorded at its entry (patch 7950),
+  so a signal between the entry and the sleep returns at once (no lost wake); the 1 ms timeout stays, so the wait still returns at
+  least once a millisecond as before (spurious wakes are legal for a condition variable; the guest re-checks its predicate);
+- sys_lwcond_signal / _all / _to call WakeByAddressAll on that counter after bumping it.
+Every lwcond user wakes sooner, a timing change for the whole title (in J-Stars only the CRI events use lwconds), so it is off by
+default; the switch is read once and logged once when on. ps3_lwcond_wake_on() says whether it is on.
+runtime/ppu/tests/test_lwcond_track.c: two-thread tests (a signal wakes the sleeper at once, not at its 2 s timeout; a signal before
+the sleep is not lost; no signal returns after the timeout; 20,000 ping-pong handshakes with no wait ended by its timeout).
+
+diff --git a/runtime/ppu/ppu_sysprx.cpp b/runtime/ppu/ppu_sysprx.cpp
+index e3da2fd..9620d24 100644
+--- a/runtime/ppu/ppu_sysprx.cpp
++++ b/runtime/ppu/ppu_sysprx.cpp
+@@ -513,9 +513,25 @@ static void sys_lwcond_destroy(ppu_context* ctx)    { ctx->gpr[3] = 0; }
+ /* Patch 7950 (ps3_lwcond_track.h): the signals still wake nobody (the wait below polls), but each one bumps its lwcond's counter and each wait records
+  * the counter it went in with, so a reader can tell "parked with nothing posted" from "parked, work already posted". Read through the accessors below. */
+ static ps3_lwc_track s_lwc;
+-static void sys_lwcond_signal(ppu_context* ctx)     { ps3_lwc_on_signal(&s_lwc, (uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
+-static void sys_lwcond_signal_all(ppu_context* ctx) { ps3_lwc_on_signal(&s_lwc, (uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
+-static void sys_lwcond_signal_to(ppu_context* ctx)  { ps3_lwc_on_signal(&s_lwc, (uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
++/* Patch 7952: PS3_LWCOND_WAKE=1 gives the wait a real wake (ps3_lwc_wait_signal: back at the first signal, at most 1 ms later as before). Off by default:
++ * every lwcond user then wakes sooner than with the poll, a timing change for the whole title. Read once. */
++static int lwc_wake_on(void)
++{
++    static volatile int s_on = -1;
++    int v = s_on;
++    if (v < 0) {
++        const char* e = getenv("PS3_LWCOND_WAKE");
++        v = (e && e[0] == '1') ? 1 : 0;
++        if (__atomic_exchange_n(&s_on, v, __ATOMIC_SEQ_CST) < 0 && v)
++            fprintf(stderr, "[lwcond] PS3_LWCOND_WAKE=1: sys_lwcond_wait wakes on a signal (1 ms poll kept as a fallback)\n");
++    }
++    return v;
++}
++extern "C" int ps3_lwcond_wake_on(void) { return lwc_wake_on(); }
++static void lwc_signal(uint32_t ea) { ps3_lwc_on_signal(&s_lwc, ea); if (lwc_wake_on()) ps3_lwc_wake(&s_lwc, ea); }
++static void sys_lwcond_signal(ppu_context* ctx)     { lwc_signal((uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
++static void sys_lwcond_signal_all(ppu_context* ctx) { lwc_signal((uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
++static void sys_lwcond_signal_to(ppu_context* ctx)  { lwc_signal((uint32_t)ctx->gpr[3]); ctx->gpr[3] = 0; }
+ static int64_t lwc_now(void) { LARGE_INTEGER q; QueryPerformanceCounter(&q); return (int64_t)q.QuadPart; }
+ /* Patch 7950 accessors (read-only, take no lock). ps3_lwcond_thread_view: see ps3_lwc_view; *woke_qpc is a QueryPerformanceCounter value.
+  * ps3_lwcond_signal_count: the counter of an lwcond (shared by lwconds that hash to the same slot). ps3_lwcond_totals: out[0] signals, out[1] waits
+@@ -544,7 +560,8 @@ static void sys_lwcond_wait(ppu_context* ctx)
+         ppu_thread_note_block(ctx->thread_id);
+         const uint32_t lwc_seq = ps3_lwc_on_wait_enter(&s_lwc, ctx->thread_id, lwcond);   /* patch 7950: still holding the lwmutex */
+         lwm_release(sl);
+-        Sleep(1);
++        if (lwc_wake_on()) ps3_lwc_wait_signal(&s_lwc, lwcond, lwc_seq, 1);   /* patch 7952: the first signal since the entry, or 1 ms */
++        else Sleep(1);
+         if (g_ps3_hle_mark_on) ps3_hle_mark_enter(ctx->thread_id, 3, 1, lwmutex, 0);   /* patch 7911: the reacquire is in transit, the Sleep above is parked */
+         lwm_acquire(sl, 0);
+         vm_write32(lwmutex + LWM_OWNER, own);
+diff --git a/runtime/ppu/ps3_lwcond_track.h b/runtime/ppu/ps3_lwcond_track.h
+index 1fded24..3bc1ae7 100644
+--- a/runtime/ppu/ps3_lwcond_track.h
++++ b/runtime/ppu/ps3_lwcond_track.h
+@@ -85,4 +85,21 @@ static inline int ps3_lwc_view(const ps3_lwc_track* t, uint32_t tid, uint32_t* o
+     return 1;
+ }
+ 
++/* Patch 7952 (PS3_LWCOND_WAKE=1, off by default): a real wake. The wait sleeps on its lwcond's counter (WaitOnAddress) instead of a plain 1 ms sleep, and a
++ * signal wakes the threads sleeping on that counter. The 1 ms timeout stays, so the wait still returns at least once a millisecond like the poll did
++ * (a spurious wake is legal for a condition variable; the guest re-checks its predicate). No wake is lost: the waiter compares against the value it
++ * recorded at its entry, so a signal between the entry and the sleep makes WaitOnAddress return at once. A slot shared by two lwconds only adds
++ * spurious wakes. Needs WaitOnAddress / WakeByAddressAll: include <windows.h> (or the toolkit's win32_compat.h) before this header.
++ * ps3_lwc_wait_signal: 1 = the counter moved since seq (a signal), 0 = the timeout or a spurious wake. */
++static inline int ps3_lwc_wait_signal(ps3_lwc_track* t, uint32_t ea, uint32_t seq, uint32_t timeout_ms)
++{
++    volatile uint32_t* a = &t->sig[ps3_lwc_slot(ea)];
++    if (__atomic_load_n(a, __ATOMIC_SEQ_CST) != seq) return 1;
++    uint32_t cmp = seq;
++    WaitOnAddress((volatile void*)a, &cmp, sizeof cmp, timeout_ms);
++    return __atomic_load_n(a, __ATOMIC_SEQ_CST) != seq;
++}
++/* after ps3_lwc_on_signal: wakes every thread sleeping in ps3_lwc_wait_signal on this lwcond's slot */
++static inline void ps3_lwc_wake(ps3_lwc_track* t, uint32_t ea) { WakeByAddressAll((void*)&t->sig[ps3_lwc_slot(ea)]); }
++
+ #endif /* PS3_LWCOND_TRACK_H */
+diff --git a/runtime/ppu/tests/test_lwcond_track.c b/runtime/ppu/tests/test_lwcond_track.c
+index 04077b3..acb219e 100644
+--- a/runtime/ppu/tests/test_lwcond_track.c
++++ b/runtime/ppu/tests/test_lwcond_track.c
+@@ -1,6 +1,7 @@
+ /*
+- * Host test of patch 7950 (runtime/ppu/ps3_lwcond_track.h): the lwcond signal counters and the per-thread wait records the J-Stars port's
+- * sound barrier reads. No guest, no game: the header's functions are driven the way sys_lwcond_wait / sys_lwcond_signal* call them.
++ * Host test of patches 7950 and 7952 (runtime/ppu/ps3_lwcond_track.h): the lwcond signal counters and the per-thread wait records the J-Stars port's
++ * sound barrier reads, and the real wake of PS3_LWCOND_WAKE=1 (two threads: a signal wakes the waiter at once, a signal before the sleep is not lost,
++ * no signal = the 1 ms poll). No guest, no game: the header's functions are driven the way sys_lwcond_wait / sys_lwcond_signal* call them.
+  *   x86_64-w64-mingw32-clang -std=gnu11 -O2 -Wall -Wextra -Werror -I include runtime/ppu/tests/test_lwcond_track.c -lsynchronization -o test_lwcond_track.exe
+  * (installer/tools/lwcond_track_test.sh in the J-Stars repository builds and runs it.)
+  */
+@@ -105,10 +106,85 @@ static void test_contention(void)
+     CHECK(T.wakes_sig <= 2ull * PER);
+ }
+ 
++/* patch 7952: the wake path, two threads */
++static double now_ms(void) { LARGE_INTEGER q, f; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&f); return (double)q.QuadPart * 1000.0 / (double)f.QuadPart; }
++#define WEA 0x40000000u
++static volatile LONG g_w_ready = 0;
++static volatile double g_w_back = 0;
++static volatile int g_w_rc = -1;
++static DWORD WINAPI wake_waiter(LPVOID p)
++{
++    (void)p;
++    const uint32_t s = ps3_lwc_on_wait_enter(&T, 20, WEA);
++    InterlockedExchange(&g_w_ready, 1);
++    g_w_rc = ps3_lwc_wait_signal(&T, WEA, s, 2000);   /* a long timeout: only the signal can bring it back early */
++    g_w_back = now_ms();
++    ps3_lwc_on_wait_exit(&T, 20, WEA, s, 1);
++    return 0;
++}
++/* ping-pong: each side waits for the other's signal with a 1000 ms timeout; a lost wake would cost a full timeout */
++#define ROUNDS 20000
++#define PA 0x40001000u
++#define PB 0x40002000u
++static DWORD WINAPI ponger(LPVOID p)
++{
++    (void)p;
++    uint32_t sa = 0;
++    for (int i = 0; i < ROUNDS; i++) {
++        while (!ps3_lwc_wait_signal(&T, PA, sa, 1000)) { }
++        sa = ps3_lwc_sig(&T, PA);
++        ps3_lwc_on_signal(&T, PB); ps3_lwc_wake(&T, PB);
++    }
++    return 0;
++}
++static void test_wake(void)
++{
++    memset(&T, 0, sizeof T);
++    /* 1. a signal 100 ms after the waiter went to sleep brings it back within a few ms (not at its 2000 ms timeout) */
++    HANDLE h = CreateThread(NULL, 0, wake_waiter, NULL, 0, NULL);
++    while (!g_w_ready) Sleep(0);
++    Sleep(100);
++    const double t_sig = now_ms();
++    ps3_lwc_on_signal(&T, WEA); ps3_lwc_wake(&T, WEA);
++    WaitForSingleObject(h, INFINITE); CloseHandle(h);
++    const double lat = g_w_back - t_sig;
++    printf("  wake latency %.3f ms\n", lat);
++    CHECK(g_w_rc == 1 && lat >= 0 && lat < 50.0);
++    CHECK(T.thr[20].woke_sig == 1);
++    /* 2. a signal between the entry and the sleep is not lost: the wait returns at once */
++    const uint32_t s = ps3_lwc_on_wait_enter(&T, 21, WEA);
++    ps3_lwc_on_signal(&T, WEA); ps3_lwc_wake(&T, WEA);
++    double t0 = now_ms();
++    CHECK(ps3_lwc_wait_signal(&T, WEA, s, 2000) == 1 && now_ms() - t0 < 5.0);
++    /* 3. no signal: back after the timeout (the 1 ms poll stays), with 0 */
++    const uint32_t s2 = ps3_lwc_on_wait_enter(&T, 21, WEA);
++    t0 = now_ms();
++    const int rc = ps3_lwc_wait_signal(&T, WEA, s2, 1);
++    const double el = now_ms() - t0;
++    printf("  1 ms poll took %.3f ms\n", el);
++    CHECK(rc == 0 && el < 50.0);
++    /* 4. ping-pong over two lwconds: no lost wake in ROUNDS handshakes */
++    h = CreateThread(NULL, 0, ponger, NULL, 0, NULL);
++    uint32_t sb = 0;
++    t0 = now_ms();
++    int timeouts = 0;
++    for (int i = 0; i < ROUNDS; i++) {
++        ps3_lwc_on_signal(&T, PA); ps3_lwc_wake(&T, PA);
++        while (!ps3_lwc_wait_signal(&T, PB, sb, 1000)) timeouts++;
++        sb = ps3_lwc_sig(&T, PB);
++    }
++    WaitForSingleObject(h, INFINITE); CloseHandle(h);
++    const double pp = now_ms() - t0;
++    printf("  %d handshakes in %.1f ms (%.1f us each), %d waits ended by the timeout\n", ROUNDS, pp, pp * 1000.0 / ROUNDS, timeouts);
++    CHECK(ps3_lwc_sig(&T, PA) == ROUNDS && ps3_lwc_sig(&T, PB) == ROUNDS);
++    CHECK(timeouts == 0 && pp < 20000.0);
++}
++
+ int main(void)
+ {
+     test_sequences();
+     test_contention();
++    test_wake();
+     printf("%s test_lwcond_track (%d failures)\n", g_fail ? "FAIL" : "PASS", g_fail);
+     return g_fail ? 1 : 0;
+ }

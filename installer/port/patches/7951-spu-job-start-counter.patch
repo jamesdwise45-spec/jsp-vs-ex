@@ -1,0 +1,51 @@
+Patch 7951 (J-Stars, rollback sound barrier): a counter of SPU job starts (every SPURS job-chain job dispatched, every HLE job-queue push), read with ps3_spu_job_push_count(). No behaviour change.
+
+The barrier of the J-Stars port also waits for SPU work (patch 7913's in-flight counts). A job that starts and ends between two of
+its looks was invisible; with this counter unchanged across two looks and nothing in flight at either, no job ran in between.
+runtime/spu/spu_workload.c: g_ps3_spu_jobs_pushed, bumped before the in-flight count goes up (patch 7913's site).
+libs/spurs/cellSpursJq.c: jq_push_host bumps it too (those jobs complete at push).
+The game's own job server (guest memory) is not counted here; the port reads its state as before.
+
+diff --git a/libs/spurs/cellSpursJq.c b/libs/spurs/cellSpursJq.c
+index 0cc1d05..c40d587 100644
+--- a/libs/spurs/cellSpursJq.c
++++ b/libs/spurs/cellSpursJq.c
+@@ -133,6 +133,7 @@ s32 cellSpursDestroyJobQueue(CellSpursJobQueue* jq)
+  * the entry point -- that translates its argument as a guest EA and would
+  * resolve a host stack address to a nonsense queue slot. Same shape as
+  * cellHttpUtil's escape core. */
++extern volatile long g_ps3_spu_jobs_pushed;   /* patch 7951 (runtime/spu/spu_workload.c) */
+ static s32 jq_push_host(const u32* jq, const void* job,
+                         u32 jobSize, u32 tag, u32* id_ea)
+ {
+@@ -152,6 +153,7 @@ static s32 jq_push_host(const u32* jq, const void* job,
+     u32 jobId = q->nextJobId++;
+     q->jobCount++;
+     q->submitCount++;
++    __atomic_add_fetch(&g_ps3_spu_jobs_pushed, 1, __ATOMIC_SEQ_CST);   /* patch 7951 */
+ 
+     if (id_ea) vm_write32((u32)(uintptr_t)id_ea, jobId);
+ 
+diff --git a/runtime/spu/spu_workload.c b/runtime/spu/spu_workload.c
+index 2fc4aa9..31f8e11 100644
+--- a/runtime/spu/spu_workload.c
++++ b/runtime/spu/spu_workload.c
+@@ -14,6 +14,10 @@ void ps3_gate_bump(int site);
+ /* Patch 7913: host threads inside spu_async_run (taskset tasks and SPU thread-group threads started by spu_workload_dispatch_async). These can be long-lived
+  * (a task waiting for work, a persistent SPU thread), so the census reports them as a note and never blocks on them. */
+ volatile long g_ps3_spu_async_running = 0;
++/* Patch 7951: SPU jobs started since start (every SPURS job-chain job dispatched here, plus every push to the HLE job queues, cellSpursJq.c). A reader
++ * that sees it unchanged across two looks, with nothing in flight at either, knows no job ran or started in between (the J-Stars port's sound barrier). */
++volatile long g_ps3_spu_jobs_pushed = 0;
++unsigned ps3_spu_job_push_count(void) { return (unsigned)__atomic_load_n(&g_ps3_spu_jobs_pushed, __ATOMIC_SEQ_CST); }
+ #include "../ps3_log.h"      /* ps3_log_verbose */
+ #include <stdio.h>
+ #include <time.h>
+@@ -1095,6 +1099,7 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
+     if (s_prof < 0) { const char* e = ps3_env_once("SPU_JOBPROF"); s_prof = e ? atoi(e) : 0; }
+     struct timespec t0, t1;
+     if (s_prof) timespec_get(&t0, TIME_UTC);
++    __atomic_add_fetch(&g_ps3_spu_jobs_pushed, 1, __ATOMIC_SEQ_CST);     /* patch 7951: before the in-flight count goes up */
+     __atomic_add_fetch(&g_ps3_spu_jobs_inflight, 1, __ATOMIC_SEQ_CST);   /* patch 7913 */
+     int rc = spu_run_spurs_job(fn, image_id, job_ea, job_desc_size);
+     if (__atomic_sub_fetch(&g_ps3_spu_jobs_inflight, 1, __ATOMIC_SEQ_CST) == 0 && g_ps3_gate_armed)
