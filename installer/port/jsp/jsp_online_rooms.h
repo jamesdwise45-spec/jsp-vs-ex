@@ -7,8 +7,11 @@
 // flags u32 | external blob. For the game's own Friendly Match rooms the external blob is the toolkit's Matching2 attribute pack (sceNpMatching2.c
 // attrs_pack: id u16 | kind u8 | int u32, or bin u16 len + bytes). There is no mode, name, version or ping in it.
 //
-// The room tag (patch 7943): this build appends ONE bin attribute kAdvertAttr (0x4A53), last, to the external data of the rooms it creates:
-// "jsr=1;ver=<build>;mode=1v1|2v2;rb=0|1[;name=<room name>]". Only what the Rooms page shows: no address, port, user id or round trip.
+// The room tag (patch 7943; off unless JSP_ROOM_ADVERT=1 until the lead's two-copy check on the public server, then the fork turns it on):
+// this build appends ONE bin attribute kAdvertAttr (0x4A53), last, to the external data of the rooms it creates:
+// "jsr=1;ver=<build>;mode=1v1|2v2;rb=0|1;host=<host's online name>[;name=<room name>]". Only what the Rooms page shows (the host's name is in
+// ROOM_LIST anyway): no address, port, user id or round trip. A tag whose host is not the room's owner now (the host left, and an older
+// build kept the room data) is taken as no tag.
 // A room of an older build (no tag) is listed too: its mode, name and version show as "?", and it is never said to get rollback.
 //
 // What a room's mode means (jsp_net_native.cpp versus notes): every Friendly Match room has 4 places and every fight is 2 vs 2 fighters, empty
@@ -134,24 +137,59 @@ inline std::vector<Attr> parse_attrs(const std::string& blob)
 constexpr uint16_t kAdvertAttr = 0x4A53;   // 'J' 'S': outside the SDK's external ids 0x004C..0x0056
 constexpr size_t kAdvertMax = 200;         // PS3_M2_ADVERT_MAX
 constexpr size_t kNameMax = 24;
-struct Advert { bool ok = false; uint32_t build = 0; Mode mode = Mode::Unknown; bool rollback = false; std::string name; };
-// "1.2.3.4" anywhere in the text (a dotted quad of digit runs): such a name is dropped whole, so no address can ride in a room name
+struct Advert { bool ok = false; uint32_t build = 0; Mode mode = Mode::Unknown; bool rollback = false; std::string host, name; };
+namespace detail {
+inline bool is_digit(char c) { return c >= '0' && c <= '9'; }
+inline bool is_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+inline bool is_hex(char c) { return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+}  // namespace detail
+// Four groups of 1-3 digits, each split from the next by ONE character that is not a letter or digit ("1.2.3.4", "192 168 1 5",
+// "192-168-1-5", "192,168,1,5"): an IPv4 address in any spelling.
 inline bool has_dotted_quad(const std::string& s)
 {
+    using namespace detail;
     for (size_t i = 0; i < s.size(); i++) {
-        if (s[i] < '0' || s[i] > '9' || (i && s[i - 1] >= '0' && s[i - 1] <= '9')) continue;
+        if (!is_digit(s[i]) || (i && is_digit(s[i - 1]))) continue;
         size_t j = i; int groups = 0;
         for (;;) {
-            const size_t d0 = j; while (j < s.size() && s[j] >= '0' && s[j] <= '9') j++;
-            if (j == d0) break;
+            const size_t d0 = j; while (j < s.size() && is_digit(s[j])) j++;
+            if (j == d0 || j - d0 > 3) break;
             groups++;
             if (groups == 4) return true;
-            if (j < s.size() && s[j] == '.') j++; else break;
+            if (j + 1 < s.size() && !is_digit(s[j]) && !is_alpha(s[j]) && is_digit(s[j + 1])) j++; else break;
         }
     }
     return false;
 }
-// a room name: printable ASCII without ; = | : , spaces trimmed, at most kNameMax; "" when it holds a dotted quad
+// What could be an address in a room name: a dotted quad in any spelling (above), a run of 8 or more digits ("3232235781"), a run of 8 or
+// more hex digits ("c0a80105"), or a host name (two or more dots between letters or digits: "myhouse.duckdns.org").
+inline bool looks_like_address(const std::string& s)
+{
+    using namespace detail;
+    if (has_dotted_quad(s)) return true;
+    size_t dig = 0, hex = 0;
+    for (char c : s) {
+        dig = is_digit(c) ? dig + 1 : 0;
+        hex = is_hex(c) ? hex + 1 : 0;
+        if (dig >= 8 || hex >= 8) return true;
+    }
+    for (size_t i = 0; i < s.size(); i++) {   // a token like a.b.c
+        if (!(is_alpha(s[i]) || is_digit(s[i]))) continue;
+        size_t j = i; int dots = 0;
+        while (j < s.size() && (is_alpha(s[j]) || is_digit(s[j]) || s[j] == '-' || (s[j] == '.' && j + 1 < s.size() && (is_alpha(s[j + 1]) || is_digit(s[j + 1]))))) { dots += s[j] == '.'; j++; }
+        if (dots >= 2) return true;
+        i = j;
+    }
+    return false;
+}
+// an online name as the server keeps it (np_psnr: 3-16 letters, digits, '-' or '_'; looser here: 1-16)
+inline bool valid_host(const std::string& h)
+{
+    if (h.empty() || h.size() > 16) return false;
+    for (char c : h) if (!(detail::is_alpha(c) || detail::is_digit(c) || c == '-' || c == '_')) return false;
+    return true;
+}
+// a room name: printable ASCII without ; = | : , spaces trimmed, at most kNameMax; "" when it could hold an address (looks_like_address)
 inline std::string clean_name(const std::string& s)
 {
     std::string o;
@@ -160,15 +198,16 @@ inline std::string clean_name(const std::string& s)
     size_t a = 0; while (a < o.size() && o[a] == ' ') a++;
     o = o.substr(a);
     if (o.size() > kNameMax) o.resize(kNameMax);
-    return has_dotted_quad(o) ? std::string() : o;
+    return looks_like_address(o) ? std::string() : o;
 }
-// The tag this build writes: only 1v1 or 2v2 (3v3 is coming later: no tag mode), only shown fields. "" = no tag.
+// The tag this build writes: only 1v1 or 2v2 (3v3 is coming later: no tag mode), only shown fields, and the host's online name. "" = no tag.
 inline std::string make_advert(const Advert& a)
 {
-    if (a.mode != Mode::M1v1 && a.mode != Mode::M2v2) return std::string();
+    if ((a.mode != Mode::M1v1 && a.mode != Mode::M2v2) || !valid_host(a.host)) return std::string();
     char b[64];
     std::snprintf(b, sizeof b, "jsr=1;ver=%08x;mode=%s;rb=%d", (unsigned)a.build, mode_key(a.mode), a.rollback ? 1 : 0);
     std::string s = b;
+    s += ";host=" + a.host;
     const std::string n = clean_name(a.name);
     if (!n.empty()) s += ";name=" + n;
     return s.size() <= kAdvertMax ? s : std::string();
@@ -192,14 +231,20 @@ inline Advert parse_advert(const std::string& s)
         else if (k == "mode") a.mode = mode_from_key(v);
         else if (k == "rb") a.rollback = v == "1";
         else if (k == "name") a.name = clean_name(v);
+        else if (k == "host") a.host = valid_host(v) ? v : std::string();
     }
-    a.ok = have_ver && a.mode != Mode::Unknown;
+    a.ok = have_ver && a.mode != Mode::Unknown && !a.host.empty();
     return a;
 }
-// The external pack of a room: its tag, if any
-inline Advert advert_of(const std::string& external)
+// The external pack of a room owned by `owner` (ROOM_LIST): its tag, if any, and only when the tag's host is that owner (case-insensitive,
+// as re-psn compares names): a former owner's tag says nothing about the room now.
+inline Advert advert_of(const std::string& external, const std::string& owner)
 {
-    for (const Attr& x : parse_attrs(external)) if (x.id == kAdvertAttr && x.kind == 1) return parse_advert(x.bin);
+    for (const Attr& x : parse_attrs(external)) {
+        if (x.id != kAdvertAttr || x.kind != 1) continue;
+        const Advert a = parse_advert(x.bin);
+        return a.ok && lower(a.host) == lower(owner) ? a : Advert();
+    }
     return Advert();
 }
 // A port rollback rendezvous room (jsp_net_repsn.h: flag bit 30 and "rb=1;ver=..."): not a room a player joins from the list.
@@ -227,7 +272,7 @@ inline RoomEntry make_entry(const WireRoom& w, const Context& c)
 {
     RoomEntry e;
     e.id = w.id; e.host = w.owner; e.members = w.cur; e.max = w.max; e.flags = w.flags;
-    const Advert a = advert_of(w.external);
+    const Advert a = advert_of(w.external, w.owner);
     const int humans = (std::min)(e.members + 1, e.max > 0 ? e.max : e.members + 1);
     if (a.ok) {
         e.tagged = true; e.mode = a.mode; e.tab_mode = a.mode; e.name = a.name;

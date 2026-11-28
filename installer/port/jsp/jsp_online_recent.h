@@ -2,17 +2,18 @@
 // Header only: installer/tools/online_recent_test.cpp runs it on the host. Design: D:\jsp-audit\ui\DATA-BACKENDS.md.
 //
 // Privacy: OPT-IN (JSP_ONLINE_RECENT=1; unset or anything else = nothing is recorded, and the menu should offer the switch). Each entry holds
-// only the online name (as the room showed it), the mode, the time, a server TAG and the server's host NAME when it is a name (an IP literal is
-// never stored: a home server's address is a person's address), and the native room id (re-psn counts room ids up; it says nothing about a
-// player). Never an address, a port, a user id or a Discord id. Capped (kDefaultCap, at most kMaxCap).
+// only the online name (as the room showed it), the mode, the time, a server TAG, the server's host NAME only when it is the package's
+// shipped service (online-service.ini; any other name, a dynamic-DNS home name like myhouse.duckdns.org included, and every IP literal get
+// the salted tag only: a home server's name or address points at a person), and the native room id (re-psn counts room ids up; it says
+// nothing about a player). Never an address, a port, a user id or a Discord id. Capped (kDefaultCap, at most kMaxCap).
 // The server TAG is FNV-1a 64 of a random per-install salt (the file's "# salt=" line) and the normalised server, so two files never share
-// tags and no table of tags can be made ahead. For a server typed as an IP literal the tag keeps only 16 bits: even with the salt from the
-// file, each tag fits about 65,000 IPv4 addresses, so the address cannot be read back (two IP servers share a tag 1 time in 65,536).
-// A server name keeps 64 bits (its name is in the file anyway). The file is never put in a support bundle (support_bundle.py DENIED_NAMES).
+// tags and no table of tags can be made ahead. For any server but the shipped service the tag keeps only 16 bits: even with the salt from
+// the file, each tag fits about 65,000 IPv4 addresses (or a huge set of names), so the server cannot be read back (two servers share a
+// tag 1 time in 65,536). The shipped service keeps 64 bits (its name is in the file anyway). The file is never put in a support bundle (support_bundle.py DENIED_NAMES).
 // File: recent_opponents.txt in the per-game folder (jsp_online.cpp resolve_dirs "game": the exe folder when portable, else %APPDATA%\JSP Fan
 // Revival), beside play_settings.txt. The caller picks the path; this file only reads and writes the path it is given. A save goes through a
-// per-process .tmp file, every write and the close checked, then one replace (MoveFileExA REPLACE_EXISTING | WRITE_THROUGH; rename on POSIX):
-// a failed save keeps the old file and removes the .tmp.
+// per-process .tmp file, every write checked, its data flushed to the disk (_commit / fsync) and the close checked, then one replace
+// (MoveFileExA REPLACE_EXISTING | WRITE_THROUGH; rename on POSIX): a failed save keeps the old file and removes the .tmp.
 //
 // "Invite back": re-psn has no direct messages, so an invite is a meeting place both players pick: invite_key(a, b, server) is the same on both PCs
 // (order of the names does not matter; it uses the live server string, never the salted tag) and can key a private rendezvous room, as the
@@ -37,6 +38,7 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  include <io.h>
 #else
 #  include <unistd.h>
 #endif
@@ -87,7 +89,7 @@ inline std::string new_salt()
     char b[20]; std::snprintf(b, sizeof b, "%016llx", (unsigned long long)v); return b;
 }
 // The host part of a server when it is a NAME (has a letter, no IPv6 colons, no brackets); "" for an IP literal or anything odd.
-inline std::string server_label(const std::string& server)
+inline std::string host_name_of(const std::string& server)
 {
     std::string s = jor::server_norm(server);
     if (s.empty() || s[0] == '[' || std::count(s.begin(), s.end(), ':') > 1) return std::string();
@@ -102,14 +104,21 @@ inline std::string server_label(const std::string& server)
         if (s.compare(i, 2, "0x") == 0) return std::string();
     return s;
 }
-// the salted tag: 16 hex digits for a server name, 4 for anything else (an IP literal); "" without a server or a salt
-inline std::string server_tag(const std::string& server, const std::string& salt)
+// The name the file may keep in clear: the server's host name, only when it is the shipped service's (service = its server as
+// online-service.ini gives it, "" when the package ships none); "" for everything else.
+inline std::string server_label(const std::string& server, const std::string& service)
+{
+    const std::string h = host_name_of(server), sv = host_name_of(service);
+    return !h.empty() && h == sv ? h : std::string();
+}
+// the salted tag: 16 hex digits for the shipped service, 4 for any other server; "" without a server or a salt
+inline std::string server_tag(const std::string& server, const std::string& salt, const std::string& service)
 {
     const std::string s = jor::server_norm(server);
     if (s.empty() || !valid_salt(salt)) return std::string();
     const uint64_t h = fnv64(salt + "|" + s);
     char b[20];
-    if (server_label(server).empty()) std::snprintf(b, sizeof b, "%04x", (unsigned)(h & 0xFFFFu));
+    if (server_label(server, service).empty()) std::snprintf(b, sizeof b, "%04x", (unsigned)(h & 0xFFFFu));
     else std::snprintf(b, sizeof b, "%016llx", (unsigned long long)h);
     return b;
 }
@@ -130,8 +139,8 @@ struct Opponent {
     std::string name;          // online name
     jor::Mode mode = jor::Mode::Unknown;
     int64_t when = 0;          // unix seconds (the caller's clock)
-    std::string server_tag;    // server_tag(server, salt)
-    std::string server_label;  // server_label(server): "" for an IP literal
+    std::string server_tag;    // server_tag(server, salt, service)
+    std::string server_label;  // server_label(server, service): "" unless it is the shipped service
     uint64_t room = 0;         // the native room id (0 = not known)
 };
 // "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago", "a while ago"
@@ -149,18 +158,19 @@ inline std::string when_text(int64_t when, int64_t now)
 
 class RecentStore {
 public:
-    // salt: "" = a new random one (a fresh install); a loaded file brings its own
-    explicit RecentStore(int cap = kDefaultCap, const std::string& salt = std::string())
-        : cap_(cap < 1 ? 1 : cap > kMaxCap ? kMaxCap : cap), salt_(valid_salt(salt) ? salt : new_salt()) {}
+    // salt: "" = a new random one (a fresh install); a loaded file brings its own. service: the package's shipped service server
+    // (online-service.ini), "" for none: only its name is kept in clear.
+    explicit RecentStore(int cap = kDefaultCap, const std::string& salt = std::string(), const std::string& service = std::string())
+        : cap_(cap < 1 ? 1 : cap > kMaxCap ? kMaxCap : cap), salt_(valid_salt(salt) ? salt : new_salt()), service_(service) {}
     const std::string& salt() const { return salt_; }
-    std::string tag_of(const std::string& server) const { return server_tag(server, salt_); }
+    std::string tag_of(const std::string& server) const { return server_tag(server, salt_, service_); }
     // Add (or refresh) one opponent met on `server`: newest first, one entry per name and server. false = refused (bad name, this player,
     // no server). from_rollback: the name is the rollback client's (player_name).
     bool add(const std::string& name_in, bool from_rollback, jor::Mode mode, int64_t when, const std::string& server, uint64_t room, const std::string& self)
     {
         const std::string name = player_name(name_in, from_rollback), tag = tag_of(server);
         if (!valid_name(name) || tag.empty() || jor::lower(name) == jor::lower(self)) return false;
-        Opponent o; o.name = name; o.mode = mode; o.when = when; o.server_tag = tag; o.server_label = server_label(server); o.room = room;
+        Opponent o; o.name = name; o.mode = mode; o.when = when; o.server_tag = tag; o.server_label = server_label(server, service_); o.room = room;
         put(o);
         return true;
     }
@@ -206,7 +216,7 @@ public:
             o.name = f[1]; o.mode = jor::mode_from_key(f[2]);
             if (!valid_name(o.name) || !digits(f[3], 19) || !valid_tag(f[4]) || !digits(f[6], 20)) continue;
             o.when = std::strtoll(f[3].c_str(), nullptr, 10); o.server_tag = f[4];
-            o.server_label = server_label(f[5]) == f[5] ? f[5] : std::string();   // an IP literal or anything odd is dropped, not kept
+            o.server_label = !f[5].empty() && server_label(f[5], service_) == f[5] ? f[5] : std::string();   // only the shipped service's name is kept
             o.room = std::strtoull(f[6].c_str(), nullptr, 10);
             bool dup = false; for (const Opponent& x : got) dup = dup || same(x, o.name, o.server_tag);
             if (!dup && (int)got.size() < cap_) got.push_back(o);
@@ -240,6 +250,11 @@ public:
         std::FILE* f = std::fopen(tmp.c_str(), "wb");
         if (!f) return false;
         bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size() && std::fflush(f) == 0;
+#ifdef _WIN32
+        ok = ok && _commit(_fileno(f)) == 0;   // the data on the disk before the replace (WRITE_THROUGH covers only the move)
+#else
+        ok = ok && fsync(fileno(f)) == 0;
+#endif
         ok = (std::fclose(f) == 0) && ok;
 #ifdef _WIN32
         ok = ok && MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -259,7 +274,7 @@ private:
         if ((int)v_.size() > cap_) v_.resize(cap_);
     }
     int cap_;
-    std::string salt_;
+    std::string salt_, service_;
     std::vector<Opponent> v_;
 };
 

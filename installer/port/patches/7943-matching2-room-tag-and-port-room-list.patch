@@ -9,13 +9,47 @@ SetRoomDataExternal append as ONE bin attribute 0x4A53, LAST in the external pac
 id, or a full set of 16, gets none). The SDK's external attributes are 0x004C-0x0056 (11 at most), so every build's attrs_unpack (unchanged)
 keeps all of the title's and the tag; the title only ever sees attributes it asks for by id. No fn, or no tag: the room data is byte for byte
 the title's. ps3_np_matching2_list_rooms(start, max) sends the port's own SEARCH_ROOMS over the title's psnr connection (one in flight, a new
-list at most every 2 s, a lost one given up after 10 s); ps3_np_matching2_room_list() copies the last ROOM_LIST payload with a generation and
-that request's send-to-reply time. Neither touches a title request, a guest callback, the context or the join target of 7924.
+list at most every 2 s, a lost one given up after 10 s: np_psnr_forget frees its pending slot and a late reply is dropped); each request has a
+number (its user pointer) and ps3_np_matching2_room_list() copies only the current request's answer, with that number and its send-to-reply
+time. Neither touches a title request, a guest callback, the context or the join target of 7924. tests/test_np_matching2.c stubs np_psnr_forget.
 Also: on_search's entry bound is 32 bytes (was 34, which dropped a last room whose external blob had 0 or 1 bytes).
 Tested: installer/tools/np_room_tag_test.sh (the real sceNpMatching2.c with psnr stubbed).
 
+diff --git a/libs/network/np_psnr.c b/libs/network/np_psnr.c
+index 5da6be8..9294ce5 100644
+--- a/libs/network/np_psnr.c
++++ b/libs/network/np_psnr.c
+@@ -185,6 +185,15 @@ uint32_t np_psnr_request(uint8_t type, const void* body, uint32_t len,
+     return req;
+ }
+ 
++void np_psnr_forget(uint32_t req)
++{
++    if (!req) return;
++    LOCK();
++    for (int i = 0; i < PENDING_MAX; i++)
++        if (s_pending[i].req == req) { s_pending[i].req = 0; s_pending[i].fn = NULL; s_pending[i].user = NULL; break; }
++    UNLOCK();
++}
++
+ void np_psnr_on_push(void (*fn)(const psnr_msg*))
+ {
+     LOCK();
+diff --git a/libs/network/np_psnr.h b/libs/network/np_psnr.h
+index b83f7b1..61caa85 100644
+--- a/libs/network/np_psnr.h
++++ b/libs/network/np_psnr.h
+@@ -58,6 +58,8 @@ uint32_t np_psnr_request(uint8_t type, const void* body, uint32_t len,
+ 
+ /* Where server pushes go (room events). One handler: Matching2. */
+ void np_psnr_on_push(void (*fn)(const psnr_msg* push));
++/* J-Stars patch 7943: forget a request the caller gave up on: its pending slot is free again and a late reply is dropped. */
++void np_psnr_forget(uint32_t req);
+ 
+ /* Called at the start of every np_psnr_pump(), for work that falls due over
+  * time rather than on a message (Matching2's deferred signaling). */
 diff --git a/libs/network/sceNpMatching2.c b/libs/network/sceNpMatching2.c
-index 76e6b5d..fae6301 100644
+index 76e6b5d..bf2db73 100644
 --- a/libs/network/sceNpMatching2.c
 +++ b/libs/network/sceNpMatching2.c
 @@ -191,6 +191,8 @@ static u8 s_exhausted[SCE_NP_MATCHING2_CTX_MAX + 1];
@@ -111,7 +145,7 @@ index 76e6b5d..fae6301 100644
      u8* p = psnr_put64(body, c->room.id);
      *p++ = 0;
      u32 l = attrs_pack(&c->room.ext, p + 2); psnr_put16(p, (u16)l); p += 2 + l;
-@@ -1591,6 +1634,79 @@ int ps3_np_matching2_join_target(u64* room)
+@@ -1591,6 +1634,90 @@ int ps3_np_matching2_join_target(u64* room)
      return st;
  }
  
@@ -133,26 +167,32 @@ index 76e6b5d..fae6301 100644
 +#endif
 +static int s_list_busy, s_list_ok, s_list_rtt = -1, s_list_start;
 +static u64 s_list_sent, s_list_last0;
-+static u32 s_list_gen, s_list_len;
++static u32 s_list_seq, s_list_req;   /* the number of the request in flight (or the last one), and its np_psnr id */
++static u32 s_list_done, s_list_len;  /* the number of the request whose answer is kept (0 = none yet) */
 +static u8* s_list_buf;
 +
 +void ps3_np_matching2_set_advert_fn(ps3_m2_advert_fn fn) { s_advert_fn = fn; }
 +
++/* The reply of request number (uintptr_t)user. Only the current request's answer is kept: a late reply of one that was given up is dropped. */
 +static void on_port_list(void* user, const psnr_msg* m)
 +{
-+    (void)user;
++    const u32 seq = (u32)(uintptr_t)user;
 +    const u64 now = now_ms();
-+    int failed = 0;
++    int failed = 0, stale = 0;
 +    LIST_LOCK();
-+    s_list_busy = 0;
-+    if (m->type == PSNR_ROOM_LIST && m->len >= 4 && m->len <= 65535) {
-+        u8* b = (u8*)realloc(s_list_buf, m->len);
-+        if (b) { s_list_buf = b; memcpy(b, m->data, m->len); s_list_len = m->len; s_list_ok = 1; s_list_rtt = (int)(now - s_list_sent); }
-+        else { s_list_ok = 0; failed = 1; }
-+    } else { s_list_ok = 0; failed = 1; }
-+    s_list_gen++;
++    if (seq != s_list_seq) stale = 1;
++    else {
++        s_list_busy = 0; s_list_req = 0;
++        if (m->type == PSNR_ROOM_LIST && m->len >= 4 && m->len <= 65535) {
++            u8* b = (u8*)realloc(s_list_buf, m->len);
++            if (b) { s_list_buf = b; memcpy(b, m->data, m->len); s_list_len = m->len; s_list_ok = 1; s_list_rtt = (int)(now - s_list_sent); }
++            else { s_list_ok = 0; failed = 1; }
++        } else { s_list_ok = 0; failed = 1; }
++        s_list_done = seq;
++    }
 +    LIST_UNLOCK();
-+    if (failed) printf("[sceNpMatching2] port room list: no list (reply 0x%02X)\n", m->type);
++    if (stale) printf("[sceNpMatching2] port room list: a late reply of a request given up, dropped\n");
++    else if (failed) printf("[sceNpMatching2] port room list: no list (reply 0x%02X)\n", m->type);
 +}
 +
 +int ps3_np_matching2_list_rooms(int start, int max)
@@ -160,42 +200,47 @@ index 76e6b5d..fae6301 100644
 +    if (start < 0 || start > 65535 || !np_psnr_connected()) return 0;
 +    if (max <= 0 || max > 100) max = 100;
 +    const u64 now = now_ms();
++    u32 forget = 0;
 +    LIST_LOCK();
-+    if (s_list_busy && now - s_list_sent < PS3_M2_LIST_LOST_MS) { LIST_UNLOCK(); return 0; }       /* one in flight (a lost one expires) */
++    if (s_list_busy && now - s_list_sent < PS3_M2_LIST_LOST_MS) { LIST_UNLOCK(); return 0; }       /* one in flight */
 +    if (start == 0 && s_list_last0 && now - s_list_last0 < PS3_M2_LIST_MIN_MS) { LIST_UNLOCK(); return 0; }   /* a new refresh: 2 s apart */
-+    s_list_busy = 1; s_list_sent = now; s_list_start = start;
++    if (s_list_busy) forget = s_list_req;   /* given up: its np_psnr slot is freed, a late reply is dropped */
++    const u32 seq = ++s_list_seq ? s_list_seq : ++s_list_seq;   /* never 0 */
++    s_list_busy = 1; s_list_sent = now; s_list_start = start; s_list_req = 0;
 +    if (start == 0) s_list_last0 = now;
 +    LIST_UNLOCK();
++    if (forget) np_psnr_forget(forget);
 +    u8 body[4];
 +    psnr_put16(psnr_put16(body, (u16)start), (u16)max);
-+    if (!np_psnr_request(PSNR_SEARCH_ROOMS, body, 4, on_port_list, NULL)) {
-+        LIST_LOCK(); s_list_busy = 0; LIST_UNLOCK();
-+        return 0;
-+    }
-+    return 1;
++    const u32 req = np_psnr_request(PSNR_SEARCH_ROOMS, body, 4, on_port_list, (void*)(uintptr_t)seq);
++    LIST_LOCK();
++    if (!req) { if (s_list_seq == seq) s_list_busy = 0; }
++    else if (s_list_seq == seq && s_list_busy) s_list_req = req;   /* (a reply may already have come on the pump thread) */
++    LIST_UNLOCK();
++    return req ? (int)(seq & 0x7FFFFFFF) : 0;
 +}
 +
 +int ps3_np_matching2_room_list(u8* buf, int cap, int* len, int* start, int* rtt_ms)
 +{
 +    LIST_LOCK();
-+    const int gen = (int)(s_list_gen & 0x7FFFFFFF);
-+    if (len) *len = !s_list_gen ? 0 : !s_list_ok ? -1 : (int)s_list_len;
++    const int done = (int)(s_list_done & 0x7FFFFFFF);
++    if (len) *len = !s_list_done ? 0 : !s_list_ok ? -1 : (int)s_list_len;
 +    if (start) *start = s_list_start;
 +    if (rtt_ms) *rtt_ms = s_list_ok ? s_list_rtt : -1;
-+    if (s_list_ok && buf && cap >= (int)s_list_len) memcpy(buf, s_list_buf, s_list_len);
-+    else if (s_list_ok && len) *len = -2;   /* the buffer is too small */
++    if (s_list_done && s_list_ok && buf && cap >= (int)s_list_len) memcpy(buf, s_list_buf, s_list_len);
++    else if (s_list_done && s_list_ok && len) *len = -2;   /* the buffer is too small */
 +    LIST_UNLOCK();
-+    return gen;
++    return done;
 +}
 +
  s32 sceNpMatching2SignalingGetConnectionStatus(u16 ctxId, u64 roomId, u16 memberId,
                                                 u32 connStatus, u32 peerAddr, u32 peerPort)
  {
 diff --git a/libs/network/sceNpMatching2.h b/libs/network/sceNpMatching2.h
-index 14508f9..7fc735c 100644
+index 14508f9..251086c 100644
 --- a/libs/network/sceNpMatching2.h
 +++ b/libs/network/sceNpMatching2.h
-@@ -109,6 +109,26 @@ int  ps3_np_matching2_room(u64* room, int* members, int* max, int* is_owner, cha
+@@ -109,6 +109,30 @@ int  ps3_np_matching2_room(u64* room, int* members, int* max, int* is_owner, cha
  void ps3_np_matching2_set_join_target(u64 room);
  int  ps3_np_matching2_join_target(u64* room);
  
@@ -205,15 +250,19 @@ index 14508f9..7fc735c 100644
 + *   room's external data as owner, and is added as one bin attribute PS3_M2_ADVERT_ATTR, last. No fn or 0: the room data is
 + *   exactly what the title gave. Set it once at start.
 + * ps3_np_matching2_list_rooms(start, max): one SEARCH_ROOMS of the port's own over the title's psnr connection (max 1..100).
-+ *   1 sent; 0 not: not connected, one still in flight (a lost one is given up after PS3_M2_LIST_LOST_MS), or a new list
-+ *   (start 0) less than PS3_M2_LIST_MIN_MS after the last. It touches no title request, callback, context or join target.
-+ * ps3_np_matching2_room_list(buf, cap, &len, &start, &rtt_ms): the last answer, as the ROOM_LIST payload (total u16 | count u16 |
-+ *   entries). Returns a generation that counts answers (0 = none yet); len -1 = the last request failed, -2 = cap too small;
-+ *   rtt_ms = that request's send-to-reply time (this game's round trip to the server). Any thread. */
++ *   Returns the request's number (> 0); 0 = not sent: not connected, one still in flight, or a new list (start 0) less than
++ *   PS3_M2_LIST_MIN_MS after the last. A request unanswered for PS3_M2_LIST_LOST_MS is given up by the next one: its np_psnr
++ *   slot is freed (np_psnr_forget) and a late reply is dropped. It touches no title request, callback, context or join target.
++ * ps3_np_matching2_room_list(buf, cap, &len, &start, &rtt_ms): the last answer of the CURRENT request, as the ROOM_LIST payload
++ *   (total u16 | count u16 | entries). Returns the number of the request it answers (0 = none yet): an answer counts only when
++ *   that is the number list_rooms gave. len -1 = that request failed, -2 = cap too small; rtt_ms = its send-to-reply time (this
++ *   game's round trip to the server). Any thread. */
 +#define PS3_M2_ADVERT_ATTR   0x4A53
 +#define PS3_M2_ADVERT_MAX    200
 +#define PS3_M2_LIST_MIN_MS   2000
++#ifndef PS3_M2_LIST_LOST_MS   /* a host test may shorten it */
 +#define PS3_M2_LIST_LOST_MS  10000
++#endif
 +typedef int (*ps3_m2_advert_fn)(char* out, int cap);
 +void ps3_np_matching2_set_advert_fn(ps3_m2_advert_fn fn);
 +int  ps3_np_matching2_list_rooms(int start, int max);
@@ -222,3 +271,15 @@ index 14508f9..7fc735c 100644
  #ifdef __cplusplus
  }
  #endif
+diff --git a/libs/network/tests/test_np_matching2.c b/libs/network/tests/test_np_matching2.c
+index ec397db..3070531 100644
+--- a/libs/network/tests/test_np_matching2.c
++++ b/libs/network/tests/test_np_matching2.c
+@@ -53,6 +53,7 @@ static void (*s_push)(const psnr_msg*);
+ int np_psnr_enabled(void) { return 1; }
+ int np_psnr_connect(const char* comm_id) { (void)comm_id; return 0; }
+ int np_psnr_connected(void) { return 1; }
++void np_psnr_forget(uint32_t req) { (void)req; }   /* patch 7943 */
+ uint32_t np_psnr_request(uint8_t type, const void* body, uint32_t len, np_psnr_reply_fn fn, void* user)
+ {
+     s_type = type; s_len = len; memcpy(s_body, body, len); s_fn = fn; s_user = user;

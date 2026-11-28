@@ -10,6 +10,7 @@
  *     search answer or the join target (7924), in either reply order;
  *   - on_search's entry bound: a last room with an empty external blob is listed (it was dropped by the 34-byte bound).
  *   bash installer/tools/np_room_tag_test.sh TOOLKIT_DIR */
+#define PS3_M2_LIST_LOST_MS 300   /* shortened for the give-up case (10 s in the build) */
 #include "libs/network/sceNpMatching2.c"
 
 #include <assert.h>
@@ -35,16 +36,18 @@ void np_signaling_room_peer(const char* online_id, const u8 ip[4], u16 port, int
 
 /* psnr: connected; every request is queued (type, body, reply fn), answered by the test in any order */
 typedef struct { uint8_t type; u8 body[4096]; u32 len; np_psnr_reply_fn fn; void* user; int open; } sent_t;
-static sent_t s_sent[16];
+static sent_t s_sent[32];
 static int s_nsent;
 static int s_connected = 1;
 static void (*s_push)(const psnr_msg*);   /* kept for np_psnr_on_push */
 int np_psnr_enabled(void) { return 1; }
 int np_psnr_connect(const char* comm_id) { (void)comm_id; return 0; }
 int np_psnr_connected(void) { return s_connected; }
+static uint32_t s_forgot;
+void np_psnr_forget(uint32_t req) { s_forgot = req; }
 uint32_t np_psnr_request(uint8_t type, const void* body, uint32_t len, np_psnr_reply_fn fn, void* user)
 {
-    assert(s_nsent < 16 && len <= 4096);
+    assert(s_nsent < 32 && len <= 4096);
     sent_t* q = &s_sent[s_nsent++];
     q->type = type; q->len = len; memcpy(q->body, body, len); q->fn = fn; q->user = user; q->open = 1;
     return (uint32_t)s_nsent;
@@ -231,7 +234,8 @@ int main(void)
         const int gi = s_nsent - 1;
         assert(s_sent[gi].type == PSNR_SEARCH_ROOMS);
         if (order == 1) sleep_ms(2100);   /* the port's refresh is 2 s apart */
-        assert(ps3_np_matching2_list_rooms(0, 0) == 1);
+        const int seq = ps3_np_matching2_list_rooms(0, 0);
+        assert(seq == order + 1);
         const int pi = s_nsent - 1;
         assert(s_sent[pi].type == PSNR_SEARCH_ROOMS && psnr_get16(s_sent[pi].body) == 0 && psnr_get16(s_sent[pi].body + 2) == 100);
         assert(ps3_np_matching2_list_rooms(0, 0) == 0);   /* one in flight */
@@ -260,7 +264,7 @@ int main(void)
         /* the port's copy: the raw payload, a generation, and its round trip */
         u8 buf[8192]; int len = 0, st = -1, rtt = -2;
         const int gen = ps3_np_matching2_room_list(buf, (int)sizeof buf, &len, &st, &rtt);
-        assert(gen == order + 1 && len == (int)list_len && !memcmp(buf, list, list_len) && st == 0 && rtt >= 0 && rtt < 1000);
+        assert(gen == seq && len == (int)list_len && !memcmp(buf, list, list_len) && st == 0 && rtt >= 0 && rtt < 1000);
         assert(ps3_np_matching2_room_list(buf, 10, &len, NULL, NULL) == gen && len == -2);
     }
     ps3_np_matching2_set_join_target(0);
@@ -276,7 +280,7 @@ int main(void)
     }
     /* pages: a later page may follow at once, a new refresh may not; a dropped connection clears the request */
     {
-        assert(ps3_np_matching2_list_rooms(100, 100) == 1);
+        assert(ps3_np_matching2_list_rooms(100, 100) == 3);
         srv_answer(s_nsent - 1, 0, NULL, 0);   /* the connection dropped before the reply */
         int len = 5, st = 0, rtt = 0;
         const int gen = ps3_np_matching2_room_list(NULL, 0, &len, &st, &rtt);
@@ -287,7 +291,23 @@ int main(void)
         assert(ps3_np_matching2_list_rooms(0, 0) == 0);   /* not connected: nothing sent */
         s_connected = 1;
         const int before = s_nsent;
-        assert(ps3_np_matching2_list_rooms(0, 500) == 1 && s_nsent == before + 1 && psnr_get16(s_sent[before].body + 2) == 100);
+        assert(ps3_np_matching2_list_rooms(0, 500) == 4 && s_nsent == before + 1 && psnr_get16(s_sent[before].body + 2) == 100);
+        /* the give-up: request 4 is not answered; after PS3_M2_LIST_LOST_MS the next one (a later page: no 2 s rule) frees its slot */
+        const int r4 = s_nsent - 1;
+        assert(ps3_np_matching2_list_rooms(100, 0) == 0);   /* still in flight */
+        sleep_ms(350);
+        assert(ps3_np_matching2_list_rooms(100, 0) == 5 && s_forgot == (uint32_t)(r4 + 1));
+        const int r5 = s_nsent - 1;
+        len = 0;
+        srv_answer(r4, PSNR_ROOM_LIST, list, list_len);   /* the late reply of 4 (in the build np_psnr would drop it: its slot is gone) */
+        assert(ps3_np_matching2_room_list(NULL, 0, &len, NULL, NULL) == 3 && len == -1);   /* not taken for 5: still the answer of 3 */
+        srv_answer(r5, PSNR_ROOM_LIST, list, list_len);
+        u8 buf[8192];
+        assert(ps3_np_matching2_room_list(buf, (int)sizeof buf, &len, NULL, NULL) == 5 && len == (int)list_len);
+        /* a reply that lands between two requests is never taken for the next one: the number says whose it is */
+        sleep_ms(2100);
+        const int s6 = ps3_np_matching2_list_rooms(0, 0);
+        assert(s6 == 6 && ps3_np_matching2_room_list(NULL, 0, NULL, NULL, NULL) == 5);
     }
     assert(s_tag_calls > 0);
     printf("np_room_tag_test: all passed\n");

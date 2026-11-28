@@ -30,15 +30,18 @@ static std::string room_list(int total, const std::vector<R>& rs)
 }
 static WirePage parse(const std::string& s) { WirePage p; CHECK(parse_room_list((const uint8_t*)s.data(), s.size(), &p)); return p; }
 static std::string unhex(const char* h) { std::string s; for (; h[0] && h[1]; h += 2) { unsigned v; std::sscanf(h, "%2x", &v); s += (char)v; } return s; }
-static std::string tag(uint32_t build, Mode m, bool rb, const char* name = "") { Advert a; a.build = build; a.mode = m; a.rollback = rb; a.name = name; return attr_bin(kAdvertAttr, make_advert(a)); }
+static std::string tag(uint32_t build, Mode m, bool rb, const char* host, const char* name = "") { Advert a; a.build = build; a.mode = m; a.rollback = rb; a.host = host; a.name = name; return attr_bin(kAdvertAttr, make_advert(a)); }
 
 // A ROOM_LIST payload from re-psn 0.8.0's own server code (server/rooms.go searchRooms over loopback, a Go test in a scratch copy, 2026-11-28):
 // rooms 1 alice (2/4, the game-like pack 0x4C=7, 0x55="abc"), 2 carol (1/4, the same pack and the tag "jsr=1;ver=1234abcd;mode=1v1;rb=1;
-// name=Friday"), 3 dave (1/4, no external data); erin's full 2-place room and another title's room are not listed.
+// host=carol;name=Friday"), 3 gina (1/4, a tag whose host is hank: a former owner's), 4 dave (1/4, no external data); erin's full 2-place
+// room and another title's room are not listed.
 static const char* kCaptured =
-    "000300030000000000000001616c6963650000000000000000000000020400000000000f004c0000000007005501000361626300000000000000026361726f6c"
-    "00000000000000000000000104000000000040004c000000000700550100036162634a5301002c6a73723d313b7665723d31323334616263643b6d6f64653d"
-    "3176313b72623d313b6e616d653d4672696461790000000000000003646176650000000000000000000000000104000000000000";
+    "000400040000000000000001616c6963650000000000000000000000020400000000000f004c0000000007005501000361626300000000000000026361726f6c"
+    "0000000000000000000000010400000000004b004c000000000700550100036162634a530100376a73723d313b7665723d31323334616263643b6d6f64653d31"
+    "76313b72623d313b686f73743d6361726f6c3b6e616d653d467269646179000000000000000367696e610000000000000000000000000104000000000048004c"
+    "000000000700550100036162634a530100346a73723d313b7665723d31323334616263643b6d6f64653d3276323b72623d313b686f73743d68616e6b3b6e616d"
+    "653d476f6e650000000000000004646176650000000000000000000000000104000000000000";
 
 int main()
 {
@@ -46,32 +49,33 @@ int main()
     {
         const std::string s = unhex(kCaptured);
         WirePage p = parse(s);
-        CHECK(p.total == 3 && p.rooms.size() == 3);
+        CHECK(p.total == 4 && p.rooms.size() == 4);
         CHECK(p.rooms[0].id == 1 && p.rooms[0].owner == "alice" && p.rooms[0].cur == 2 && p.rooms[0].max == 4 && p.rooms[0].external == attr_int(0x4C, 7) + attr_bin(0x55, "abc"));
-        CHECK(p.rooms[2].id == 3 && p.rooms[2].owner == "dave" && p.rooms[2].external.empty());
+        CHECK(p.rooms[3].id == 4 && p.rooms[3].owner == "dave" && p.rooms[3].external.empty());
         Context c; c.own_build = 0x1234abcdu;
         RoomList L(c);
         L.requested(0);
         L.apply(p, 0, 100);
         const std::vector<RoomEntry> v = L.rooms();
-        CHECK(v.size() == 3 && v[0].id == 3 && v[1].id == 2 && v[2].id == 1);   // newest first
-        const RoomEntry& carol = v[1];
+        CHECK(v.size() == 4 && v[0].id == 4 && v[1].id == 3 && v[2].id == 2 && v[3].id == 1);   // newest first
+        const RoomEntry& carol = v[2];
         CHECK(carol.tagged && carol.mode == Mode::M1v1 && carol.display_name() == "Friday" && carol.ver == Ver::Match && carol.rb == Rb::Yes && carol.rollback);
         CHECK(std::string(carol.version_text()) == "Same version" && carol.mode_label() == "1 vs 1");
-        // old builds' rooms: listed, mode / name / version "?", rollback never claimed
-        for (const RoomEntry* e : { &v[0], &v[2] }) {
+        // old builds' rooms, and gina's room whose tag names a host who left: listed, mode / name / version "?", rollback never claimed
+        for (const RoomEntry* e : { &v[0], &v[1], &v[3] }) {
             CHECK(!e->tagged && e->mode_label() == "?" && e->display_name() == "?" && std::string(e->version_text()) == "?");
             CHECK(e->rb != Rb::Yes && !e->rollback);
         }
         CHECK(v[0].rb == Rb::Maybe && std::string(v[0].netcode) == "Rollback if both run the same build");   // dave: 2 humans with me
-        CHECK(v[2].rb == Rb::No && std::string(v[2].netcode).rfind("The game's own netcode", 0) == 0);      // alice: 3 humans at setting 2
-        CHECK(v[0].tab_mode == Mode::M1v1 && v[2].tab_mode == Mode::M2v2);   // dave 1/4: 2 humans with me; alice 2/4: 3 humans
-        CHECK(L.count(Tab::T1v1) == 2 && L.count(Tab::T2v2) == 1 && L.count(Tab::T3v3) == 0 && L.rooms_open() == 3);
+        CHECK(v[1].rb == Rb::Maybe && v[1].host == "gina");                                                  // hank's tag is ignored
+        CHECK(v[3].rb == Rb::No && std::string(v[3].netcode).rfind("The game's own netcode", 0) == 0);      // alice: 3 humans at setting 2
+        CHECK(v[0].tab_mode == Mode::M1v1 && v[3].tab_mode == Mode::M2v2);
+        CHECK(L.count(Tab::T1v1) == 3 && L.count(Tab::T2v2) == 1 && L.count(Tab::T3v3) == 0 && L.rooms_open() == 4);
         RoomEntry q;
         CHECK(L.quick_pick(Tab::All, &q) && q.id == 2);                   // only the tagged room of this build
         Context other = c; other.own_build = 1; L.set_context(other);
         L.apply(p, 0, 200);
-        CHECK(L.rooms()[1].ver == Ver::Other && !L.rooms()[1].rollback && !L.quick_pick(Tab::All, &q));
+        CHECK(L.rooms()[2].ver == Ver::Other && !L.rooms()[2].rollback && !L.quick_pick(Tab::All, &q));
     }
     // ---- fuzz: truncations, flipped bytes and random lengths never crash, never read past the end ----
     {
@@ -93,7 +97,7 @@ int main()
             WirePage p;
             if (parse_room_list(b.empty() ? nullptr : b.data(), b.size(), &p)) {
                 ok++;
-                size_t sum = 4; for (const WireRoom& w : p.rooms) { sum += 32 + w.external.size(); CHECK(w.owner.size() <= 16); (void)parse_attrs(w.external); (void)advert_of(w.external); }
+                size_t sum = 4; for (const WireRoom& w : p.rooms) { sum += 32 + w.external.size(); CHECK(w.owner.size() <= 16); (void)parse_attrs(w.external); (void)advert_of(w.external, w.owner); }
                 CHECK(sum == b.size());
                 RoomList L; L.apply(p, 0, 1); (void)L.rooms(Tab::T1v1);
             } else bad++;
@@ -115,29 +119,40 @@ int main()
     }
     // ---- the tag: only shown fields, never an address, never 3v3 ----
     {
-        Advert a; a.build = 0x1234abcdu; a.mode = Mode::M2v2; a.rollback = true; a.name = "  Friday;night=fights|:  ";
+        Advert a; a.build = 0x1234abcdu; a.mode = Mode::M2v2; a.rollback = true; a.host = "carol"; a.name = "  Friday;night=fights|:  ";
         const std::string t = make_advert(a);
-        CHECK(t == "jsr=1;ver=1234abcd;mode=2v2;rb=1;name=Fridaynightfights");
+        CHECK(t == "jsr=1;ver=1234abcd;mode=2v2;rb=1;host=carol;name=Fridaynightfights");
         const Advert b = parse_advert(t);
-        CHECK(b.ok && b.build == 0x1234abcdu && b.mode == Mode::M2v2 && b.rollback && b.name == "Fridaynightfights");
+        CHECK(b.ok && b.build == 0x1234abcdu && b.mode == Mode::M2v2 && b.rollback && b.host == "carol" && b.name == "Fridaynightfights");
+        Advert nh = a; nh.host = ""; CHECK(make_advert(nh).empty());                       // no host name: no tag
+        nh.host = "bad name"; CHECK(make_advert(nh).empty());
+        CHECK(!parse_advert("jsr=1;ver=00000001;mode=2v2;rb=1").ok);                      // a tag without host= counts as none
+        // only for its own host (case does not matter, as on the server)
+        const std::string ext1 = attr_bin(kAdvertAttr, t);
+        CHECK(advert_of(ext1, "Carol").ok && !advert_of(ext1, "bob").ok);
         Advert ip = a; ip.name = "join 192.168.1.20 now";
-        CHECK(make_advert(ip) == "jsr=1;ver=1234abcd;mode=2v2;rb=1");                     // a name holding an address is dropped whole
-        ip.name = "v10.0.0.1"; CHECK(make_advert(ip).find("name") == std::string::npos);
+        CHECK(make_advert(ip) == "jsr=1;ver=1234abcd;mode=2v2;rb=1;host=carol");          // a name holding an address is dropped whole
+        for (const char* bad : { "v10.0.0.1", "192 168 1 5", "192-168-1-5", "at 192,168,1,5", "3232235781", "c0a80105", "C0A80105 room",
+                                 "myhouse.duckdns.org", "go to a.b.c", "1.2.3" }) {
+            ip.name = bad; CHECK(make_advert(ip).find("name") == std::string::npos);
+        }
+        for (const char* good : { "Friday fights", "Round 1.2", "Mr.Smith", "Team 2 vs 3", "1v1 only", "Best of 5", "beef" }) {
+            ip.name = good; CHECK(make_advert(ip).find(std::string("name=") + good) != std::string::npos);
+        }
         ip.name = "host:36100"; CHECK(make_advert(ip).find(':') == std::string::npos);    // no ':' (no host:port)
-        ip.name = "Round 1.2.3"; CHECK(make_advert(ip).find("name=Round 1.2.3") != std::string::npos);   // three groups are not an address
-        CHECK(has_dotted_quad("a1.2.3.4") && has_dotted_quad("10.0.0.255") && !has_dotted_quad("1.2.3") && !has_dotted_quad("1..2.3.4") && !has_dotted_quad(""));
+        CHECK(has_dotted_quad("a1.2.3.4") && has_dotted_quad("10.0.0.255") && has_dotted_quad("1 2 3 4") && !has_dotted_quad("1.2.3") && !has_dotted_quad("1..2.3.4") && !has_dotted_quad("1234.1.1.1") && !has_dotted_quad(""));
         Advert six = a; six.mode = Mode::M3v3;
         CHECK(make_advert(six).empty());                                                    // 3v3: coming later, never tagged
         Advert none = a; none.mode = Mode::Unknown; CHECK(make_advert(none).empty());
         Advert l = a; l.name = std::string(40, 'x');
         CHECK(parse_advert(make_advert(l)).name.size() == kNameMax && make_advert(l).size() <= kAdvertMax);
         // a later build's keys are ignored; malformed ones are refused
-        CHECK(parse_advert("jsr=1;mode=2v2;ver=00000001;new=x").ok);
-        CHECK(parse_advert("jsr=1;ver=00000001;mode=1v1;rtt=45;lock=1").ok);   // the dropped design fields of b998174 are simply ignored
+        CHECK(parse_advert("jsr=1;mode=2v2;ver=00000001;host=x;new=x").ok);
+        CHECK(parse_advert("jsr=1;ver=00000001;mode=1v1;host=x;rtt=45;lock=1").ok);   // the dropped design fields of b998174 are simply ignored
         CHECK(!parse_advert("jsr=2;ver=00000001;mode=2v2").ok && !parse_advert("jsr=1;ver=0000001;mode=2v2").ok && !parse_advert("jsr=1;ver=00000001;mode=4v4").ok);
         CHECK(!parse_advert("jsr=1;ver=00000001;mode=2v2;name=" + std::string(300, 'x')).ok);   // over the toolkit's 200 bytes
         const std::string ext = attr_int(0x4C, 1) + attr_bin(0x55, "zz") + attr_bin(kAdvertAttr, t);
-        CHECK(advert_of(ext).ok && !advert_of(attr_int(0x4C, 1)).ok && !advert_of(attr_int(kAdvertAttr, 1)).ok);
+        CHECK(advert_of(ext, "carol").ok && !advert_of(attr_int(0x4C, 1), "carol").ok && !advert_of(attr_int(kAdvertAttr, 1), "carol").ok);
     }
     // ---- netcode labels ----
     {
@@ -153,15 +168,15 @@ int main()
     // ---- entries and tabs (a future 3v3 tag is listed under All only, never rollback, never Quick Play) ----
     {
         Context c; c.own_build = 0xaaaa0001u; c.max_players_setting = 2;
-        const std::string tag3 = attr_bin(kAdvertAttr, "jsr=1;ver=aaaa0001;mode=3v3;rb=1;name=Six");   // only a later build could write it
+        const std::string tag3 = attr_bin(kAdvertAttr, "jsr=1;ver=aaaa0001;mode=3v3;rb=1;host=Mid;name=Six");   // only a later build could write it
         RoomList L(c);
         L.requested(1000);
         L.apply(parse(room_list(6, {
             { 5, "Old", 1, 4, 0, "" },
             { 7, "Rv", 1, 2, 0x40000000u, "rb=1;ver=00000001" },          // a rollback rendezvous room: never listed
-            { 9, "New", 1, 4, 0, tag(c.own_build, Mode::M1v1, true, "Duel") },
+            { 9, "New", 1, 4, 0, tag(c.own_build, Mode::M1v1, true, "New", "Duel") },
             { 8, "Mid", 2, 6, 0, tag3 },
-            { 10, "Big", 2, 4, 0, tag(c.own_build, Mode::M2v2, true) },
+            { 10, "Big", 2, 4, 0, tag(c.own_build, Mode::M2v2, true, "Big") },
             { 6, "Full", 4, 4, 0, "" } })), 0, 2000);                    // raced full: dropped
         const std::vector<RoomEntry> all = L.rooms();
         CHECK(all.size() == 4 && all[0].id == 10 && all[1].id == 9 && all[2].id == 8 && all[3].id == 5);
@@ -172,7 +187,7 @@ int main()
         RoomEntry q;
         CHECK(L.quick_pick(Tab::All, &q) && q.id == 9 && !L.quick_pick(Tab::T3v3, &q) && !L.quick_pick(Tab::T2v2, &q));
         c.max_players_setting = 4; L.set_context(c);
-        L.apply(parse(room_list(1, { { 10, "Big", 2, 4, 0, tag(c.own_build, Mode::M2v2, true) } })), 0, 2100);
+        L.apply(parse(room_list(1, { { 10, "Big", 2, 4, 0, tag(c.own_build, Mode::M2v2, true, "Big") } })), 0, 2100);
         CHECK(L.quick_pick(Tab::All, &q) && q.id == 10);
         CHECK(L.newest(10).size() == 1);
     }
