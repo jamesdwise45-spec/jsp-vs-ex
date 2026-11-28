@@ -74,7 +74,18 @@ jobs:
           cat > notes.md <<EOF
           Online test build $VERSION of draft PR Tsamiuy/jsp-vs-ex#248 (rollback for Online Battle). Not an official release of the project.
 
-          ## New in test13
+          ## New in test14
+
+          - **Uninstall test13 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test14 on every PC. **Everyone in the room needs test14**: a test13 PC gets the version message instead of a broken fight.
+          - **New online menus.** Battle Modes > Online Battle now opens a new hub drawn with the game's own art: Play (Quick Play, Ranked Match, Join with Code, Direct Connection), Rooms (a room list with 1 vs 1 and 2 vs 2 filters) and Settings (Connection, Netcode, Discord, About). Settings are saved when you leave. JSP_ONLINE_MENU_B=0 in play_settings.txt brings back the game's own menus. 3 vs 3 online and Watch are greyed out for now.
+          - **1 vs 1 online (new, please try it).** On Rooms > Create a Room, press Left/Right to pick 1 VS 1 or 2 VS 2 (also in Settings > Netcode > Room mode). In 1 vs 1 there are no partners, just the two of you. The other player's game confirms it first: you see "1 vs 1: waiting for the other player to confirm...". If the two PCs ever disagree, rollback is refused with a message instead of a broken fight, and the room falls back to 2 vs 2 if the other side does not confirm.
+          - **Training Mode, Arcade for 2 Players and the rest of the official 0.7.0 and 0.7.1 updates are in.** They work with online switched on. The Model Viewer box stays off while online rollback is on.
+          - **Closing the game no longer sometimes ends with a crash report.** This was an old bug in how the game shut down its background work.
+          - **Sound loading waits more exactly in online fights,** including after a rollback. After each match the log says what each wait was for, so please send a support bundle after every session; it helps us find the remaining lag spikes.
+          - **Ranked Match** still uses the game's own netcode. The log now notes which screen you were on, so we can bring rollback to Ranked next: please try a Rank Match or two and send the bundle.
+          - Known: in a long fight with lots of rollbacks, a fight can still end early with "a game helper thread was busy" (the test13 room-34 case). It ends safely and the room stays; we are working on it.
+
+          ## From test13
 
           - **Uninstall test12 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.0-test13 on every PC. **Everyone in the room needs test13**: a test12 and a test13 PC can't use rollback together.
           - **Pick your team.** The colour team you choose in the room is now the team you fight on, in every online case: 2 players with CPUs (you can team up with your friend), 3 players with a CPU, 4 players, and after Fight again or Select character. **Pick different colours to fight each other.** The host's Teams row in the after-match picker starts on "As chosen in the room" every round.
