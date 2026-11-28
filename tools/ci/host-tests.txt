@@ -111,6 +111,7 @@ windows | installer/tools/script_paths_test.py {fake_tool} {scratch}
 windows | installer/tools/audio_lock_test.sh {toolkit} {scratch}
 # toolkit patches 7950/7952: the lwcond signal counters and the WaitOnAddress wake, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/lwcond_track_test.sh {toolkit} {scratch}
+windows | installer/tools/fiber_stale_test.sh {toolkit} {scratch}
 # toolkit patch 7928 on the game's own platform (Winsock): the same test_sys_net.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/sys_net_test.sh {toolkit} {scratch}
 # toolkit patch 7936 on Winsock: the same test_np_nat.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)

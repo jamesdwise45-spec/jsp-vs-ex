@@ -127,7 +127,8 @@ struct FakeIO : jpm::SettingsIO {
     bool load(std::string& t, std::string&) override { t = text; return true; }
     bool save(const std::string& t, std::string&) override { text = t; saves++; return true; }
     const char* active(const char* k) override { auto it = env.find(k); return it == env.end() ? nullptr : it->second.c_str(); }
-    void live(const char*, const char*) override {}
+    std::vector<std::string> lives;   // live(key, value) calls, "KEY=value"
+    void live(const char* k, const char* v) override { lives.push_back(std::string(k) + "=" + v); }
     int poll_vk(bool) override { return 0; }
     std::string path() override { return "C:/Games/JSP/play_settings.txt"; }
 };
@@ -470,7 +471,7 @@ static void test_settings()
     Flow f; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
     press(f, B_L1, now); press(f, B_R1, now);
     CHECKF(f.set.m.nc == jpno::NC_ROLLBACK && !f.set.m.rb.host, "nc %d host %d net_on %d saved %d msg %s", f.set.m.nc, int(f.set.m.rb.host), int(f.set.m.net_on), f.set.m.nc_saved, f.set.m.msg.c_str());
-    { const std::vector<int> r = f.set.rows(ST_NETCODE); CHECK(r.size() == 7 && r[0] == jpno::R_NETCODE && r[3] == jpno::R_JOIN && r[4] == SR_PING && r[6] == SR_RESTORE); }
+    { const std::vector<int> r = f.set.rows(ST_NETCODE); CHECK(r.size() == 8 && r[0] == jpno::R_NETCODE && r[3] == jpno::R_JOIN && r[4] == SR_MODE && r[5] == SR_PING && r[7] == SR_RESTORE); }
     press(f, B_DOWN, now); press(f, B_RIGHT, now);   // Connection: Direct IP -> re-psn ...
     press(f, B_LEFT, now);                           // ... and back: edited, the join address still bad
     press(f, B_CIRCLE, now);
@@ -559,6 +560,79 @@ struct GlueSim {
         return b;
     }
 };
+// The host's room mode: the Create a Room chips (Left / Right, Cross creates) and the Netcode tab's Room mode row are one key,
+// JSP_ONLINE_MODE ("1v1" / "2v2", lane K's jsp_net_1v1.h), written as the Settings page writes it and set live; JSP_ONLINE_1V1=0 greys 1 vs 1.
+static int chip_kind(const PageView& v, const char* name)
+{
+    for (const auto& t : v.tiles) for (const auto& c : t.chips) if (c.text == name) return c.kind;
+    return -1;
+}
+static void test_room_mode()
+{
+    uint64_t now = 300000;
+    // the chips follow the setting: offer 2 -> 2 VS 2 gold; offer 1 -> 1 VS 1 gold
+    for (int offer = 1; offer <= 2; offer++) {
+        Flow f; FakeBackend be; FakeIO io; f.be = &be; f.io = &io;
+        Snap s = snap_with(rooms_r3(), now); s.offer_mode = offer; f.update(s); f.open_hub(now); f.feed(0, now);
+        press(f, B_R1, now); press(f, B_LEFT, now); CHECK(f.zone == Z_SIDE && f.side == 0 && f.create_mode == offer);
+        const PageView v = f.view(1920, 1080);
+        CHECK(chip_kind(v, "1 VS 1") == (offer == 1 ? 0 : 1) && chip_kind(v, "2 VS 2") == (offer == 1 ? 1 : 0) && chip_kind(v, "3 VS 3  LATER") == 2);
+        CHECKF(v.help.find("1 vs 1 is new: the other player's game confirms it first") != std::string::npos, "help: %s", v.help.c_str());
+    }
+    // Left / Right switches the chip, Cross creates with it; the glue's write: the key in the file and set live
+    {
+        Flow f; FakeBackend be; FakeIO io; io.text = "RES_SCALE=2\n"; f.be = &be; f.io = &io;
+        f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
+        press(f, B_R1, now); press(f, B_LEFT, now); CHECK(f.create_mode == 2);
+        press(f, B_RIGHT, now); CHECK(f.create_mode == 1 && f.zone == Z_SIDE && f.side == 0);   // Right switches, it does not leave the tile
+        { const PageView v = f.view(1920, 1080); CHECK(chip_kind(v, "1 VS 1") == 0 && chip_kind(v, "2 VS 2") == 1 && v.help.find("1 vs 1 is new") != std::string::npos); }
+        f.take();
+        press(f, B_CROSS, now);
+        const auto a = acts(f); CHECK(a.size() == 1 && a[0].go == Go::Create && a[0].mode == 1);
+        std::string err;
+        CHECK(write_room_mode(io, a[0].mode, err) && io.saves == 1);
+        CHECKF(io.text == "RES_SCALE=2\nJSP_ONLINE_MODE=1v1\n", "%s", io.text.c_str());
+        CHECK(io.lives.size() == 1 && io.lives[0] == "JSP_ONLINE_MODE=1v1");
+        press(f, B_LEFT, now); CHECK(f.create_mode == 2);
+        press(f, B_SQUARE, now); { const auto b = acts(f); CHECK(b.size() == 1 && b[0].mode == 2); CHECK(write_room_mode(io, b[0].mode, err)); }
+        CHECK(io.text == "RES_SCALE=2\nJSP_ONLINE_MODE=2v2\n" && io.lives.back() == "JSP_ONLINE_MODE=2v2");
+        // the Netcode tab shows the same key, and the hub follows what it saves
+        press(f, B_R1, now); CHECK(f.screen == S_SETTINGS); press(f, B_R1, now); CHECK(f.set.tab == ST_NETCODE);
+        while (f.set.row() != SR_MODE) press(f, B_DOWN, now);
+        CHECK(f.set.value(SR_MODE) == "2 vs 2" && f.set.label(SR_MODE) == "Room mode"); { const PageView v = f.view(1920, 1080); CHECK(v.help.find("1 vs 1 is new") != std::string::npos); }
+        press(f, B_RIGHT, now); CHECK(f.set.value(SR_MODE) == "1 vs 1" && f.set.msg.find("1 vs 1 is new") != std::string::npos);
+        press(f, B_CIRCLE, now);
+        CHECKF(io.text == "RES_SCALE=2\nJSP_ONLINE_MODE=1v1\n", "%s", io.text.c_str());
+        CHECK(io.lives.back() == "JSP_ONLINE_MODE=1v1" && f.screen == S_HUB && f.create_mode == 1);
+        // a non-Create action carries no mode
+        f.take(); press(f, B_TRIANGLE, now); { const auto c = acts(f); CHECK(!c.empty() && c[0].mode == 0); }
+    }
+    // a file that says 1v1 opens the row at 1 vs 1 (the reader's rule: "1v1" or "1")
+    {
+        Flow f; FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ONLINE_MODE=1\n"; f.be = &be; f.io = &io;
+        f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
+        press(f, B_L1, now); press(f, B_R1, now); CHECK(f.set.value(SR_MODE) == "1 vs 1");
+    }
+    // JSP_ONLINE_1V1=0: 1 vs 1 greyed, Left / Right refused with the reason, Create stays 2 vs 2, the row cannot be switched
+    {
+        Flow f; FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ONLINE_MODE=1v1\n"; f.be = &be; f.io = &io;
+        Snap s = snap_with(rooms_r3(), now); s.offer_mode = 1; s.one_ok = false; f.update(s); f.open_hub(now); f.feed(0, now);
+        CHECK(f.create_mode == 2);
+        press(f, B_R1, now); press(f, B_LEFT, now);
+        { const PageView v = f.view(1920, 1080); CHECK(chip_kind(v, "1 VS 1") == 2 && chip_kind(v, "2 VS 2") == 0);
+          CHECKF(v.help.find("1 vs 1 is off on this PC") != std::string::npos, "help: %s", v.help.c_str()); }
+        press(f, B_RIGHT, now); CHECK(f.create_mode == 2 && f.msg.find("1 vs 1 is off on this PC") != std::string::npos);
+        f.take(); press(f, B_CROSS, now); { const auto a = acts(f); CHECK(a.size() == 1 && a[0].mode == 2); }
+        press(f, B_R1, now); press(f, B_R1, now); CHECK(f.set.tab == ST_NETCODE);
+        while (f.set.row() != SR_MODE) press(f, B_DOWN, now);
+        CHECK(f.set.value(SR_MODE).find("1 vs 1 off") != std::string::npos);
+        press(f, B_RIGHT, now); CHECK(f.set.msg.find("1 vs 1 is off on this PC") != std::string::npos && !f.set.extras_edited());
+        press(f, B_CIRCLE, now); CHECK(io.saves == 0 && io.lives.empty() && f.create_mode == 2);
+    }
+    // the reader rules match lane K's
+    CHECK(extra_on(extra_index(SR_MODE), "1v1") && extra_on(extra_index(SR_MODE), "1") && !extra_on(extra_index(SR_MODE), "2v2") && !extra_on(extra_index(SR_MODE), nullptr));
+}
+
 static void test_gate()
 {
     // switch off (the default) and the other gates: nothing installs, so the pad chain, the overlay and the menus are untouched
@@ -846,9 +920,12 @@ static std::vector<std::pair<std::string, PageView>> screens(int W, int H)
     f.update(s); f.open_hub(now); f.feed(0, now);
     v.push_back({ "hub_play", f.view(W, H) });
     press(f, B_R1, now); v.push_back({ "hub_rooms", f.view(W, H) });
+    press(f, B_LEFT, now); press(f, B_RIGHT, now); v.push_back({ "hub_rooms_create_1v1", f.view(W, H) });   // the Create tile, 1 VS 1 chosen
     press(f, B_LEFT, now); press(f, B_DOWN, now); press(f, B_CROSS, now); press(f, B_DOWN, now); v.push_back({ "rooms_page", f.view(W, H) });
     press(f, B_CIRCLE, now); press(f, B_R1, now); press(f, B_DOWN, now); v.push_back({ "settings_connection", f.view(W, H) });
     press(f, B_R1, now); v.push_back({ "settings_netcode", f.view(W, H) });
+    while (f.set.row() != SR_MODE) press(f, B_DOWN, now);
+    v.push_back({ "settings_netcode_mode", f.view(W, H) });
     press(f, B_R1, now); v.push_back({ "settings_discord", f.view(W, H) });
     press(f, B_R1, now); v.push_back({ "settings_about", f.view(W, H) });
     press(f, B_CIRCLE, now); press(f, B_L1, now);
@@ -856,6 +933,9 @@ static std::vector<std::pair<std::string, PageView>> screens(int W, int H)
     Flow e; jor::Context c; jor::RoomList L(c); jor::WirePage p; L.requested(now); L.apply(p, 0, now);
     e.update(snap_with(L, now)); e.open_hub(now); e.feed(0, now); press(e, B_R1, now); press(e, B_DOWN, now); press(e, B_CROSS, now);
     v.push_back({ "rooms_empty", e.view(W, H) });
+    // JSP_ONLINE_1V1=0: 1 VS 1 greyed on the Create tile
+    Flow o; Snap so = snap_with(rooms_r3(now - 3000), now); so.one_ok = false; o.update(so); o.open_hub(now); o.feed(0, now);
+    press(o, B_R1, now); press(o, B_LEFT, now); v.push_back({ "hub_rooms_1v1_off", o.view(W, H) });
     // loading and error over the hub
     Flow d; jor::RoomList L2; L2.requested(now); d.update(snap_with(L2, now)); d.open_hub(now); d.feed(0, now); press(d, B_CROSS, now);
     Snap s4 = d.snap; s4.now = now + 4200; d.update(s4); v.push_back({ "hub_loading", d.view(W, H) });
@@ -1047,7 +1127,7 @@ int main(int argc, char** argv)
         }
         return render(argv[2], jmf, disc);
     }
-    test_layout(); test_margins(nullptr); test_flow_hub(); test_flow_quick(); test_flow_rooms(); test_flow_code(); test_settings(); test_gate(); test_review_flow(); test_misc(); test_paint();
+    test_layout(); test_margins(nullptr); test_flow_hub(); test_flow_quick(); test_flow_rooms(); test_flow_code(); test_settings(); test_room_mode(); test_gate(); test_review_flow(); test_misc(); test_paint();
     if (fails) { std::printf("online_menu_test: %d FAILED\n", fails); return 1; }
     std::printf("online_menu_test: all passed\n");
     return 0;

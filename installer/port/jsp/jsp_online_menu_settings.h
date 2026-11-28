@@ -15,6 +15,7 @@
 
 #include "jsp_port_menu_model.h"
 #include "jsp_online_menu_layout.h"
+#include "jsp_net_1v1.h"   // jsp1::kModeKey / kSwitchKey: lane K's keys, read here, never redefined
 
 #include <string>
 #include <vector>
@@ -25,11 +26,12 @@ enum SetTab { ST_CONNECTION = 0, ST_NETCODE = 1, ST_DISCORD = 2, ST_ABOUT = 3, k
 inline const char* set_tab_text(int t) { return t == ST_CONNECTION ? "Connection" : t == ST_NETCODE ? "Netcode" : t == ST_DISCORD ? "Discord" : "About"; }
 
 // Row ids: jpno::R_* (0..11, the old page's rows) plus the page's own.
-enum : int { SR_TEST = 100, SR_PING = 101, SR_BADGE = 102, SR_DISCORD = 103, SR_AUTONAV = 104, SR_RECENT = 105, SR_RESTORE = 106 };
+enum : int { SR_TEST = 100, SR_PING = 101, SR_BADGE = 102, SR_DISCORD = 103, SR_AUTONAV = 104, SR_RECENT = 105, SR_RESTORE = 106, SR_MODE = 107 };
 
-// The five play_settings.txt switches, with the readers' own rules for "on" (each read once at the game's start).
+// The play_settings.txt switches, with the readers' own rules for "on" (read once at the game's start; JSP_ONLINE_MODE is read per link and is
+// also set live when saved). SR_MODE: on = 1 vs 1, written "1v1" / "2v2" (jsp_net_1v1.h mode_from).
 struct Extra { int row; const char* key; const char* label; bool dflt; };
-inline constexpr int kExtras = 5;
+inline constexpr int kExtras = 6;
 inline const Extra* extras()
 {
     static const Extra e[kExtras] = {
@@ -38,6 +40,7 @@ inline const Extra* extras()
         { SR_DISCORD, "JSP_DISCORD", "Discord Rich Presence", true },                  // jsp_discord.cpp: "0" turns it off
         { SR_AUTONAV, "JSP_DISCORD_AUTO_NAV", "Join from Discord moves the menus", true },   // jsp_net_native.cpp: '0...' turns it off
         { SR_RECENT, "JSP_ONLINE_RECENT", "Recent opponents (this PC only)", false },   // jsp_online_recent.h enabled: exactly "1"
+        { SR_MODE, jsp1::kModeKey, "Room mode", false },                               // jsp_net_1v1.h mode_from: "1v1" / "1" = 1 vs 1
     };
     return e;
 }
@@ -50,8 +53,25 @@ inline bool extra_on(int i, const char* v)
     case SR_BADGE: return jpno::flag_on(v);
     case SR_DISCORD: return !(v && v[0] == '0' && !v[1]);
     case SR_AUTONAV: return !(v && v[0] == '0');
+    case SR_MODE: return jsp1::mode_from(v) == jsp1::ONE;
     default: return v && v[0] == '1' && !v[1];
     }
+}
+
+inline const char* extra_text(int i, bool on) { return extras()[i].row == SR_MODE ? (on ? "1v1" : "2v2") : on ? "1" : "0"; }
+inline constexpr const char* kOneNewText = "1 vs 1 is new: the other player's game confirms it first.";
+inline constexpr const char* kOneOffText = "1 vs 1 is off on this PC (JSP_ONLINE_1V1=0).";
+// The host's room mode written as the Settings page saves it (the settings file, then live, so the next link offers it). 1 = 1 vs 1, 2 = 2 vs 2.
+inline bool write_room_mode(jpm::SettingsIO& io, int mode, std::string& err)
+{
+    std::string text, note;
+    if (!io.load(text, note)) { err = note.empty() ? std::string("the settings file was not read") : note; return false; }
+    jps::File f = jps::File::parse(text);
+    const char* v = mode == 1 ? "1v1" : "2v2";
+    f.set(jsp1::kModeKey, v);
+    if (!io.save(f.text(), err)) return false;
+    io.live(jsp1::kModeKey, v);
+    return true;
 }
 
 // The four netcode choices as this page names them (the order is jpno's: the Netcode row cycles them as before).
@@ -67,6 +87,7 @@ public:
     bool loaded = false;               // enter() read the files
     bool ex[kExtras] = {}, ex0[kExtras] = {};   // the switches: working copy, and as read
     bool ex_line[kExtras] = {};        // the file had a line for it
+    bool one_ok = true;                // JSP_ONLINE_1V1 is not 0 on this PC: 1 vs 1 can be chosen (else Room mode stays 2 vs 2, greyed)
     std::string msg; bool msg_err = false;
     std::vector<std::string> events;
 
@@ -120,7 +141,7 @@ public:
                     r.push_back(m.rb.repsn ? jpno::R_RELAY : m.rb.host ? jpno::R_PORT : jpno::R_JOIN);
                 }
             }
-            if (m.io) { r.push_back(SR_PING); r.push_back(SR_BADGE); r.push_back(SR_RESTORE); }
+            if (m.io) { r.push_back(SR_MODE); r.push_back(SR_PING); r.push_back(SR_BADGE); r.push_back(SR_RESTORE); }
         } else if (t == ST_DISCORD) {
             if (m.io) { r.push_back(SR_DISCORD); r.push_back(SR_AUTONAV); r.push_back(SR_RECENT); r.push_back(SR_RESTORE); }
         }
@@ -174,6 +195,7 @@ public:
         case jpno::R_JOIN: return m.rb.join.empty() ? std::string("(not set)") : m.rb.join;
         case jpno::R_RELAY: return m.rb.relay ? "On" : "Off";
         case SR_TEST: case SR_RESTORE: return "";
+        case SR_MODE: { const int i = extra_index(r); return !one_ok ? "2 vs 2  (1 vs 1 off)" : ex[i] ? "1 vs 1" : "2 vs 2"; }
         default: { const int i = extra_index(r); return i >= 0 ? (ex[i] ? "On" : "Off") : ""; }
         }
     }
@@ -233,10 +255,12 @@ public:
         } else {
             const int i = extra_index(row);
             if (i < 0) return;
+            if (row == SR_MODE && !one_ok) { msg = kOneOffText; msg_err = false; return; }   // greyed: stays 2 vs 2
             ex[i] = !ex[i];
-            events.push_back(std::string("settings: ") + extras()[i].key + (ex[i] ? " on" : " off") + " (not saved yet)");
+            events.push_back(std::string("settings: ") + extras()[i].key + (row == SR_MODE ? (ex[i] ? " 1v1" : " 2v2") : ex[i] ? " on" : " off") + " (not saved yet)");
         }
-        msg = row == jpno::R_RELAY ? "Relay: used only if a direct path fails and the server offers it." : "Saved when you leave.";
+        msg = row == jpno::R_RELAY ? "Relay: used only if a direct path fails and the server offers it."
+            : row == SR_MODE ? std::string(kOneNewText) + " Saved when you leave." : "Saved when you leave.";
         msg_err = false;
         fix_sel();
         take_events();
@@ -245,7 +269,7 @@ public:
     static const char* restore_text(int t)
     {
         return t == ST_CONNECTION ? "Relay if direct fails goes Off. Your server, online name and netcode stay."
-             : t == ST_NETCODE ? "Ping counter On, netcode badge Off, the start-up link back to hosting. The netcode choice, Direct IP address and port stay."
+             : t == ST_NETCODE ? "Ping counter On, netcode badge Off, the start-up link back to hosting. Room mode, the netcode choice, Direct IP address and port stay."
              : t == ST_DISCORD ? "Discord Rich Presence On, Join from Discord On, Recent opponents Off."
              : "Nothing to restore here.";
     }
@@ -287,10 +311,14 @@ public:
             for (int i = 0; i < kExtras; i++) {
                 if (ex[i] == ex0[i]) continue;
                 if (!ex_line[i] && ex[i] == extras()[i].dflt) continue;   // back to the default and never written: keep the file as it was
-                f.set(extras()[i].key, ex[i] ? "1" : "0");
+                f.set(extras()[i].key, extra_text(i, ex[i]));
             }
             if (!m.io->save(f.text(), err)) { L.ok = false; L.msg = err; events.push_back("settings: switches NOT saved: " + err); return L; }
-            for (int i = 0; i < kExtras; i++) { if (ex[i] != ex0[i]) ex_line[i] = true; ex0[i] = ex[i]; }
+            for (int i = 0; i < kExtras; i++) {
+                if (ex[i] != ex0[i] && extras()[i].row == SR_MODE) m.io->live(extras()[i].key, extra_text(i, ex[i]));   // read per link: applies now
+                if (ex[i] != ex0[i]) ex_line[i] = true;
+                ex0[i] = ex[i];
+            }
             L.wrote = true;
             if (L.msg.empty()) L.msg = "Saved. Applies on the next start.";
         }

@@ -81,6 +81,7 @@ extern "C" __attribute__((weak)) int jsp_native_nav_busy(void);
 extern "C" __attribute__((weak)) void jsp_native_nav_pad(uint16_t* b, uint16_t* lx, uint16_t* ly);
 extern "C" __attribute__((weak)) int jsp_discord_join_room(uint64_t room);
 extern "C" __attribute__((weak)) int jsp_online_1v1_room_mode(void);
+extern "C" __attribute__((weak)) int jsp_native_1v1_on(void);              // jsp_net_native.cpp: JSP_ONLINE_1V1 not 0 (read at start)
 extern "C" __attribute__((weak)) void jsp_port_menu_back_from_online(void);
 extern "C" __attribute__((weak)) void jsp_port_menu_overlay_released(void);   // jsp_port_menu.cpp: draw the version line / notice again
 extern "C" __attribute__((weak)) int jsp_native_nav_ready(void);               // jsp_net_native.cpp: the menu watch (icall hook) is in
@@ -327,6 +328,7 @@ void read_base()
     char srv[160] = "", nm[64] = "", cid[24] = ""; int rtt = 0;
     if (jsp_online_repsn_identity(srv, sizeof srv, nm, sizeof nm, cid, sizeof cid, &rtt)) s.server = srv;
     s.offer_mode = jsp_online_1v1_room_mode ? jsp_online_1v1_room_mode() : (setting("JSP_ONLINE_MODE") == "1v1" || setting("JSP_ONLINE_MODE") == "1" ? 1 : 2);
+    s.one_ok = jsp1::switch_on(setting(jsp1::kSwitchKey).c_str()) && (!jsp_native_1v1_on || jsp_native_1v1_on());
     s.rollback = jpno::flag_on(std::getenv(jpno::kKeyOn));
     s.version = setting("JSP_PORT_VERSION");
     s.version = s.version.empty() ? std::string("J-Stars Victory VS+") : "J-Stars Victory VS+  " + s.version;
@@ -408,6 +410,13 @@ void run(const jomb::Action& a)
         S.gate.join_set(a.room);
         [[fallthrough]];
     case Go::Ranked: case Go::Create: case Go::Search: {
+        if (a.go == Go::Create && a.mode) {   // the host's 1 VS 1 / 2 VS 2 chip, saved as the Settings page saves it, before the game's Create a Room
+            std::string err;
+            const char* mt = a.mode == 1 ? "1v1" : "2v2";
+            if (!g_edit) OLOG("create: room mode %s not saved (read only: JSP_PORT_MENU_EDIT=0)\n", mt);
+            else if (jomb::write_room_mode(g_io, a.mode, err)) OLOG("create: room mode %s saved\n", mt);
+            else OLOG("create: room mode %s NOT saved: %s\n", mt, err.c_str());
+        }
         close_page("hand-off");
         const char* sc = jomb::nav_script(a.go);
         const int ok = sc && jsp_native_nav_start ? jsp_native_nav_start(sc) : 0;
