@@ -55,8 +55,11 @@ struct Jmf {
     std::vector<uint16_t> tab;   // count x 8
     bool ok() const { return atlas.ok() && count > 0 && cell_h > 0 && tab.size() == size_t(count) * 8; }
     bool planes() const { return nst >= 6; }
+    // the glyph record of ch ('?' when the font has no ch); an all-zero record (no cell, no advance) for an empty or refused font
     const uint16_t* glyph(unsigned char ch) const
     {
+        static const uint16_t none[8] = {};
+        if (!ok()) return none;
         int i = int(ch) - first;
         if (i < 0 || i >= count) i = '?' - first;
         if (i < 0 || i >= count) i = 0;
@@ -64,6 +67,7 @@ struct Jmf {
     }
     float width(const std::string& s, float scale) const
     {
+        if (!ok()) return 0;
         float w = 0;
         for (unsigned char ch : ascii(s)) w += glyph(ch)[4] / 16.0f;
         return w * scale;
@@ -77,7 +81,7 @@ inline bool jmf_parse(const std::vector<uint8_t>& b, Jmf& f, std::string* why = 
     if (b.size() < 40 || std::memcmp(b.data(), "JMF1", 4) != 0) return fail("not a JMF1 file");
     auto u32 = [&b](size_t o) { return uint32_t(b[o]) | uint32_t(b[o + 1]) << 8 | uint32_t(b[o + 2]) << 16 | uint32_t(b[o + 3]) << 24; };
     const uint32_t aw = u32(4), ah = u32(8), ns = u32(12), first = u32(16), count = u32(20), ch = u32(24), base = u32(28), stride = u32(32), cap = u32(36);
-    if (aw == 0 || ah == 0 || aw > 4096 || ah > 8192) return fail("atlas size out of range");
+    if (aw == 0 || ah == 0 || aw > 4096 || ah > 4096) return fail("atlas size out of range");   // at most 64 MB of atlas
     if (ns == 0 || ns > 16 || count == 0 || count > 256 || first > 255 || first + count > 256) return fail("glyph range out of range");
     if (ch == 0 || ch > 512 || base > ch || cap == 0 || cap > ch || stride == 0 || uint64_t(stride) * (ns - 1) + ch > ah) return fail("cell layout out of range");
     const size_t tab_n = size_t(count) * 8, need = 40 + tab_n * 2 + size_t(aw) * ah * 4;
@@ -99,7 +103,7 @@ inline bool jmf_load(const std::string& path, Jmf& f, std::string* why = nullptr
     if (!fp) { if (why) *why = "not found"; return false; }
     std::vector<uint8_t> b;
     uint8_t buf[65536];
-    for (size_t n; (n = std::fread(buf, 1, sizeof buf, fp)) > 0;) { b.insert(b.end(), buf, buf + n); if (b.size() > (64u << 20)) break; }
+    for (size_t n; (n = std::fread(buf, 1, sizeof buf, fp)) > 0;) { b.insert(b.end(), buf, buf + n); if (b.size() > (65u << 20)) break; }   // > any valid file
     std::fclose(fp);
     return jmf_parse(b, f, why);
 }
@@ -116,7 +120,8 @@ inline HeavyStyle gold_title() { HeavyStyle s; s.shadow_dx = 3; s.shadow_dy = 4;
 inline Mask jmf_mask(const Jmf& f, float x, float base, const std::string& s, float scale, int pl, Clip clip = Clip())
 {
     Mask m;
-    if (!f.ok() || s.empty() || scale <= 0) return m;
+    // plane `pl` must exist in this file (0..nstyles-1); scale and position must be sane numbers
+    if (!f.ok() || pl < 0 || pl >= f.nst || s.empty() || !finite_all({ x, base, scale }) || scale <= 0 || scale > 64) return m;
     const std::string t = ascii(s);
     float pen = x, lo = 1e30f, hi = -1e30f;
     for (unsigned char ch : t) {
@@ -126,9 +131,9 @@ inline Mask jmf_mask(const Jmf& f, float x, float base, const std::string& s, fl
     }
     if (lo > hi) return m;
     const float top = base - f.base * scale;
-    const int x0 = std::max(int(std::floor(lo)), clip.x), x1 = std::min(int(std::ceil(hi)), clip.x + clip.w);
-    const int y0 = std::max(int(std::floor(top)), clip.y), y1 = std::min(int(std::ceil(top + f.cell_h * scale)), clip.y + clip.h);
-    if (x1 <= x0 || y1 <= y0) return m;
+    const int x0 = ifloor(lo, clip.x, clip.x + clip.w), x1 = iceil(hi, clip.x, clip.x + clip.w);
+    const int y0 = ifloor(top, clip.y, clip.y + clip.h), y1 = iceil(double(top) + f.cell_h * scale, clip.y, clip.y + clip.h);
+    if (x1 <= x0 || y1 <= y0 || !mask_size_ok(x1 - x0, y1 - y0)) return m;
     m.make(x0, y0, x1 - x0, y1 - y0);
     pen = x;
     for (unsigned char ch : t) {
@@ -137,8 +142,9 @@ inline Mask jmf_mask(const Jmf& f, float x, float base, const std::string& s, fl
         pen += g[4] / 16.0f * scale;
         if (!g[2]) continue;
         const int cx = g[0], cy = g[1] + pl * f.stride, cw = g[2], chh = f.cell_h;
-        const int X0 = std::max(int(std::floor(gx)), m.x), X1 = std::min(int(std::ceil(gx + cw * scale)), m.x + m.w);
-        const int Y0 = std::max(int(std::floor(top)), m.y), Y1 = std::min(int(std::ceil(top + chh * scale)), m.y + m.h);
+        const int X0 = ifloor(gx, m.x, m.x + m.w), X1 = iceil(double(gx) + cw * scale, m.x, m.x + m.w);
+        const int Y0 = ifloor(top, m.y, m.y + m.h), Y1 = iceil(double(top) + chh * scale, m.y, m.y + m.h);
+        if (X1 <= X0 || Y1 <= Y0) continue;
         for (int Y = Y0; Y < Y1; Y++) {
             const float v = std::clamp((float(Y) + 0.5f - top) / scale - 0.5f, 0.0f, float(chh - 1));
             const int iy = int(v), jy = std::min(iy + 1, chh - 1);
@@ -188,6 +194,7 @@ inline float align_x(const Box& b, float w, Align a) { return a == RIGHT ? b.x +
 inline std::string heavy_box(Canvas& c, const Jmf& f, const Box& b, const std::string& s, float scale, Align al,
                              const HeavyStyle& st = HeavyStyle(), float alpha = 1.0f)
 {
+    if (!f.ok()) return std::string();   // no font (missing or refused menu_font.jmf): nothing drawn, the caller's flat fallback stays
     const std::string t = ellipsize(ascii(s), b.w, [&](const std::string& q) { return f.width(q, scale); });
     if (t.empty()) return t;
     const float base = b.y + (b.h + f.cap * scale) / 2;

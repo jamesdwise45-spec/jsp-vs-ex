@@ -12,8 +12,10 @@
 //   fill*       solid, vertical / horizontal multi-stop gradients (Ramp), a ramp along a line (edge_line), an image (bilinear, tint, flip)
 //   blur        a Gaussian-like blur of a mask (3 box passes, sigma px; the result grows by about 3 sigma on each side); ShadowCache keeps
 //               one blurred mask per shape size, so a page's plate shadows are blurred once per page open
-//   dilate      a mask grown by r px (round 3's focused-tab rim); blur_canvas: a whole canvas blurred at half size (round 3's dialog
-//               backdrop, once when the dialog opens)
+//   dilate      a mask grown by r px (round 3's focused-tab rim); blur_rgba / blur_canvas: a whole canvas blurred at reduced size and
+//               scaled back (round 3's dimmed dialog backdrop, once when the dialog opens, off the render thread)
+// Bad input never crashes, hangs or allocates without bound: NaN / inf / far-away points give empty shapes, every mask is capped at
+// kMaxMaskPx, float-to-int conversions are clamped, and nothing forms a pointer outside a buffer (see "Limits" below).
 //   halftone    staggered screentone dots (anti-aliased discs) at low alpha, anchored to the canvas so tones line up across panels
 //   duotone     a region's luminance mapped onto a dark / mid / light ramp; darken; tone_image does the same for an art picture
 // Colours are 0..255 sRGB bytes with a 0..1 alpha (straight), as the rest of jpskin; the canvas stays premultiplied. No gamma handling.
@@ -39,14 +41,14 @@ namespace jpui {
 using jpart::Image;
 using jpskin::Canvas;
 
-constexpr float kLean = 0.12f;   // the design's one lean: 0.12 px right per px up (6.8 degrees; lean_deg(7) = 0.1228)
+inline constexpr float kLean = 0.12f;   // the design's one lean: 0.12 px right per px up (6.8 degrees; lean_deg(7) = 0.1228)
 inline float lean_deg(float deg) { return std::tan(deg * 3.14159265358979f / 180.0f); }
 
 struct Pt { float x = 0, y = 0; };
 struct Rgba { uint8_t r = 0, g = 0, b = 0; float a = 1.0f; };
 
 // The design's palette (round 2, section 2).
-constexpr Rgba kGoldHi{ 255, 226, 92, 1.0f }, kGold{ 245, 190, 40, 1.0f }, kGoldLo{ 214, 124, 18, 1.0f }, kInk{ 16, 16, 19, 1.0f };
+inline constexpr Rgba kGoldHi{ 255, 226, 92, 1.0f }, kGold{ 245, 190, 40, 1.0f }, kGoldLo{ 214, 124, 18, 1.0f }, kInk{ 16, 16, 19, 1.0f };
 
 // ---- gradients -------------------------------------------------------------------------------------------------------------------------
 // Stops at t 0..1 (sorted); straight colours are interpolated, then premultiplied (as Pillow's vgrad + alpha_composite). Outside the first
@@ -90,16 +92,33 @@ using Contour = std::vector<Pt>;
 struct Clip { int x = INT_MIN / 4, y = INT_MIN / 4, w = INT_MAX / 2, h = INT_MAX / 2; };
 inline Clip clip_of(const Canvas& c) { return Clip{ 0, 0, c.w, c.h }; }
 
+// Limits. Bad numbers (NaN, inf, a division by zero in a layout) and runaway sizes give an empty shape, never a crash or a huge buffer:
+// a point is usable when it is finite and within kMaxCoord of the origin; a mask (any buffer the shapes allocate) holds at most kMaxMaskPx
+// pixels (a 4096 x 4096 area); a blur's sigma is cut to kMaxSigma. Float-to-int conversions go through ifloor / iceil (clamped, NaN = lo).
+inline constexpr float kMaxCoord = 1e7f;
+inline constexpr int64_t kMaxMaskPx = int64_t(16) << 20;
+inline constexpr float kMaxSigma = 256.0f;
+inline bool finite_pt(const Pt& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::fabs(p.x) <= kMaxCoord && std::fabs(p.y) <= kMaxCoord; }
+inline bool finite_all(std::initializer_list<float> v) { for (float f : v) if (!std::isfinite(f) || std::fabs(f) > kMaxCoord) return false; return true; }
+inline int ifloor(double v, int lo, int hi) { if (!(v == v)) return lo; v = std::floor(v); return v <= double(lo) ? lo : v >= double(hi) ? hi : int(v); }
+inline int iceil(double v, int lo, int hi) { if (!(v == v)) return lo; v = std::ceil(v); return v <= double(lo) ? lo : v >= double(hi) ? hi : int(v); }
+inline bool mask_size_ok(int w, int h) { return w > 0 && h > 0 && int64_t(w) * int64_t(h) <= kMaxMaskPx; }
+
 // Polygon(s), non-zero winding, anti-aliased (see the header note). The mask covers the polygons' bounding box cut to `clip`.
 inline Mask poly_mask(const std::vector<Contour>& cs, Clip clip = Clip(), int sub = 16)
 {
     Mask m;
     float minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
-    for (const Contour& c : cs) for (const Pt& p : c) { minx = std::min(minx, p.x); maxx = std::max(maxx, p.x); miny = std::min(miny, p.y); maxy = std::max(maxy, p.y); }
-    if (minx > maxx || !(maxx - minx < 1e7f) || !(maxy - miny < 1e7f)) return m;
-    const int x0 = std::max(int(std::floor(minx)), clip.x), x1 = std::min(int(std::ceil(maxx)), clip.x + clip.w);
-    const int y0 = std::max(int(std::floor(miny)), clip.y), y1 = std::min(int(std::ceil(maxy)), clip.y + clip.h);
-    if (x1 <= x0 || y1 <= y0) return m;
+    for (const Contour& c : cs)
+        for (const Pt& p : c) {
+            if (!finite_pt(p)) return m;   // NaN, inf or far away: no shape
+            minx = std::min(minx, p.x); maxx = std::max(maxx, p.x); miny = std::min(miny, p.y); maxy = std::max(maxy, p.y);
+        }
+    if (minx > maxx) return m;
+    const int x0 = ifloor(minx, clip.x, clip.x + clip.w), x1 = iceil(maxx, clip.x, clip.x + clip.w);
+    const int y0 = ifloor(miny, clip.y, clip.y + clip.h), y1 = iceil(maxy, clip.y, clip.y + clip.h);
+    if (x1 <= x0 || y1 <= y0 || !mask_size_ok(x1 - x0, y1 - y0)) return m;
+    sub = std::clamp(sub, 1, 64);
     m.make(x0, y0, x1 - x0, y1 - y0);
     struct E { float ax, ay, bx, by; int dir; };
     std::vector<E> es;
@@ -211,8 +230,9 @@ inline void blend(float* d, float r, float g, float b, float a)   // premultipli
 // Calls p(x, y, k, d) for every canvas pixel the mask (shifted by ox, oy) covers, k = coverage * alpha > 0, d = the canvas pixel.
 template <class P> inline void each(Canvas& c, const Mask& m, float alpha, int ox, int oy, P&& p)
 {
-    if (m.empty() || alpha <= 0) return;
+    if (m.empty() || !(alpha > 0)) return;
     const int x0 = std::max(m.x + ox, 0), x1 = std::min(m.x + ox + m.w, c.w), y0 = std::max(m.y + oy, 0), y1 = std::min(m.y + oy + m.h, c.h);
+    if (x1 <= x0 || y1 <= y0) return;   // no pixel: no pointer is formed either
     for (int y = y0; y < y1; y++) {
         const float* mr = &m.a[size_t(y - m.y - oy) * m.w + size_t(x0 - m.x - ox)];
         float* d = &c.c[(size_t(y) * c.w + x0) * 4];
@@ -246,13 +266,13 @@ inline void fill_hgrad(Canvas& c, const Mask& m, const Ramp& r, float x0, float 
 // Rectangle gradients on whole pixels (as jpskin::Canvas::hgrad and Pillow's vgrad): the first row / column is stop 0, the last stop 1.
 inline void vgrad(Canvas& c, int x, int y, int w, int h, const Ramp& r, float alpha = 1.0f)
 {
-    Mask m; m.make(std::max(x, 0), std::max(y, 0), std::min(x + w, c.w) - std::max(x, 0), std::min(y + h, c.h) - std::max(y, 0));
+    Mask m; m.make(std::max(x, 0), std::max(y, 0), int(std::min<int64_t>(int64_t(x) + w, c.w)) - std::max(x, 0), int(std::min<int64_t>(int64_t(y) + h, c.h)) - std::max(y, 0));
     std::fill(m.a.begin(), m.a.end(), 1.0f);
     fill_vgrad(c, m, r, float(y), float(y + std::max(h - 1, 0)), alpha);
 }
 inline void hgrad(Canvas& c, int x, int y, int w, int h, const Ramp& r, float alpha = 1.0f)
 {
-    Mask m; m.make(std::max(x, 0), std::max(y, 0), std::min(x + w, c.w) - std::max(x, 0), std::min(y + h, c.h) - std::max(y, 0));
+    Mask m; m.make(std::max(x, 0), std::max(y, 0), int(std::min<int64_t>(int64_t(x) + w, c.w)) - std::max(x, 0), int(std::min<int64_t>(int64_t(y) + h, c.h)) - std::max(y, 0));
     std::fill(m.a.begin(), m.a.end(), 1.0f);
     fill_hgrad(c, m, r, float(x), float(x + std::max(w - 1, 0)), alpha);
 }
@@ -260,6 +280,7 @@ inline void hgrad(Canvas& c, int x, int y, int w, int h, const Ramp& r, float al
 // highlight (the plate's foot line, the sweep's hairlines) with gold_fade_ramp().
 inline void edge_line(Canvas& c, Pt a, Pt b, float width, const Ramp& r, float alpha = 1.0f)
 {
+    if (!finite_pt(a) || !finite_pt(b) || !finite_all({ width })) return;
     const float dx = b.x - a.x, dy = b.y - a.y, L = std::sqrt(dx * dx + dy * dy);
     if (L <= 0 || width <= 0) return;
     const float ux = dx / L, uy = dy / L, nx = -uy * width / 2, ny = ux * width / 2;
@@ -296,9 +317,10 @@ inline void box_line(const float* in, float* out, int n, int stride, int r, std:
 // The mask blurred (zero outside it); the result is larger by the blur's reach on every side.
 inline Mask blur(const Mask& m, float sigma)
 {
-    if (m.empty() || sigma < 0.3f) return m;
-    const std::array<int, 3> r = box_radii(sigma);
+    if (m.empty() || !(sigma >= 0.3f)) return m;
+    const std::array<int, 3> r = box_radii(std::min(sigma, kMaxSigma));
     const int pad = r[0] + r[1] + r[2];
+    if (!mask_size_ok(m.w + 2 * pad, m.h + 2 * pad)) return Mask();
     Mask o; o.make(m.x - pad, m.y - pad, m.w + 2 * pad, m.h + 2 * pad);
     for (int j = 0; j < m.h; j++) std::copy(&m.a[size_t(j) * m.w], &m.a[size_t(j) * m.w] + m.w, &o.a[size_t(j + pad) * o.w + pad]);
     std::vector<float> line(size_t(o.w)), src(o.a.size()), acc(size_t(o.w));
@@ -329,6 +351,8 @@ inline Mask blur(const Mask& m, float sigma)
 inline Mask dilate(const Mask& m, int r)
 {
     if (m.empty() || r <= 0) return m;
+    r = std::min(r, 64);   // O(r) per pixel: meant for rims of a few px
+    if (!mask_size_ok(m.w + 2 * r, m.h + 2 * r)) return Mask();
     Mask t; t.make(m.x - r, m.y - r, m.w + 2 * r, m.h + 2 * r);
     for (int j = 0; j < m.h; j++)   // horizontal max into the grown buffer
         for (int i = -r; i < m.w + r; i++) {
@@ -360,24 +384,33 @@ inline void box_clamp(const float* in, float* out, int n, int stride, int r, std
         out[size_t(i) * stride] = float(s * k);
     }
 }
-// The whole canvas blurred (sigma in full-size px), worked at 1/down size and scaled back up bilinearly: the dimmed, blurred hub behind a
-// loading or error dialog (round 3), done once when the dialog opens.
-inline Canvas blur_canvas(const Canvas& src, float sigma, int down = 2)
+// The whole canvas blurred (sigma in full-size px): the dimmed, blurred hub behind a loading or error dialog (round 3), done once when the
+// dialog opens, off the render thread. It is worked at 1/down size (0 = automatic: sigma / 3, at most 8, so the small image keeps about
+// 3 px of sigma) and scaled back up bilinearly, which a blur this wide cannot tell apart from a full-size one.
+struct SmallBlur { int w = 0, h = 0, down = 1; std::vector<float> p; };   // premultiplied, w x h, 1/down of the source
+inline SmallBlur small_blur(const Canvas& src, float sigma, int down)
 {
-    down = std::max(down, 1);
+    SmallBlur sb;
+    sigma = std::min(sigma, kMaxSigma);
+    if (down <= 0) down = std::clamp(int(sigma / 3.0f), 1, 8);
     const int w = std::max(1, (src.w + down - 1) / down), h = std::max(1, (src.h + down - 1) / down);
-    std::vector<float> p(size_t(w) * h * 4, 0.0f);
-    for (int y = 0; y < h; y++)   // box-average down
-        for (int x = 0; x < w; x++) {
-            float s[4] = {};
-            int n = 0;
-            for (int yy = y * down; yy < std::min(src.h, y * down + down); yy++)
-                for (int xx = x * down; xx < std::min(src.w, x * down + down); xx++, n++)
-                    for (int k = 0; k < 4; k++) s[k] += src.c[(size_t(yy) * src.w + xx) * 4 + k];
-            for (int k = 0; k < 4; k++) p[(size_t(y) * w + x) * 4 + k] = n ? s[k] / float(n) : 0.0f;
-        }
-    const std::array<int, 3> r = box_radii(sigma / float(down));
     const size_t rw = size_t(w) * 4;
+    sb.w = w; sb.h = h; sb.down = down;
+    std::vector<float>& p = sb.p;
+    p.assign(rw * size_t(h), 0.0f);
+    std::vector<int> xi(size_t(src.w));
+    std::vector<float> xn(size_t(w), 0.0f);
+    for (int x = 0; x < src.w; x++) { xi[size_t(x)] = (x / down) * 4; xn[size_t(x / down)] += 1.0f; }
+    for (int y = 0; y < h; y++) {   // box-average down: whole source rows added into one small row
+        float* acc = &p[size_t(y) * rw];
+        const int y0 = y * down, y1 = std::min(src.h, y0 + down);
+        for (int yy = y0; yy < y1; yy++) {
+            const float* q = &src.c[size_t(yy) * src.w * 4];
+            for (int x = 0; x < src.w; x++, q += 4) { float* d = acc + xi[size_t(x)]; d[0] += q[0]; d[1] += q[1]; d[2] += q[2]; d[3] += q[3]; }
+        }
+        for (int x = 0; x < w; x++) { const float k = 1.0f / (xn[size_t(x)] * float(y1 - y0)); for (int c = 0; c < 4; c++) acc[size_t(x) * 4 + c] *= k; }
+    }
+    const std::array<int, 3> r = box_radii(sigma / float(down));
     std::vector<float> row(rw), src2(p.size()), acc(rw);
     std::vector<double> P;
     for (int pass = 0; pass < 3; pass++) {
@@ -402,24 +435,63 @@ inline Canvas blur_canvas(const Canvas& src, float sigma, int down = 2)
             for (size_t i = 0; i < rw; i++) acc[i] += add[i] - sub[i];
         }
     }
-    Canvas o;
-    o.make(src.w, src.h);
-    for (int y = 0; y < src.h; y++) {   // bilinear up
+    return sb;
+}
+// Bilinear up from the small image: calls put(x, y, rgba premultiplied) for every pixel of a W x H picture, row by row.
+template <class Put> inline void small_up(const SmallBlur& sb, int W, int H, Put&& put)
+{
+    const int w = sb.w, h = sb.h, down = sb.down;
+    const size_t rw = size_t(w) * 4;
+    const std::vector<float>& p = sb.p;
+    std::vector<int> ix(static_cast<size_t>(W));
+    std::vector<float> fx(static_cast<size_t>(W));
+    for (int x = 0; x < W; x++) {
+        const float u = std::clamp((float(x) + 0.5f) / float(down) - 0.5f, 0.0f, float(w - 1));
+        ix[size_t(x)] = std::min(int(u), std::max(w - 2, 0)); fx[size_t(x)] = w > 1 ? u - float(ix[size_t(x)]) : 0.0f;
+    }
+    std::vector<float> line(rw + 4, 0.0f);
+    for (int y = 0; y < H; y++) {
         const float v = std::clamp((float(y) + 0.5f) / float(down) - 0.5f, 0.0f, float(h - 1));
         const int iy = int(v), jy = std::min(iy + 1, h - 1);
         const float fy = v - float(iy);
-        for (int x = 0; x < src.w; x++) {
-            const float u = std::clamp((float(x) + 0.5f) / float(down) - 0.5f, 0.0f, float(w - 1));
-            const int ix = int(u), jx = std::min(ix + 1, w - 1);
-            const float fx = u - float(ix);
-            for (int k = 0; k < 4; k++) {
-                const float a = p[(size_t(iy) * w + ix) * 4 + k] * (1 - fx) + p[(size_t(iy) * w + jx) * 4 + k] * fx;
-                const float b = p[(size_t(jy) * w + ix) * 4 + k] * (1 - fx) + p[(size_t(jy) * w + jx) * 4 + k] * fx;
-                o.c[(size_t(y) * src.w + x) * 4 + k] = a * (1 - fy) + b * fy;
-            }
+        const float* a = &p[size_t(iy) * rw];
+        const float* b = &p[size_t(jy) * rw];
+        for (size_t i = 0; i < rw; i++) line[i] = a[i] + (b[i] - a[i]) * fy;
+        if (w == 1) for (int c = 0; c < 4; c++) line[4 + size_t(c)] = line[size_t(c)];
+        for (int x = 0; x < W; x++) {
+            const float* l = &line[size_t(ix[size_t(x)]) * 4];
+            const float f = fx[size_t(x)];
+            put(x, y, l[0] + (l[4] - l[0]) * f, l[1] + (l[5] - l[1]) * f, l[2] + (l[6] - l[2]) * f, l[3] + (l[7] - l[3]) * f);
         }
     }
+}
+inline Canvas blur_canvas(const Canvas& src, float sigma, int down = 0)
+{
+    Canvas o;
+    if (src.w <= 0 || src.h <= 0 || src.c.size() != size_t(src.w) * size_t(src.h) * 4) return o;
+    if (!(sigma > 0)) { o = src; return o; }
+    const SmallBlur sb = small_blur(src, sigma, down);
+    o.w = src.w; o.h = src.h; o.c.resize(src.c.size());
+    small_up(sb, src.w, src.h, [&o](int x, int y, float r, float g, float b, float a) {
+        float* d = &o.c[(size_t(y) * o.w + x) * 4]; d[0] = r; d[1] = g; d[2] = b; d[3] = a;
+    });
     return o;
+}
+// The same blur written straight into the overlay's RGBA8 (a quarter of the memory traffic of a float canvas), the colour times
+// (1 - dim): the dialog's dimmed, blurred hub in one pass. This is the cheap path; blur_canvas is for further compositing.
+inline bool blur_rgba(const Canvas& src, float sigma, std::vector<uint8_t>& out, float dim = 0.0f, int down = 0)
+{
+    if (src.w <= 0 || src.h <= 0 || src.c.size() != size_t(src.w) * size_t(src.h) * 4) return false;
+    const SmallBlur sb = small_blur(src, sigma > 0 ? sigma : 0.5f, sigma > 0 ? down : 1);
+    const float k = 1.0f - std::clamp(std::isfinite(dim) ? dim : 0.0f, 0.0f, 1.0f);
+    out.resize(size_t(src.w) * size_t(src.h) * 4);
+    small_up(sb, src.w, src.h, [&](int x, int y, float r, float g, float b, float a) {
+        uint8_t* d = &out[(size_t(y) * src.w + x) * 4];
+        const float ia = a > 0 ? k / a : 0.0f;
+        d[0] = uint8_t(std::clamp(r * ia, 0.0f, 1.0f) * 255.0f + 0.5f); d[1] = uint8_t(std::clamp(g * ia, 0.0f, 1.0f) * 255.0f + 0.5f);
+        d[2] = uint8_t(std::clamp(b * ia, 0.0f, 1.0f) * 255.0f + 0.5f); d[3] = uint8_t(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
+    });
+    return true;
 }
 // One blurred mask per key, kept while the page is open (clear() at page close). para(): a parallelogram at the origin, so a shadow of
 // any plate of that size is one lookup and one shifted fill.
@@ -434,7 +506,7 @@ public:
     const Mask& para(float w, float h, float lean, float sigma)
     {
         char k[96];
-        std::snprintf(k, sizeof k, "para %.1f %.1f %.4f %.2f", w, h, lean, sigma);
+        std::snprintf(k, sizeof k, "para %.2f %.2f %.4f %.2f", w, h, lean, sigma);
         return get(k, [=] { return blur(para_mask(0, 0, w, h, lean), sigma); });
     }
     void clear() { m_.clear(); }
@@ -456,7 +528,7 @@ inline void shadow(Canvas& c, const Mask& blurred, float x, float y, Rgba col, f
 // canvas origin: dot centres sit on pixel centres (k * step + off, j * step), off = step / 2 on odd j.
 class Halftone {
 public:
-    Halftone(int step = 6, float r = 1.0f) : step_(std::max(step, 2)), r_(r)
+    Halftone(int step = 6, float r = 1.0f) : step_(std::clamp(step, 2, 256)), r_(std::isfinite(r) ? std::clamp(r, 0.0f, 256.0f) : 1.0f)
     {
         tile_.assign(size_t(step_) * size_t(2 * step_), 0.0f);
         for (int ty = 0; ty < 2 * step_; ty++)
@@ -479,7 +551,8 @@ public:
               int woy = 0) const
     {
         const float A = col.a * alpha, R = col.r / 255.0f * A, G = col.g / 255.0f * A, B = col.b / 255.0f * A;
-        const int x0 = std::max(x, 0), x1 = std::min(x + w, c.w), y0 = std::max(y, 0), y1 = std::min(y + h, c.h);
+        const int x0 = std::max(x, 0), x1 = int(std::min<int64_t>(int64_t(x) + w, c.w)), y0 = std::max(y, 0), y1 = int(std::min<int64_t>(int64_t(y) + h, c.h));
+        if (x1 <= x0 || y1 <= y0 || !(A > 0)) return;   // nothing to draw: no pointer is formed
         for (int Y = y0; Y < y1; Y++) {
             const float* trow = &tile_[size_t(Y % (2 * step_)) * step_];
             float* d = &c.c[(size_t(Y) * c.w + x0) * 4];
@@ -514,11 +587,11 @@ inline void tint_px(const Tint& t, float s[4])
 inline void image(Canvas& c, const Image& im, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh, float alpha,
                   const Tint& t = Tint(), const Mask* m = nullptr, bool flip_x = false)
 {
-    if (!im.ok() || dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || alpha <= 0) return;
+    if (!im.ok() || !finite_all({ sx, sy, sw, sh, dx, dy, dw, dh, alpha }) || dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || alpha <= 0) return;
     sx = std::clamp(sx, 0.0f, float(im.w - 1)); sy = std::clamp(sy, 0.0f, float(im.h - 1));
     sw = std::min(sw, float(im.w) - sx); sh = std::min(sh, float(im.h) - sy);
-    int x0 = std::max(0, int(std::floor(dx))), x1 = std::min(c.w, int(std::ceil(dx + dw)));
-    int y0 = std::max(0, int(std::floor(dy))), y1 = std::min(c.h, int(std::ceil(dy + dh)));
+    int x0 = ifloor(dx, 0, c.w), x1 = iceil(double(dx) + dw, 0, c.w);
+    int y0 = ifloor(dy, 0, c.h), y1 = iceil(double(dy) + dh, 0, c.h);
     if (m) { x0 = std::max(x0, m->x); x1 = std::min(x1, m->x + m->w); y0 = std::max(y0, m->y); y1 = std::min(y1, m->y + m->h); }
     if (x1 <= x0 || y1 <= y0) return;
     const float lo_x = sx, hi_x = sx + sw - 1, lo_y = sy, hi_y = sy + sh - 1;
@@ -564,15 +637,15 @@ inline void image(Canvas& c, const Image& im, float dx, float dy, float dw, floa
 inline Mask alpha_mask(const Image& im, float dx, float dy, float dw, float dh, Clip clip = Clip())
 {
     Mask m;
-    if (!im.ok() || dw <= 0 || dh <= 0) return m;
-    const int x0 = std::max(int(std::floor(dx)), clip.x), x1 = std::min(int(std::ceil(dx + dw)), clip.x + clip.w);
-    const int y0 = std::max(int(std::floor(dy)), clip.y), y1 = std::min(int(std::ceil(dy + dh)), clip.y + clip.h);
-    if (x1 <= x0 || y1 <= y0) return m;
+    if (!im.ok() || !finite_all({ dx, dy, dw, dh }) || dw <= 0 || dh <= 0) return m;
+    const int x0 = ifloor(dx, clip.x, clip.x + clip.w), x1 = iceil(double(dx) + dw, clip.x, clip.x + clip.w);
+    const int y0 = ifloor(dy, clip.y, clip.y + clip.h), y1 = iceil(double(dy) + dh, clip.y, clip.y + clip.h);
+    if (x1 <= x0 || y1 <= y0 || !mask_size_ok(x1 - x0, y1 - y0)) return m;
     m.make(x0, y0, x1 - x0, y1 - y0);
     for (int y = y0; y < y1; y++) {
-        const int iy = std::clamp(int((float(y) + 0.5f - dy) / dh * float(im.h)), 0, im.h - 1);
+        const int iy = int(std::clamp((float(y) + 0.5f - dy) / dh * float(im.h), 0.0f, float(im.h - 1)));
         for (int x = x0; x < x1; x++) {
-            const int ix = std::clamp(int((float(x) + 0.5f - dx) / dw * float(im.w)), 0, im.w - 1);
+            const int ix = int(std::clamp((float(x) + 0.5f - dx) / dw * float(im.w), 0.0f, float(im.w - 1)));
             m.a[size_t(y - y0) * m.w + size_t(x - x0)] = im.px[(size_t(iy) * im.w + ix) * 4 + 3] / 255.0f;
         }
     }
@@ -581,7 +654,8 @@ inline Mask alpha_mask(const Image& im, float dx, float dy, float dw, float dh, 
 // A canvas drawn 1:1 onto another at (x, y) (premultiplied over), times alpha, tinted: a cached backdrop or plate under the live parts.
 inline void blit(Canvas& d, const Canvas& s, int x, int y, float alpha = 1.0f, const Tint& t = Tint())
 {
-    const int x0 = std::max(x, 0), x1 = std::min(x + s.w, d.w), y0 = std::max(y, 0), y1 = std::min(y + s.h, d.h);
+    const int x0 = std::max(x, 0), x1 = int(std::min<int64_t>(int64_t(x) + s.w, d.w)), y0 = std::max(y, 0), y1 = int(std::min<int64_t>(int64_t(y) + s.h, d.h));
+    if (x1 <= x0 || y1 <= y0) return;   // nothing overlaps: no pointer is formed
     const bool plain = t.r == 1 && t.g == 1 && t.b == 1 && t.mix <= 0 && alpha >= 1;
     for (int Y = y0; Y < y1; Y++) {
         const float* sp = &s.c[(size_t(Y - y) * s.w + size_t(x0 - x)) * 4];
@@ -611,7 +685,7 @@ inline void colorize(float L, Rgba dark, Rgba mid, Rgba light, float o[3])
 // alpha kept. The round-2 "black-gold duotone" backdrop is (08080a, 2a2410, 6e5618).
 inline void duotone(Canvas& c, int x, int y, int w, int h, Rgba dark, Rgba mid, Rgba light, float amount = 1.0f, const Mask* m = nullptr)
 {
-    const int x0 = std::max(x, 0), x1 = std::min(x + w, c.w), y0 = std::max(y, 0), y1 = std::min(y + h, c.h);
+    const int x0 = std::max(x, 0), x1 = int(std::min<int64_t>(int64_t(x) + w, c.w)), y0 = std::max(y, 0), y1 = int(std::min<int64_t>(int64_t(y) + h, c.h));
     for (int Y = y0; Y < y1; Y++)
         for (int X = x0; X < x1; X++) {
             float* d = &c.c[(size_t(Y) * c.w + X) * 4];
@@ -626,7 +700,7 @@ inline void duotone(Canvas& c, int x, int y, int w, int h, Rgba dark, Rgba mid, 
 // Darken a region: colour times (1 - k * coverage).
 inline void darken(Canvas& c, int x, int y, int w, int h, float k, const Mask* m = nullptr)
 {
-    const int x0 = std::max(x, 0), x1 = std::min(x + w, c.w), y0 = std::max(y, 0), y1 = std::min(y + h, c.h);
+    const int x0 = std::max(x, 0), x1 = int(std::min<int64_t>(int64_t(x) + w, c.w)), y0 = std::max(y, 0), y1 = int(std::min<int64_t>(int64_t(y) + h, c.h));
     for (int Y = y0; Y < y1; Y++)
         for (int X = x0; X < x1; X++) {
             const float f = 1.0f - std::clamp(k * (m ? m->at(X, Y) : 1.0f), 0.0f, 1.0f);

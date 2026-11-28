@@ -11,8 +11,12 @@
 #include "../port/jsp/jsp_ui_backdrop.h"
 
 #include <chrono>
+#include <memory>
+#include <system_error>
+#include <thread>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -168,6 +172,10 @@ static void test_shadow()
     const Canvas fb = blur_canvas(flat, 6);
     px(fb, 0, 0, o); CHECK(near(o[0], 100, 0.5f) && near(o[3], 1, 1e-3f));
     px(fb, 63, 31, o); CHECK(near(o[2], 200, 0.5f) && near(o[3], 1, 1e-3f));
+    std::vector<uint8_t> fr;   // straight into RGBA8, dimmed by 40 %: flat stays flat, colour times 0.6, alpha kept
+    CHECK(blur_rgba(flat, 12, fr, 0.4f) && fr.size() == size_t(64) * 32 * 4);
+    CHECK(near(fr[0], 60, 1) && near(fr[1], 90, 1) && near(fr[2], 120, 1) && fr[3] == 255 && near(fr[(31 * 64 + 63) * 4 + 2], 120, 1));
+    CHECK(!blur_rgba(Canvas(), 12, fr));
     Canvas step = canvas(64, 8);
     fill(step, rect_mask(0, 0, 32, 8), { 255, 255, 255 });
     fill(step, rect_mask(32, 0, 32, 8), { 0, 0, 0 });
@@ -385,6 +393,68 @@ static void test_text()
     CHECK(bb.c[(10 * 100 + 58) * 4 + 3] > 0.9f && bb.c[(10 * 100 + 61) * 4 + 3] == 0.0f);
 }
 
+// ---- review REVIEW-SKIN.md: broken inputs never crash, hang or allocate without bound ------------------------------------------------------
+static void test_robustness()
+{
+    using clk = std::chrono::steady_clock;
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    Canvas c = canvas(64, 48);
+    // (1) a missing or refused menu_font.jmf: every text call draws nothing and returns 0 / ""
+    Jmf none;
+    CHECK(!none.ok() && none.width("Online Battle", 1.0f) == 0.0f && none.glyph('A')[4] == 0 && none.glyph('A')[2] == 0);
+    CHECK(heavy_box(c, none, Box{ 0, 0, 60, 30 }, "Online Battle", 1.0f, RIGHT).empty());
+    CHECK(heavy_text(c, none, 4, 30, "Rooms", 1.0f) == 0.0f && jmf_mask(none, 0, 30, "A", 1.0f, 3).empty());
+    Jmf refused; Bytes junk(100, 0x41); CHECK(!jmf_parse(junk, refused) && heavy_box(c, refused, Box{ 0, 0, 60, 30 }, "x", 1.0f, LEFT).empty());
+    // (9) a plane the file does not have
+    Jmf two; CHECK(jmf_parse(make_jmf(2), two));
+    CHECK(jmf_mask(two, 0, 30, "A", 1.0f, 3).empty() && jmf_mask(two, 0, 30, "A", 1.0f, -1).empty() && !jmf_mask(two, 0, 30, "A", 1.0f, 1).empty());
+    CHECK(jmf_mask(two, nan, 30, "A", 1.0f, 0).empty() && jmf_mask(two, 0, 30, "A", inf, 0).empty());
+    // (2) the comic-strip fallback with no height, or far away: returns at once
+    auto t0 = clk::now();
+    Canvas cs = canvas(64, 48);   // the strips below may legitimately draw (the last one covers the canvas)
+    CHECK(!draw_piece(cs, nullptr, jponl::COMIC_UP, 0, 0, 64, 0));
+    CHECK(!draw_piece(cs, nullptr, jponl::COMIC_DN, 0, 0, 64, -5));
+    CHECK(!draw_piece(cs, nullptr, jponl::COMIC_UP, 3e6f, 0, 1e6f, 0.6f));
+    CHECK(!draw_piece(c, nullptr, jponl::COMIC_UP, nan, 0, 64, 20));
+    CHECK(!draw_piece(cs, nullptr, jponl::COMIC_UP, -3e6f, 0, 6e6f, 20) && cs.c[(10 * 64 + 10) * 4 + 3] > 0.9f);
+    CHECKF(ms_since(t0) < 500, "strip fallbacks took %.0f ms", ms_since(t0));
+    // (3) NaN, inf and huge coordinates: empty shapes, no writes out of bounds, no float-to-int overflow
+    CHECK(poly_mask(Contour{ { 0, 0 }, { nan, 0 }, { 10, 10 } }).empty());
+    CHECK(poly_mask(Contour{ { 0, 0 }, { inf, 0 }, { 10, 10 } }).empty());
+    CHECK(para_mask(nan, 0, 10, 10).empty() && rect_mask(3e9f, 0, 10, 10).empty() && rect_mask(0, 0, 10, nan).empty());
+    const Contour tri{ { 0, 0 }, { 0, 0 }, { 0, 0 } };
+    CHECK(poly_mask(tri).sum() == 0.0f);
+    edge_line(c, { nan, 1 }, { 10, 1 }, 2, gold_fade_ramp());
+    image(c, solid(2, 2, 255, 255, 255, 255), nan, 0, 10, 10, 1.0f);
+    image(cs, solid(2, 2, 255, 255, 255, 255), 0, 0, 1e-30f, 10, 1.0f);   // a sliver: at most one column, no int overflow
+    CHECK(alpha_mask(solid(2, 2, 0, 0, 0, 255), nan, 0, 4, 4).empty() && alpha_mask(solid(2, 2, 0, 0, 0, 255), 0, 0, 1e-30f, 4).w <= 1);
+    CHECK(blur(rect_mask(0, 0, 4, 4), nan).w == 4 && blur(rect_mask(0, 0, 4, 4), inf).sum() > 15.0f);
+    Jmf f; CHECK(jmf_parse(make_jmf(), f));
+    CHECK(heavy_text(c, f, nan, 30, "A", 1.0f) == 10.0f);   // the advance is still reported, nothing is drawn
+    double alpha_sum = 0; for (size_t i = 3; i < c.c.size(); i += 4) alpha_sum += c.c[i];
+    CHECKF(alpha_sum == 0, "broken calls drew %.1f", alpha_sum);
+    // (7) sizes: a mask larger than kMaxMaskPx comes back empty instead of allocating
+    CHECK(rect_mask(0, 0, 5e6f, 5e6f).empty() && para_mask(0, 0, 8192, 4096).empty() && !rect_mask(0, 0, 4096, 4096).empty());
+    ShadowCache sc; CHECK(sc.para(1e6f, 1e6f, kLean, 16).empty());
+    BackdropOpts huge; huge.w = 100000; huge.h = 100000;
+    BackdropStats hs; CHECK(compose_backdrop(nullptr, huge, &hs).c.empty() && hs.why.find("out of range") != std::string::npos);
+    // (8) shapes and pictures entirely left of / above the canvas: nothing drawn, no pointer formed out of range (checked by libc++ hardening)
+    Canvas d = canvas(32, 32);
+    fill(d, rect_mask(-100, -100, 20, 20), { 255, 0, 0 });
+    fill(d, rect_mask(0, 0, 10, 10), { 255, 0, 0 }, 1.0f, -100, 0);
+    fill(d, rect_mask(0, 0, 10, 10), { 255, 0, 0 }, 1.0f, 0, -100);
+    Canvas src = canvas(8, 8); fill(src, rect_mask(0, 0, 8, 8), { 0, 255, 0 });
+    blit(d, src, -100, 0); blit(d, src, 0, -100); blit(d, src, 100, 0); blit(d, src, -8, -8);
+    Halftone(6, 1).draw(d, -100, 0, 50, 32, { 255, 255, 255 }, 1.0f); Halftone(6, 1).draw(d, 0, -100, 32, 50, { 255, 255, 255 }, 1.0f);
+    image(d, solid(4, 4, 255, 255, 255, 255), -100, -100, 50, 50, 1.0f);
+    vgrad(d, -100, 0, 50, 10, gold_ramp()); hgrad(d, 0, -100, 10, 50, gold_ramp());
+    duotone(d, -100, 0, 50, 10, {}, {}, {}); darken(d, 0, -100, 10, 50, 0.5f);
+    double ds = 0; for (size_t i = 3; i < d.c.size(); i += 4) ds += d.c[i];
+    CHECKF(ds == 0, "off-canvas calls drew %.1f", ds);
+    blit(d, src, -4, -4);   // partly on: the overlap only
+    CHECK(d.c[(3 * 32 + 3) * 4 + 3] == 1.0f && d.c[(4 * 32 + 4) * 4 + 3] == 0.0f);
+}
+
 // ---- the online art loader ---------------------------------------------------------------------------------------------------------------
 static void put32(Bytes& b, uint32_t v) { b.push_back(uint8_t(v >> 24)); b.push_back(uint8_t(v >> 16)); b.push_back(uint8_t(v >> 8)); b.push_back(uint8_t(v)); }
 static void put16(Bytes& b, uint32_t v) { b.push_back(uint8_t(v >> 8)); b.push_back(uint8_t(v)); }
@@ -500,12 +570,28 @@ static void test_loader()
         log.clear();
         const OnlineArt fa = load_online_art(f, log);
         CHECK(log.size() == 1 && fa.count() <= 3);
-        for (int p = 0; p < N_PIECES; p++) if (fa.has(p)) CHECK(fa.im[p].px.size() == size_t(fa.im[p].w) * fa.im[p].h * 4);
+        // a flipped byte can change a size field, but never past the reader's caps, and only the pieces of that one package can appear
+        for (int p = 0; p < N_PIECES; p++) if (fa.has(p)) CHECK((p == COMIC_UP || p == COMIC_DN || p == PAGE_TILE || p == BG_DECO) && fa.im[p].w <= jpart::kMaxTexDim && fa.im[p].h <= jpart::kMaxTexDim);
     }
     // a throwing source (out of memory): caught, one line, no pieces
     ThrowSource ts;
     log.clear();
     CHECK(load_online_art(ts, log).count() == 0 && log.size() == 1 && log[0].find("out of memory") != std::string::npos);
+    // a Source that throws something that is not a std::exception: still caught, still one line
+    class IntThrowSource : public jponl::Source {
+    public:
+        bool entry(const std::string&, const std::string&, Bytes&, std::string&) override { throw 42; }
+    } its;
+    log.clear();
+    CHECK(load_online_art(its, log).count() == 0 && log.size() == 1 && log[0].find("unknown error") != std::string::npos);
+    // the total read budget: with a tiny budget the good package is refused, the line says why, nothing is kept
+    MapSource sb; common_bg(sb);
+    log.clear();
+    const OnlineArt ba = load_online_art(sb, log, 64);
+    CHECK(ba.count() == 0 && log.size() == 1 && log[0].find("read budget") != std::string::npos);
+    log.clear();
+    const OnlineArt bb = load_online_art(sb, log, 1u << 20);   // the same package fits in 1 MB
+    CHECK(bb.count() == 3 && log.size() == 1);
     // through the CPK reader: no file, garbage, a CPK header full of 0xFF
     Bytes cpk_ff = { 'C', 'P', 'K', ' ' }; cpk_ff.resize(4096, 0xFF);
     for (const Bytes& d : { Bytes(), Bytes(37, 0x5A), Bytes{ 'C', 'P', 'K', ' ' }, cpk_ff }) {
@@ -555,6 +641,105 @@ static jponl::OnlineArt fake_art()
     return a;
 }
 static float lum(const Canvas& c, int x, int y) { float o[4]; px(c, x, y, o); return luma(o[0], o[1], o[2]); }
+// ---- the backdrop cache: snapshots, art key, non-blocking close, failures, threads ----------------------------------------------------------
+static void test_cache(std::shared_ptr<const jponl::OnlineArt> art)
+{
+    BackdropOpts o; o.w = 640; o.h = 360;
+    // one compose per page open; the snapshot outlives close(); the float canvas is freed unless asked for
+    {
+        BackdropCache bc;
+        bc.compose_now(art, o);
+        bc.compose_now(art, o);
+        const auto pg = bc.page();
+        CHECK(bc.composes() == 1 && bc.ready() && pg && pg->pic.size() == size_t(640) * 360 * 4 && pg->w == 640 && pg->canvas.c.empty());
+        bc.close();
+        CHECK(!bc.ready() && !bc.page() && !bc.open() && pg->pic.size() == size_t(640) * 360 * 4 && pg->pic[3] == 255);
+        BackdropOpts k = o; k.keep_canvas = true;
+        bc.compose_now(art, k);
+        CHECK(bc.page() && bc.page()->canvas.w == 640 && bc.page()->canvas.c.size() == size_t(640) * 360 * 4);
+    }
+    // on a worker: the same key starts once; a new art pointer (art loaded after the page opened) composes again
+    BackdropCache bc;
+    std::atomic<int> setups{ 0 };
+    std::atomic<bool> other_thread{ false };
+    const auto main_id = std::this_thread::get_id();
+    bc.set_worker_setup([&] { setups++; if (std::this_thread::get_id() != main_id) other_thread = true; });
+    BackdropOpts o2 = o; o2.w = 320; o2.h = 180;
+    bc.start(art, o2);
+    bc.start(art, o2);
+    CHECK(bc.composes() == 1 && bc.open());
+    CHECK(bc.wait(20000) && bc.page()->pic.size() == size_t(320) * 180 * 4 && bc.page()->st.cells_art == 12);
+    CHECK(setups == 1 && other_thread);   // the setup hook (the port lowers the priority there) ran on the worker
+    bc.start(nullptr, o2);                 // no art yet...
+    CHECK(bc.wait(20000) && bc.page()->st.cells_flat == 12 && bc.composes() == 2);
+    bc.start(art, o2);                     // ...then the art arrives: a new key
+    CHECK(bc.wait(20000) && bc.page()->st.cells_art == 12 && bc.composes() == 3);
+    // close() never waits: the worker is cancelled and reaped later; the art it reads stays alive through its own reference
+    {
+        BackdropOpts big; big.w = 1920; big.h = 1080;
+        auto mine = std::make_shared<const jponl::OnlineArt>(fake_art());
+        std::atomic<bool> began{ false };
+        bc.set_worker_setup([&] { began = true; });
+        bc.start(mine, big);
+        for (int i = 0; i < 5000 && !began; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));   // mid-compose
+        mine.reset();                                                  // the caller drops its art: the worker still holds it
+        const auto t0 = std::chrono::steady_clock::now();
+        bc.close();
+        const double ms = ms_since(t0);
+        CHECKF(ms < 20, "close took %.2f ms", ms);   // only an atomic store and a hand-over (was a join)
+        CHECK(!bc.ready() && !bc.page());
+        for (int i = 0; i < 5000 && bc.reaping(); i++) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); bc.poll(); }
+        CHECK(bc.reaping() == 0);
+        bc.set_worker_setup(nullptr);
+    }
+    // reopened and destroyed mid-compose, many times (run under ASan too: no worker may touch freed art or a freed job)
+    for (int round = 0; round < 20; round++) {
+        BackdropCache t;
+        auto mine = std::make_shared<const jponl::OnlineArt>(fake_art());
+        BackdropOpts big; big.w = 1280 + 64 * (round % 3); big.h = 720;
+        t.start(mine, big);
+        if (round % 2) { BackdropOpts other = big; other.tone = TONE_DUOTONE; t.start(mine, other); }   // reopen with new options
+        mine.reset();
+        if (round == 19) CHECK(t.wait(20000));
+    }   // destroyed here, worker possibly still running: the destructor cancels and joins
+    // a cancelled compose says so (st is written), and stops at once
+    {
+        BackdropOpts big; big.w = 1920; big.h = 1080;
+        std::atomic<bool> stop{ true };
+        BackdropStats cs; cs.cells_art = 777;
+        compose_backdrop(art.get(), big, &cs, &stop);
+        CHECK(cs.cancelled && cs.cells_art == 0 && cs.ms < 50);
+        std::atomic<bool> later{ false };
+        BackdropStats ls; ls.cells_art = 777;
+        std::thread th([&] { compose_backdrop(art.get(), big, &ls, &later); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        later = true;
+        th.join();
+        CHECKF(ls.cancelled && ls.cells_art >= 0 && ls.cells_art < 12, "cancelled %d after %d panels", int(ls.cancelled), ls.cells_art);
+    }
+    // failures: options out of range, a thread the system refused; one log line each, then a retry works
+    {
+        BackdropCache f;
+        BackdropOpts bad; bad.w = 100000; bad.h = 100000;
+        f.compose_now(art, bad);
+        CHECK(f.failed() && !f.ready() && !f.open() && f.why().find("out of range") != std::string::npos);
+        const std::string l1 = f.log_once(), l2 = f.log_once();
+        CHECK(l1.find("online page backdrop") != std::string::npos && l2.empty());
+        f.start(art, bad);   // the same on the worker
+        CHECK(!f.wait(20000) && f.failed() && !f.log_once().empty());
+        f.set_spawn([](std::function<void()>) -> std::thread { throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again)); });
+        f.start(art, o2);
+        CHECK(f.failed() && !f.open() && f.why().find("no worker thread") != std::string::npos && !f.log_once().empty());
+        f.set_spawn([](std::function<void()> fn) { return std::thread(std::move(fn)); });
+        f.start(art, o2);
+        CHECK(f.wait(20000) && f.page() && f.log_once().empty());
+        BackdropOpts zero; zero.w = 0; zero.h = 720;
+        BackdropStats zs;
+        CHECK(compose_backdrop(nullptr, zero, &zs).c.empty() && !zs.why.empty());
+    }
+}
+
 static void test_backdrop()
 {
     const jponl::OnlineArt art = fake_art();
@@ -591,33 +776,7 @@ static void test_backdrop()
     BackdropOpts uw; uw.w = 1280; uw.h = 270;
     const Canvas wide = compose_backdrop(nullptr, uw, &st);
     CHECK(lum(wide, 2, 135) > 100 && lum(wide, 1277, 135) > 100);
-    // the cache: one compose per page open, a new one for new options, freed at close; on a worker thread too
-    BackdropCache bc;
-    bc.compose_now(&art, o);
-    bc.compose_now(&art, o);
-    CHECK(bc.composes() == 1 && bc.ready() && bc.pic() && bc.pic()->size() == size_t(640) * 360 * 4);
-    bc.close();
-    CHECK(!bc.ready() && !bc.pic() && !bc.open());
-    BackdropOpts o2 = o; o2.w = 320; o2.h = 180;
-    bc.start(&art, o2);
-    bc.start(&art, o2);
-    CHECK(bc.composes() == 2 && bc.open());
-    CHECK(bc.wait(20000) && bc.pic()->size() == size_t(320) * 180 * 4 && bc.stats()->cells_art == 12);
-    {   // closed while composing: cancelled and joined at once (no worker outlives the cache or the art), nothing kept
-        BackdropOpts big; big.w = 1920; big.h = 1080;
-        bc.start(&art, big);
-        const auto t0 = std::chrono::steady_clock::now();
-        bc.close();
-        const double ms = ms_since(t0);
-        CHECKF(ms < 60, "close took %.1f ms", ms);
-        CHECK(!bc.ready() && !bc.pic());
-        std::atomic<bool> stop{ true };
-        BackdropStats cs;
-        compose_backdrop(&art, big, &cs, &stop);
-        CHECK(cs.cells_art == 0);   // cancelled before the first panel
-    }
-    bc.start(nullptr, o2);
-    CHECK(bc.wait(20000) && bc.stats()->cells_flat == 12);
+    test_cache(std::make_shared<const jponl::OnlineArt>(art));
     // plate and sweep: drawn inside their boxes (plus shadow and glow), the cache keeps one shadow per size
     Canvas c = canvas(400, 240);
     ShadowCache sc;
@@ -733,8 +892,13 @@ static void benchmark(const jponl::OnlineArt* art, const char* label)
         Canvas full = compose_backdrop(art, BackdropOpts{ W, H, TONE_PAGE, true });
         const auto t0 = std::chrono::steady_clock::now();
         const Canvas dim = blur_canvas(full, 12);
-        std::printf("bench %-9s %4dx%-4d dialog backdrop blur (sigma 12, at half size) %5.1f ms\n", label, W, H, ms_since(t0));
-        CHECK(dim.w == W && dim.h == H);
+        const double fl = ms_since(t0);
+        const auto t1 = std::chrono::steady_clock::now();
+        std::vector<uint8_t> rgba;
+        blur_rgba(full, 12, rgba, 0.35f);
+        std::printf("bench %-9s %4dx%-4d dialog backdrop blur (sigma 12, worked at 1/4 size): to RGBA8, dimmed %5.1f ms; to a float canvas %5.1f ms\n", label, W, H,
+                    ms_since(t1), fl);
+        CHECK(dim.w == W && dim.h == H && rgba.size() == size_t(W) * H * 4);
     }
 }
 
@@ -763,7 +927,7 @@ int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // progress shows even if a check crashes
     if (argc >= 3 && !std::strcmp(argv[1], "--data")) return desk(argv[2]);
-    test_shapes(); test_gradients(); test_shadow(); test_halftone(); test_pictures(); test_text(); test_loader(); test_backdrop();
+    test_shapes(); test_gradients(); test_shadow(); test_halftone(); test_pictures(); test_text(); test_robustness(); test_loader(); test_backdrop();
     const jponl::OnlineArt art = fake_art();
     benchmark(&art, "synthetic");
     benchmark(nullptr, "no art");

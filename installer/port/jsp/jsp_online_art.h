@@ -170,11 +170,16 @@ inline std::string v_name(std::string n)   // the pixel twin of a header package
     return n;
 }
 
+// The most the loader holds at once (packages being read plus the pictures kept). The reader caps single items (64 MB raw, 256 MB per
+// decoded $CMP); this caps the total, so a crafted or damaged package cannot make the loader hold gigabytes. The real set needs far less.
+inline constexpr size_t kReadBudget = size_t(256) << 20;
+
 // Reads every piece it can (slow part: a few packages of a few MB decompressed; call it off the main thread). `log` gets one line.
-inline OnlineArt load_online_art(Source& src, std::vector<std::string>& log)
+inline OnlineArt load_online_art(Source& src, std::vector<std::string>& log, size_t budget = kReadBudget)
 {
     OnlineArt art;
     std::vector<std::string> notes;   // "<what>: <why>" per failed package or picture
+    const std::string over = "over the " + std::to_string(budget >> 20) + " MB read budget";
     try {
         std::string top_key;
         Bytes top_m, top_v;
@@ -185,6 +190,11 @@ inline OnlineArt load_online_art(Source& src, std::vector<std::string>& log)
         Bytes srd, srdv;
         bool grp_ok = false;
         std::vector<std::string> grp_missing;
+        auto held = [&]() {
+            size_t n = top_m.size() + top_v.size() + srd.size() + srdv.size() + art.bytes();
+            for (const auto& kv : nest) n += kv.second.first.size() + kv.second.second.size();
+            return n;
+        };
         auto flush = [&]() {
             if (!grp_missing.empty()) {
                 std::string n;
@@ -198,7 +208,8 @@ inline OnlineArt load_online_art(Source& src, std::vector<std::string>& log)
             if (tk != top_key) {
                 top_key = tk; nest.clear(); top_m.clear(); top_v.clear(); top_why.clear();
                 top_ok = src.entry(s.cpk, s.pak, top_m, top_why) && src.entry(s.cpk, v_name(s.pak), top_v, top_why);
-                if (!top_ok) notes.push_back(std::string(s.pak) + ": " + top_why);
+                if (top_ok && held() > budget) { top_ok = false; top_why = over; }
+                if (!top_ok) { notes.push_back(std::string(s.pak) + ": " + top_why); top_m = Bytes(); top_v = Bytes(); }
             }
             const std::string gk = tk + "|" + s.chain + "|" + s.srd;
             if (gk != grp_key) {
@@ -218,11 +229,13 @@ inline OnlineArt load_online_art(Source& src, std::vector<std::string>& log)
                             std::pair<Bytes, Bytes> p;
                             if (!jpart::stpk_get(*pm, name, p.first) || !jpart::stpk_get(*pv, v_name(name), p.second)) { ok = false; why = name + ": not found"; break; }
                             it = nest.emplace(prefix, std::move(p)).first;
+                            if (held() > budget) { nest.erase(it); ok = false; why = name + ": " + over; break; }
                         }
                         pm = &it->second.first; pv = &it->second.second;
                         a = b + 1;
                     }
                     if (ok && (!jpart::stpk_get(*pm, s.srd, srd) || !jpart::stpk_get(*pv, v_name(s.srd), srdv))) { ok = false; why = std::string(s.srd) + ": not found"; }
+                    if (ok && held() > budget) { ok = false; why = std::string(s.srd) + ": " + over; srd = Bytes(); srdv = Bytes(); }
                     grp_ok = ok;
                     if (!ok) notes.push_back(why);
                 }
@@ -230,12 +243,15 @@ inline OnlineArt load_online_art(Source& src, std::vector<std::string>& log)
             if (!grp_ok) continue;   // the package's own note says why
             art.im[s.id] = jpart::srd_image(srd, srdv, s.tex);
             if (!art.im[s.id].ok()) { art.im[s.id] = Image(); grp_missing.push_back(std::string(s.tex) + " (not decoded)"); }
+            else if (held() > budget) { art.im[s.id] = Image(); grp_missing.push_back(std::string(s.tex) + " (" + over + ")"); }
         }
         flush();
     } catch (const std::bad_alloc&) {
         notes.push_back("stopped: out of memory");
     } catch (const std::exception& e) {
         notes.push_back(std::string("stopped: ") + e.what());
+    } catch (...) {   // a Source may throw anything: the promise of one line still holds
+        notes.push_back("stopped: unknown error");
     }
     std::string line = "online art: " + std::to_string(art.count()) + " of " + std::to_string(int(N_PIECES)) + " pieces from the game data";
     if (!notes.empty()) {
@@ -247,10 +263,10 @@ inline OnlineArt load_online_art(Source& src, std::vector<std::string>& log)
     log.push_back(line);
     return art;
 }
-inline OnlineArt load_online_art(jmods::Io& io, std::vector<std::string>& log)
+inline OnlineArt load_online_art(jmods::Io& io, std::vector<std::string>& log, size_t budget = kReadBudget)
 {
     CpkSource s(io);
-    return load_online_art(s, log);
+    return load_online_art(s, log, budget);
 }
 
 }  // namespace jponl

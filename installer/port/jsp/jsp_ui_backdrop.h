@@ -6,11 +6,18 @@
 //                     comic strips at the top and bottom. The other two treatments of round 2 (black-gold duotone, the art's own colours
 //                     dimmed) are there for comparison. Static: it is composed once per page open and blitted; nothing is repainted per frame.
 //   BackdropCache     holds the composed page while the page is open; start() composes it on a worker thread (the page shows its flat
-//                     paper colour until ready()), close() frees it
+//                     paper colour until ready()), close() lets it go without waiting
 //   plate / sweep     the dark slanted plate (shadow, black rim, glass ramp, corner halftone, rims, gold foot line) and the gold focus
 //                     sweep (glow, white-hot ramp, highlight, hairlines), with their blurred masks kept in a ShadowCache
 // Layout space: the design's 1920 x 1080; every size is scaled by s = canvas height / 1080 and the 16:9 box is centred (ultrawide: only
 // the page and the strips reach the sides). Header only and pure; host-tested and benchmarked by installer/tools/ui_skin_test.cpp.
+//
+// Threads. Nothing here may run on the render (present) thread: the overlay's jsp_overlay_begin ... end must stay short. Measured on one
+// PC (ui_skin_test benchmark): a page open is 80-100 ms at 1280x720 and 165-190 ms at 1920x1080 (backdrop on the cache's worker, panels
+// and the RGBA conversion on the page's own thread or a worker), a focus move over cached plates 3-4 ms / 8-10 ms, the dialog blur
+// (blur_rgba, dimmed, straight to RGBA8) 15-16 ms at 1080p. The page's thread composes, then hands finished RGBA to the overlay with one blit.
+// Memory. A composed page keeps its RGBA picture (4 B/px: 3.7 MB at 720p, 8.3 MB at 1080p); the float canvas (16 B/px) is kept only with
+// BackdropOpts::keep_canvas (for blur_canvas behind a dialog), else freed once converted. A page is at most kMaxPagePx pixels (4K UHD).
 #ifndef JSP_UI_BACKDROP_H
 #define JSP_UI_BACKDROP_H
 
@@ -19,7 +26,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
+#include <string>
 #include <thread>
 
 namespace jpui {
@@ -32,6 +41,7 @@ using jponl::OnlineArt;
 inline bool draw_piece(Canvas& c, const OnlineArt* a, int p, float x, float y, float w, float h, float alpha = 1.0f, const Tint& t = Tint())
 {
     using namespace jponl;
+    if (!finite_all({ x, y, w, h }) || !(w > 0) || !(h > 0)) return false;   // a zero, negative or broken size draws nothing
     if (a && a->has(p)) { image(c, a->im[p], x, y, w, h, alpha, t); return true; }
     const Clip cl = clip_of(c);
     switch (p) {
@@ -40,8 +50,11 @@ inline bool draw_piece(Canvas& c, const OnlineArt* a, int p, float x, float y, f
         fill(c, rect_mask(x, y + e, w, h - 2 * e, cl), { 214, 172, 30 }, alpha);
         fill(c, rect_mask(x, y, w, e, cl), { 20, 20, 20 }, alpha);
         fill(c, rect_mask(x, y + h - e, w, e, cl), { 20, 20, 20 }, alpha);
-        const float step = h * 150.0f / 64.0f;
-        for (float cx = x - step / 4; cx < x + w; cx += step) fill(c, para_mask(cx, y, h * 0.4f, h, 0.22f, cl), { 20, 20, 20 }, alpha);
+        if (h < 1.0f) return false;   // too thin for cuts
+        const float step = h * 150.0f / 64.0f, x0 = x - step / 4;
+        // a whole number of cuts, and only those that can touch the canvas (never a float loop that a large x cannot advance)
+        const int i0 = std::max(0, int(std::floor((-x0 - 2 * h) / step))), i1 = int(std::min<double>(std::ceil((std::min(x + w, float(c.w)) - x0) / step), i0 + 4096.0));
+        for (int i = i0; i < i1; i++) fill(c, para_mask(x0 + float(i) * step, y, h * 0.4f, h, 0.22f, cl), { 20, 20, 20 }, alpha);
         return false;
     }
     case TITLE_BAR:
@@ -86,13 +99,21 @@ inline bool draw_piece(Canvas& c, const OnlineArt* a, int p, float x, float y, f
 
 // ---- the manga page ------------------------------------------------------------------------------------------------------------------
 enum PageTone { TONE_PAGE, TONE_DUOTONE, TONE_DIMMED };
+inline constexpr int64_t kMaxPagePx = int64_t(3840) * 2160;   // the largest page composed (4K UHD); larger options are refused
 struct BackdropOpts {
     int w = 1280, h = 720;
     int tone = TONE_PAGE;
     bool strips = true;
-    bool operator==(const BackdropOpts& o) const { return w == o.w && h == o.h && tone == o.tone && strips == o.strips; }
+    bool keep_canvas = false;   // keep the float canvas too (16 B/px) for blur_canvas; else only the RGBA picture is kept
+    bool operator==(const BackdropOpts& o) const { return w == o.w && h == o.h && tone == o.tone && strips == o.strips && keep_canvas == o.keep_canvas; }
+    bool valid() const { return w > 0 && h > 0 && int64_t(w) * h <= kMaxPagePx; }
 };
-struct BackdropStats { double ms = 0, ms_cells = 0, ms_tone = 0, ms_strips = 0; int cells_art = 0, cells_flat = 0; };
+struct BackdropStats {
+    double ms = 0, ms_cells = 0, ms_tone = 0, ms_strips = 0;
+    int cells_art = 0, cells_flat = 0;
+    bool cancelled = false;   // stopped by its cancel flag: the canvas is unfinished
+    std::string why;          // why there is no page (options out of range), "" otherwise
+};
 
 struct Cell { Contour pts; int tex; float box[4]; bool flip; };
 // The 12 panels in design space (frame.TIERS / frame.CELLS): 3 tiers, each with a tilted bottom gutter and 3 vertical gutters on the lean.
@@ -138,15 +159,34 @@ inline double ms_since(std::chrono::steady_clock::time_point t)
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
 
+// Premultiplied float canvas -> straight RGBA8 (as Canvas::straight), in bands of rows so a cancel is seen within a band.
+inline bool to_rgba(const Canvas& c, std::vector<uint8_t>& out, const std::atomic<bool>* cancel = nullptr)
+{
+    out.resize(size_t(c.w) * size_t(c.h) * 4);
+    for (int y0 = 0; y0 < c.h; y0 += 64) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+        const size_t e = size_t(std::min(c.h, y0 + 64)) * c.w;
+        for (size_t i = size_t(y0) * c.w; i < e; i++) {
+            const float a = c.c[i * 4 + 3];
+            for (int k = 0; k < 3; k++) out[i * 4 + k] = uint8_t(std::clamp(a > 0 ? c.c[i * 4 + k] / a : 0.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
+            out[i * 4 + 3] = uint8_t(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+    }
+    return true;
+}
+
 // The page, w x h, premultiplied. Without art every panel is a flat tone in its border (still a manga page: gutters, screentone, strips).
-// `cancel` (optional) is polled between panels and steps (a few ms apart); once set, the compose stops and returns an unfinished page.
+// `cancel` (optional) is polled between panels and every 64 rows of the full-page passes; once set, the compose stops (st->cancelled) and
+// returns an unfinished canvas. Options out of range (BackdropOpts::valid) give an empty canvas and st->why. `st` is always written.
 inline Canvas compose_backdrop(const OnlineArt* art, const BackdropOpts& o, BackdropStats* st = nullptr, const std::atomic<bool>* cancel = nullptr)
 {
-    auto stop = [cancel] { return cancel && cancel->load(std::memory_order_relaxed); };
     using namespace jponl;
+    auto stop = [cancel] { return cancel && cancel->load(std::memory_order_relaxed); };
     const auto t0 = std::chrono::steady_clock::now();
     BackdropStats S;
     Canvas c;
+    auto done = [&](bool cancelled) { S.cancelled = cancelled; S.ms = ms_since(t0); if (st) *st = S; return std::move(c); };
+    if (!o.valid()) { S.why = "page size " + std::to_string(o.w) + "x" + std::to_string(o.h) + " out of range"; return done(false); }
     c.make(o.w, o.h);
     const float s = float(c.h) / 1080.0f, ox = (float(c.w) - 1920.0f * s) / 2;
     const Clip cl = clip_of(c);
@@ -157,10 +197,13 @@ inline Canvas compose_backdrop(const OnlineArt* art, const BackdropOpts& o, Back
         { { 8, 8, 9 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, { 255, 220, 120 }, 16 / 255.0f },
     };
     const Look& L = looks[std::clamp(o.tone, 0, 2)];
-    fill(c, rect_mask(0, 0, float(c.w), float(c.h), cl), L.paper);
+    {   // paper, written directly (no full-page mask)
+        const float pr = L.paper.r / 255.0f, pg = L.paper.g / 255.0f, pb = L.paper.b / 255.0f;
+        for (size_t i = 0; i < size_t(c.w) * c.h; i++) { float* d = &c.c[i * 4]; d[0] = pr; d[1] = pg; d[2] = pb; d[3] = 1.0f; }
+    }
     const auto tc = std::chrono::steady_clock::now();
     for (const Cell& cell : page_cells()) {
-        if (stop()) return c;
+        if (stop()) return done(true);
         Contour pts = cell.pts;
         for (Pt& p : pts) { p.x = ox + p.x * s; p.y = p.y * s; }
         if (o.w > 1920 * s + 1) {   // ultrawide: the outer panels reach the canvas sides
@@ -173,7 +216,8 @@ inline Canvas compose_backdrop(const OnlineArt* art, const BackdropOpts& o, Back
         const Image* a = art ? art->get(cell.tex) : nullptr;
         if (a) {
             const auto tt = std::chrono::steady_clock::now();
-            const int sx = int(cell.box[0] * a->w), sy = int(cell.box[1] * a->h), sw = int((cell.box[2] - cell.box[0]) * a->w), sh = int((cell.box[3] - cell.box[1]) * a->h);
+            const int sx = int(cell.box[0] * a->w), sy = int(cell.box[1] * a->h);
+            const int sw = std::max(1, int((cell.box[2] - cell.box[0]) * a->w)), sh = std::max(1, int((cell.box[3] - cell.box[1]) * a->h));
             const float bx = float(im.x), by = float(im.y), bw = float(im.w), bh = float(im.h);
             if (o.tone == TONE_DIMMED) {   // the art's own colours over white paper, at 42 % brightness and a little less colour
                 fill(c, im, { 107, 107, 107 });
@@ -184,9 +228,10 @@ inline Canvas compose_backdrop(const OnlineArt* art, const BackdropOpts& o, Back
             } else {
                 const Image toned = tone_image(*a, sx, sy, sw, sh, L.dark, L.mid, L.light, 0.01f, cell.flip);
                 S.ms_tone += ms_since(tt);
-                // cover the panel's box (crop the toned picture to the box's aspect, centred), drawn only inside the ink area
-                const float k = std::max(bw / float(toned.w), bh / float(toned.h)), vw = bw / k, vh = bh / k;
-                image(c, toned, (float(toned.w) - vw) / 2, (float(toned.h) - vh) / 2, vw, vh, bx, by, bw, bh, 1.0f, Tint(), &im);
+                if (toned.ok()) {   // cover the panel's box (crop the toned picture to the box's aspect, centred), only inside the ink area
+                    const float k = std::max(bw / float(toned.w), bh / float(toned.h)), vw = bw / k, vh = bh / k;
+                    image(c, toned, (float(toned.w) - vw) / 2, (float(toned.h) - vh) / 2, vw, vh, bx, by, bw, bh, 1.0f, Tint(), &im);
+                }
             }
             S.cells_art++;
         } else {
@@ -196,79 +241,138 @@ inline Canvas compose_backdrop(const OnlineArt* art, const BackdropOpts& o, Back
         }
     }
     S.ms_cells = ms_since(tc);
-    if (stop()) return c;
     const Halftone dots(std::max(3, int(std::lround(6 * s))), std::max(0.6f, 1.0f * s));
-    dots.draw(c, 0, 0, c.w, c.h, L.dots, L.dots_a);
+    for (int y0 = 0; y0 < c.h; y0 += 64) {
+        if (stop()) return done(true);
+        dots.draw(c, 0, y0, c.w, std::min(64, c.h - y0), L.dots, L.dots_a);
+    }
     if (o.tone != TONE_PAGE) {   // pull the eye to the centre: darken towards the corners (an analytic stand-in for round 2's blurred ellipse)
-        for (int y = 0; y < c.h; y++)
+        for (int y = 0; y < c.h; y++) {
+            if ((y & 63) == 0 && stop()) return done(true);
             for (int x = 0; x < c.w; x++) {
                 const float u = (float(x) + 0.5f - c.w / 2.0f) / (c.w / 2.0f + 200 * s), v = (float(y) + 0.5f - c.h / 2.0f) / (c.h / 2.0f + 260 * s);
                 const float k = 0.85f * std::clamp((std::sqrt(u * u + v * v) - 0.55f) / 0.6f, 0.0f, 1.0f);
                 float* d = &c.c[(size_t(y) * c.w + x) * 4];
                 d[0] *= 1 - k; d[1] *= 1 - k; d[2] *= 1 - k;
             }
+        }
     }
-    if (o.strips && !stop()) {
+    if (o.strips) {
         const auto ts = std::chrono::steady_clock::now();
         const float th = 96 * s, ty = -40 * s, bh = 95 * s, byy = float(c.h) - 56 * s;
         const Image* up = art ? art->get(COMIC_UP) : nullptr;
         const Image* dn = art ? art->get(COMIC_DN) : nullptr;
+        if (stop()) return done(true);
         const Mask su = up ? alpha_mask(*up, 0, ty, float(c.w), th, cl) : rect_mask(0, ty, float(c.w), th, cl);
-        const Mask sd = dn ? alpha_mask(*dn, 0, byy, float(c.w), bh, cl) : rect_mask(0, byy, float(c.w), bh, cl);
         shadow(c, blur(su, 8 * s), 0, 6 * s, { 0, 0, 0 }, 0.5f);
         draw_piece(c, art, COMIC_UP, 0, ty, float(c.w), th);
+        if (stop()) return done(true);
+        const Mask sd = dn ? alpha_mask(*dn, 0, byy, float(c.w), bh, cl) : rect_mask(0, byy, float(c.w), bh, cl);
         shadow(c, blur(sd, 8 * s), 0, -6 * s, { 0, 0, 0 }, 0.5f);
         draw_piece(c, art, COMIC_DN, 0, byy, float(c.w), bh);
         S.ms_strips = ms_since(ts);
     }
-    S.ms = ms_since(t0);
-    if (st) *st = S;
-    return c;
+    return done(false);
 }
 
-// The composed page of an open page. compose_now() on the caller's thread, or start() on a worker thread (poll ready() each frame and blit
-// pic() once it is there). The OnlineArt must outlive the cache or its close() (the port keeps its art for the process). close() at page
-// close frees the page; a compose still running is cancelled and joined first (it stops within a few ms), so no worker outlives the cache.
+// A composed page, immutable once published. Shared: a snapshot (BackdropCache::page()) stays valid after close() and on any thread.
+struct BackdropPage {
+    int w = 0, h = 0;
+    std::vector<uint8_t> pic;   // straight RGBA, w x h: what the overlay blits
+    Canvas canvas;              // premultiplied float; only with BackdropOpts::keep_canvas (else empty)
+    BackdropStats st;
+};
+
+// The composed page of an open page.
+//   Threads: ONE owner thread calls every member (the page's thread, never the render thread). The worker touches only its own job.
+//   Art: shared and immutable once published: load it fully, then hand over the pointer. The worker holds a reference, so the art lives
+//   until the worker is done even if the caller drops it. A different art pointer (art that finished loading after the page opened) is a
+//   new key: start() composes again.
+//   start(): composes on a worker thread (poll ready() or page() each frame; until then the page shows flat paper). close(): never waits:
+//   the worker is cancelled and handed to a reaper; it is joined by a later start() / poll() once it has stopped, or by the destructor.
+//   compose_now(): the same on the caller's thread.
+//   Failures (out of memory, options out of range, no thread): ready() stays false, failed() and why() say so, and log_once() returns one
+//   line for the caller's log the first time it is asked; start() with the same key tries again.
+//   set_worker_setup(): run first on every worker thread (the port lowers the thread's priority there; this header has no Windows calls).
 class BackdropCache {
 public:
-    ~BackdropCache() { close(); }
-    void compose_now(const OnlineArt* art, const BackdropOpts& o)
+    using Spawn = std::function<std::thread(std::function<void()>)>;
+    BackdropCache() = default;
+    BackdropCache(const BackdropCache&) = delete;
+    BackdropCache& operator=(const BackdropCache&) = delete;
+    ~BackdropCache()
     {
-        if (open_ && opts_ == o && ready()) return;
         close();
-        auto j = std::make_shared<Job>();
-        j->c = compose_backdrop(art, o, &j->st);
-        j->c.straight(j->pic);
-        j->done.store(true, std::memory_order_release);
-        job_ = j; opts_ = o; open_ = true; composes_++;
+        for (Dead& d : reap_) if (d.th.joinable()) d.th.join();   // each was cancelled: it stops within one step
     }
-    void start(const OnlineArt* art, const BackdropOpts& o)
+    void set_worker_setup(std::function<void()> f) { setup_ = std::move(f); }
+    void set_spawn(Spawn s) { spawn_ = std::move(s); }   // tests: a spawn that throws stands for a thread the system refused
+    void compose_now(std::shared_ptr<const OnlineArt> art, const BackdropOpts& o)
     {
-        if (open_ && opts_ == o) return;   // already composed or composing for this page
+        if (open_ && key_same(art, o) && ready()) return;
+        close();
+        composes_++;
+        try {
+            auto j = std::make_shared<Job>();
+            run(*j, art.get(), o);   // run() catches everything the compose throws and records why
+            j->done.store(true, std::memory_order_release);
+            job_ = j; art_ = std::move(art); opts_ = o; open_ = !j->failed;
+        } catch (...) {   // not even the job could be allocated: stay closed (ready() stays false)
+            job_.reset(); open_ = false;
+        }
+    }
+    void start(std::shared_ptr<const OnlineArt> art, const BackdropOpts& o)
+    {
+        poll();
+        if (open_ && key_same(art, o) && !failed()) return;   // already composed or composing for this page
         close();
         auto j = std::make_shared<Job>();
-        job_ = j; opts_ = o; open_ = true; composes_++;
-        th_ = std::thread([j, art, o] {
-            try {
-                j->c = compose_backdrop(art, o, &j->st, &j->cancel);
-                if (j->cancel.load()) j->failed = true; else j->c.straight(j->pic);
-            } catch (...) { j->failed = true; }
+        composes_++;
+        try {
+            std::function<void()> setup = setup_;
+            th_ = spawn_([j, art, o, setup] {
+                if (setup) { try { setup(); } catch (...) {} }
+                run(*j, art.get(), o);
+                j->done.store(true, std::memory_order_release);
+            });
+        } catch (const std::exception& e) {
+            j->failed = true; j->why = std::string("no worker thread (") + e.what() + ")";
             j->done.store(true, std::memory_order_release);
-        });
+            job_ = j; open_ = false;   // closed: the next start() tries again
+            return;
+        }
+        job_ = j; art_ = std::move(art); opts_ = o; open_ = true;
     }
     bool ready() const { return job_ && job_->done.load(std::memory_order_acquire) && !job_->failed; }
-    // straight RGBA, opts().w x opts().h (null until ready)
-    const std::vector<uint8_t>* pic() const { return ready() ? &job_->pic : nullptr; }
-    const Canvas* canvas() const { return ready() ? &job_->c : nullptr; }
-    const BackdropStats* stats() const { return ready() ? &job_->st : nullptr; }
+    bool failed() const { return job_ && job_->done.load(std::memory_order_acquire) && job_->failed; }
+    std::string why() const { return failed() ? job_->why : std::string(); }
+    // one line for the log, once per failure ("" when there is nothing new)
+    std::string log_once()
+    {
+        if (!failed() || job_->logged) return std::string();
+        job_->logged = true;
+        return "online page backdrop: " + job_->why + "; the page shows flat paper";
+    }
+    // the composed page (null until ready); keep the snapshot as long as needed
+    std::shared_ptr<const BackdropPage> page() const { return ready() ? job_->page : nullptr; }
     const BackdropOpts& opts() const { return opts_; }
     bool open() const { return open_; }
     int composes() const { return composes_; }
+    size_t reaping() const { return reap_.size(); }   // cancelled workers not yet joined
     void close()
     {
-        if (job_) job_->cancel.store(true);
-        if (th_.joinable()) th_.join();
-        job_.reset(); open_ = false;
+        if (job_) job_->cancel.store(true, std::memory_order_relaxed);
+        if (th_.joinable()) reap_.push_back({ std::move(th_), job_ });
+        job_.reset(); art_.reset(); open_ = false;
+        poll();
+    }
+    // joins the cancelled workers that have stopped (never waits; start() and close() call it)
+    void poll()
+    {
+        for (size_t i = 0; i < reap_.size();) {
+            if (reap_[i].job->done.load(std::memory_order_acquire)) { reap_[i].th.join(); reap_.erase(reap_.begin() + long(i)); }
+            else i++;
+        }
     }
     // for tests: wait for a running compose (true when it is ready)
     bool wait(int ms) const
@@ -277,9 +381,39 @@ public:
         return ready();
     }
 private:
-    struct Job { Canvas c; std::vector<uint8_t> pic; BackdropStats st; std::atomic<bool> done{ false }, cancel{ false }; bool failed = false; };
+    struct Job {
+        std::shared_ptr<const BackdropPage> page;   // written by the worker before `done`
+        std::string why;
+        bool failed = false, logged = false;
+        std::atomic<bool> done{ false }, cancel{ false };
+    };
+    struct Dead { std::thread th; std::shared_ptr<Job> job; };
+    static void run(Job& j, const OnlineArt* art, const BackdropOpts& o)
+    {
+        try {
+            auto pg = std::make_shared<BackdropPage>();
+            Canvas c = compose_backdrop(art, o, &pg->st, &j.cancel);
+            if (pg->st.cancelled || j.cancel.load()) { j.failed = true; j.why = "cancelled"; return; }
+            if (!pg->st.why.empty()) { j.failed = true; j.why = pg->st.why; return; }
+            if (!to_rgba(c, pg->pic, &j.cancel)) { j.failed = true; j.why = "cancelled"; return; }
+            pg->w = c.w; pg->h = c.h;
+            if (o.keep_canvas) pg->canvas = std::move(c);
+            j.page = std::move(pg);
+        } catch (const std::bad_alloc&) {
+            j.failed = true; j.why = "out of memory while composing";
+        } catch (const std::exception& e) {
+            j.failed = true; j.why = std::string("compose failed (") + e.what() + ")";
+        } catch (...) {
+            j.failed = true; j.why = "compose failed (unknown error)";
+        }
+    }
+    bool key_same(const std::shared_ptr<const OnlineArt>& art, const BackdropOpts& o) const { return art.get() == art_.get() && o == opts_; }
     std::shared_ptr<Job> job_;
+    std::shared_ptr<const OnlineArt> art_;
     std::thread th_;
+    std::vector<Dead> reap_;
+    std::function<void()> setup_;
+    Spawn spawn_ = [](std::function<void()> f) { return std::thread(std::move(f)); };
     BackdropOpts opts_;
     bool open_ = false;
     int composes_ = 0;
@@ -303,7 +437,7 @@ inline void plate(Canvas& c, ShadowCache& sc, float x, float y, float w, float h
     fill_vgrad(c, m, Ramp{ { 0.0f, { 40, 40, 46, ps.alpha } }, { 0.18f, { 27, 27, 32, ps.alpha } }, { 1.0f, { 15, 15, 18, ps.alpha } } }, y, y + h - 1);
     if (ps.dots) {   // halftone in the top-left corner, fading out (a blurred ellipse, cached per plate size)
         char k[64];
-        std::snprintf(k, sizeof k, "fade %.1f %.1f %.2f", w, h, s);
+        std::snprintf(k, sizeof k, "fade %.2f %.2f %.3f", w, h, s);
         const Mask& fade = sc.get(k, [&] {
             Mask e = blur(poly_mask(ellipse(0.05f * w, -0.175f * h, 0.4f * w, 0.725f * h)), 60 * s);
             for (float& v : e.a) v *= 26 / 255.0f;
