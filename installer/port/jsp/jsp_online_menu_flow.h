@@ -69,6 +69,9 @@ inline const char* go_text(Go g)
 }
 struct Action { Go go = Go::None; uint64_t room = 0; std::string why; };
 
+// The time from t to now in ms, 0 when now is earlier: the clock values come from the pad thread and from older snaps (a quick_start at the
+// pad's time, then update() with the snap of the last poll), so a plain unsigned difference would wrap round into "a very long time".
+inline uint64_t ms_since(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 inline constexpr uint64_t kQuickWaitMs = 30000;   // Quick Play waits this long for a room before it offers Create a Room
 inline constexpr uint64_t kQuickErrorMs = 1500;   // an error is believed only this long after the start (the start's own refresh must go out first)
 inline constexpr uint64_t kIdleLeaveMs = 180000;  // the hub closes after 180 s without input (JSP_ONLINE_MENU_IDLE_S; 0 = never)
@@ -120,8 +123,8 @@ inline QP quick_play(const Snap& s, uint64_t since, uint64_t now, jor::RoomEntry
 {
     if (!s.list_on) return QP::GameSearch;   // no port list: the game's own Search for a Room
     if (s.list.quick_pick(jor::Tab::All, pick)) return QP::Join;
-    if (!s.list.has_data() && !s.list.error().empty() && !s.list.in_flight() && now - since >= kQuickErrorMs) return QP::Error;
-    if (now - since >= kQuickWaitMs) return QP::NoRoom;
+    if (!s.list.has_data() && !s.list.error().empty() && !s.list.in_flight() && ms_since(now, since) >= kQuickErrorMs) return QP::Error;
+    if (ms_since(now, since) >= kQuickWaitMs) return QP::NoRoom;
     return QP::Wait;
 }
 inline constexpr uint64_t kCodeCheckMs = 12000;   // Join with Code waits this long for the server's answer about an unlisted room
@@ -250,7 +253,7 @@ public:
         }
         if (code_check && screen == S_CODE) code_tick(now);
         // Quick Play's wait has its own 30 s; an open text picker (a server, a name, an address being typed) is never cut off
-        if (idle_ms && dlg != D_LOADING && !(screen == S_SETTINGS && set.editing()) && now - last_input >= idle_ms) idle_leave(now);
+        if (idle_ms && dlg != D_LOADING && !(screen == S_SETTINGS && set.editing()) && ms_since(now, last_input) >= idle_ms) idle_leave(now);
     }
     std::vector<Action> take() { std::vector<Action> a; a.swap(out); return a; }
 
@@ -302,13 +305,13 @@ private:
     void code_tick(uint64_t now)
     {
         const jor::RoomList& L = snap.list;
-        const bool fresh = L.has_data() && now - L.age_ms(now) >= code_check;
+        const bool fresh = L.has_data() && ms_since(now, L.age_ms(now)) >= code_check;
         if (fresh) {
             code_check = 0;
             uint64_t room = 0; std::string why;
             if (code_decision(code, snap.server, L, &room, &why, true) == Go::JoinRoom) join(room, "Join with Code " + jocode::pretty(code) + " (checked with the server)");
             else say(why, true);
-        } else if ((!L.error().empty() && !L.in_flight() && now - code_check >= kQuickErrorMs) || now - code_check >= kCodeCheckMs) {
+        } else if ((!L.error().empty() && !L.in_flight() && ms_since(now, code_check) >= kQuickErrorMs) || ms_since(now, code_check) >= kCodeCheckMs) {
             code_check = 0;
             say("The server did not answer about that room. Try again.", true);
         }
@@ -730,7 +733,7 @@ inline PageView Flow::view(int w, int h) const
     v.dlg.kind = dlg; v.dlg.focus = dlg_btn;
     if (dlg == D_LOADING) {
         v.dlg.title = "Finding a room"; v.dlg.line1 = "Looking on re-psn for an open room that fits."; v.dlg.line2 = "Standing by...";
-        const uint64_t s = (snap.now - dlg_since) / 1000;
+        const uint64_t s = ms_since(snap.now, dlg_since) / 1000;
         char t[16]; std::snprintf(t, sizeof t, "%u:%02u", unsigned(s / 60), unsigned(s % 60)); v.dlg.timer = t;
         v.dlg.buttons = { "Cancel" }; v.dlg.small = "Stops after 30 s and offers a room.";
     } else if (dlg == D_ERROR) {

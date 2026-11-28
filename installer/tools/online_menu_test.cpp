@@ -525,6 +525,7 @@ struct FakeGame {
 };
 struct GlueSim {
     Flow f; Gate g; FakeGame* game = nullptr; uint16_t prev = 0;
+    uint16_t inject = 0;   // a hand-off script's press this frame (jsp_native_nav_pad), added after the player's own buttons
     // one report per port per frame, as the pad filter sees it; returns what the game and the filters after this one see
     uint16_t frame(uint32_t port, uint16_t raw, uint64_t now, uint16_t* lx_out = nullptr, uint16_t lx = 0x80, uint16_t ly = 0x80)
     {
@@ -532,8 +533,10 @@ struct GlueSim {
         if (!f.open) {
             g.release(port, &b, &lx, &ly);
             if (port == 0) {
+                const uint16_t own = b;
+                b = uint16_t(b | inject);
                 if (g.join_room() && g.join_tick(game->nav, game->join_state, game->join_room)) { game->join_dones++; game->join_state = 0; }
-                const uint16_t edge = uint16_t(b & ~prev); prev = b;
+                const uint16_t edge = uint16_t(own & ~prev); prev = own;
                 if ((edge & B_CROSS) && open_hub_now(true, game->main_list, true, kOnlineBattleRow, true, game->nav)) {
                     b = uint16_t(b & ~B_CROSS);
                     f.open_hub(now); g.opened(now, true, game->nav); game->shown = false;
@@ -646,6 +649,13 @@ static void test_gate()
         now += 16; CHECK(s.frame(0, B_CIRCLE, now) == B_CIRCLE);   // a new press is the game's again
         CHECK(!s.f.open);
     }
+    // a hand-off script's own Cross on the main list's Online Battle row (the "X" of its steps) never opens the hub: only the player's does
+    {
+        FakeGame game; GlueSim s; s.game = &game; s.f.update(snap_with(rooms_r3(), 5000));
+        uint64_t now = 5000;
+        for (int i = 0; i < 6; i++) { s.inject = (i & 1) ? B_CROSS : 0; now += 16; CHECK(s.frame(0, 0, now) == s.inject && !s.f.open); }
+        s.inject = 0; now += 16; s.frame(0, B_CROSS, now); CHECK(s.f.open);
+    }
     // a Discord Join drive starting under the hub closes it; the main menu going away closes it
     {
         FakeGame game; GlueSim s; s.game = &game; s.f.update(snap_with(rooms_r3(), 5000));
@@ -678,6 +688,18 @@ static void test_gate()
 static void test_review_flow()
 {
     uint64_t now = 400000;
+    // Quick Play started at the pad's clock while the last snap is older (in-game run t14-menub-1): it waits, the no-room dialog does not
+    // come at once from a wrapped-round difference
+    {
+        Flow f; jor::RoomList L2; L2.requested(now); Snap s0 = snap_with(L2, now - 500); f.update(s0); f.open_hub(now); f.feed(0, now);
+        f.feed(B_CROSS, now);   // feed's clock is ahead of f.snap.now
+        CHECK(f.dlg == D_LOADING && !has(acts(f), Go::Create));
+        Snap s1 = f.snap; s1.now = now + kQuickWaitMs - 1; f.update(s1); CHECK(f.dlg == D_LOADING);
+        s1.now = now + kQuickWaitMs; f.update(s1); CHECK(f.dlg == D_NOROOM);
+        CHECK(ms_since(5, 10) == 0 && ms_since(10, 5) == 5);
+        Flow g; g.update(snap_with(rooms_r3(now), now - 2000)); g.open_hub(now); g.feed(0, now + 1000);   // input at a later clock than the snap
+        Snap s2 = g.snap; g.update(s2); CHECK(!has(acts(g), Go::Leave));                                       // no wrapped idle
+    }
     // idle leave on every screen and dialog but Quick Play's own wait
     {
         Flow f; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);

@@ -74,9 +74,9 @@ public:
         if (hub_) {   // the settings page alone (from Port Settings) sits over the Options panel: no main list there
             if (main_list) gone_since_ = 0;
             else if (!gone_since_) gone_since_ = now ? now : 1;
-            else if (now - gone_since_ >= kListGoneMs) return CLOSE_LIST;
+            else if (ms_since(now, gone_since_) >= kListGoneMs) return CLOSE_LIST;
         }
-        if (shown || now - opened_at_ >= kDropMaxMs) return FEED;
+        if (shown || ms_since(now, opened_at_) >= kDropMaxMs) return FEED;
         return (edge & B_CIRCLE) ? CLOSE_USER : DROP;   // not on screen yet: only Circle counts (it leaves)
     }
 
