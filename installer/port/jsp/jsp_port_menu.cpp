@@ -190,6 +190,11 @@ constexpr uint32_t k_panel_state = 0x38u, k_panel_id = 0x44u, k_panel_open = 0x4
 fn_t g_orig_build = nullptr, g_orig_update = nullptr;
 uint32_t g_panel = 0;          // the panel object (r3 of 0x001E7238)
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+// ENHANCEMENT (online menus layout B, JSP_ONLINE_MENU_B=1; jsp_online_menu.cpp): with the switch on, Port Settings > Online opens the new Online Settings
+// page instead (jsp_online_menu_settings_take: 1 = taken, this page closes), and nothing is drawn here while that file holds the overlay layer. Off: both
+// return 0 (and with the file absent they are null): this page as before.
+extern "C" __attribute__((weak)) int jsp_online_menu_settings_take(void);
+extern "C" __attribute__((weak)) int jsp_online_menu_overlay_held(void);
 
 // The guest objects can die under us (the confirm of an unhandled row leaves the main menu: the panel object then read id 0 / state 0,
 // later whole garbage words). The first word of a live object is its vtable pointer; it
@@ -473,6 +478,7 @@ void join_draw()
 void draw_page()
 {
     using namespace jpm;
+    if (jsp_online_menu_overlay_held && jsp_online_menu_overlay_held()) return;   // the online menus hold the layer (layout B)
     if (g_menu.page == CLOSED) {
         if (g_joining && g_join_next > 0) { join_draw(); return; }
         if (g_help) {
@@ -553,6 +559,10 @@ void pad_filter(uint32_t port, uint16_t* buttons, uint16_t* lx, uint16_t* ly)
     const bool in_row = g_obj && open && panel == 8 && row == jpm::kPortRow;
     const jpm::Page before = g_menu.page;
     const bool swallow = g_menu.feed(*buttons, 1, in_row);
+    if (before == jpm::MAIN && g_menu.page == jpm::ONLINE && g_menu.be && jsp_online_menu_settings_take && jsp_online_menu_settings_take()) {
+        g_menu.close();   // ENHANCEMENT (layout B): the new Online Settings page took it; it calls jsp_port_menu_back_from_online when it closes
+        std::fprintf(stderr, "[portmenu] Online: the new Online Settings page opens (JSP_ONLINE_MENU_B=1)\n");
+    }
     if (g_menu.page != before)
         std::fprintf(stderr, "[portmenu] page %d -> %d (flip %u)\n", (int)before, (int)g_menu.page, (unsigned)cellGcm_flip_request_count());
     for (auto& e : g_menu.events) std::fprintf(stderr, "[portmenu] %s\n", e.c_str());
@@ -703,6 +713,14 @@ bool install(uint32_t addr, fn_t wrapper, fn_t* orig)
 
 // The overlay layer is shared: the Training readout (jsp_game.cpp) yields while this file's page, version line or join prompt is drawn.
 extern "C" int jsp_port_menu_overlay_held(void) { return g_drawn ? 1 : 0; }
+// ENHANCEMENT (layout B): the new Online Settings page closed: back on this page's main list, on Online (the held Circle is no press here).
+extern "C" void jsp_port_menu_back_from_online(void)
+{
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_menu.back_to_main(jpm::ONLINE);
+    g_menu.wait_release = true;
+    draw_page();
+}
 
 extern "C" void jsp_register_port_menu_overrides(void)
 {

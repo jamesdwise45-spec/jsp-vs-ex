@@ -782,6 +782,30 @@ void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 
 }  // namespace
 
+/* ENHANCEMENT (online menus layout B, JSP_ONLINE_MENU_B=1; jsp_online_menu.cpp): the hub's hand-offs to the game's own screens (jomb::nav_script)
+ * run here as autopilot scripts with the Discord Join drive's rules: the player's own input hands the pad back at once (a button held when it
+ * starts counts only after it was let go), 60 s at most, no Yes/No answered, never during a fight. 1 = started; 0 = refused (one is running, a
+ * fight is on screen, or an empty script). With JSP_ONLINE_MENU_B off nothing calls these. */
+extern "C" int jsp_native_nav_start(const char* script)
+{
+    const unsigned long long now = now_ms();
+    if (!script || !*script || g_auto_on || now - g_hud_ms < 2000) return 0;
+    if (!g_t0) g_t0 = now;
+    g_steps = split_steps(script);
+    g_step = 0; g_sub = 0; g_step_t = g_said_t = now; g_press_t = 0; g_press_until = 0;
+    g_auto_on = true;
+    g_discord_run = true; g_nav_deadline = now + k_nav_limit_ms; g_nav_held0 = 0xFFFF; g_nav_stick_ok = false;
+    NLOG("[auto-online] online menu hand-off: %s\n", script);
+    return 1;
+}
+extern "C" int jsp_native_nav_busy(void) { return g_auto_on ? 1 : 0; }
+/* the drive's presses when this file's own pad filter is not installed (no Discord auto-nav, no AUTO_ONLINE): jsp_online_menu.cpp's filter calls it */
+extern "C" void jsp_native_nav_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
+{
+    if (g_role || g_discord_nav) return;   /* pad() drives it */
+    if (g_auto_on) auto_pad(b, lx, ly);
+}
+
 /* ENHANCEMENT (post-game / pick): when the room page's update last ran (GetTickCount64; 0 = never or the switch is off). Any thread. */
 extern "C" unsigned long long jsp_native_room_seen_ms(void) { return g_pick ? g_room_ms.load() : 0ull; }
 /* FIX (mapping run U4): when the online loading scene (0x002ECD30) last ran (GetTickCount64; 0 = never or the switch is off). Any thread. */
