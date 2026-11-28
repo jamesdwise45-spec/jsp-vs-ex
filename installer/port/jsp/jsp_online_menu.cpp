@@ -126,8 +126,6 @@ struct SettingsIO : jpm::SettingsIO {
     int poll_vk(bool) override { return 0; }
     std::string path() override { return jps::io_path(); }
 };
-Backend g_be;
-SettingsIO g_io;
 
 // Everything the threads share lives in one object that is never destroyed: the detached worker and the art loader may still run while
 // the process exits and the statics are torn down; they only ever touch this object (and the overlay calls).
@@ -147,8 +145,14 @@ struct Shared {
     std::atomic<bool> art_ready{ false };
     std::shared_ptr<const jponl::OnlineArt> oart; const jpart::Art* part = nullptr; jpui::Jmf jmf;   // set once by the loader (art_ready)
     std::atomic<const jpart::Art*> part_pub{ nullptr };   // the after-match art for jsp_net_game.cpp (shared, never freed)
+    std::atomic<bool> exiting{ false }; // the host exit began (atexit): no more overlay calls, the filters pass reports through
+    Backend be; SettingsIO io;          // the settings page's backend and file (here, not statics: nothing of this file is destroyed at exit)
+    jomb::Snap base;                    // the parts of the Snap read once per open (server, recent, mode, version)
 };
 Shared& S = *new Shared;   // never freed (see above)
+Backend& g_be = S.be;
+SettingsIO& g_io = S.io;
+jomb::Snap& g_base = S.base;
 std::mutex& g_mu = S.mu;
 jomb::Flow& g_flow = S.flow;
 bool g_on = false;
@@ -156,7 +160,6 @@ bool g_edit = true;                   // JSP_PORT_MENU_EDIT=0: the settings stay
 uint64_t g_idle_ms = jomb::kIdleLeaveMs;
 uint16_t g_prev_raw = 0, g_stick = 0;
 uint64_t g_snap_at = 0;
-jomb::Snap g_base;                    // the parts of the Snap read once per open (server, recent, mode, version)
 bool g_worker_started = false;
 void (*g_prev_pad)(uint32_t, uint16_t*, uint16_t*, uint16_t*) = nullptr;
 void (*g_prev_rstick)(uint32_t, uint16_t*, uint16_t*) = nullptr;
@@ -210,7 +213,7 @@ void load_art()
 void publish(int cw, int ch, const std::vector<uint8_t>& pic, const jomb::Rect& br, const std::vector<uint8_t>& busy, bool real)
 {
     std::lock_guard<std::mutex> lk(S.ov_mu);
-    if (!S.view_open) return;   // closed meanwhile: never draw over what replaced the page
+    if (!S.view_open || S.exiting) return;   // closed meanwhile (never draw over what replaced the page), or the process is ending
     S.held = true;
     if (!jsp_overlay_begin(cw, ch)) return;
     if (!pic.empty()) jsp_overlay_blit_rgba(0, 0, cw, ch, pic.data(), cw * 4);
@@ -236,13 +239,14 @@ void worker()
             std::unique_lock<std::mutex> lk(g_mu);
             if (S.view_open || S.held) S.cv.wait_for(lk, std::chrono::milliseconds(60), [] { return S.work; });   // open: the spinner, the backdrop
             else S.cv.wait(lk, [] { return S.work; });   // closed: asleep until a page opens (or the art arrives)
+            if (S.exiting) { S.cv.wait(lk, [] { return false; }); }   // the process is ending: asleep for good, no overlay call from here
             S.work = false;
             open = S.view_open;
             if (open) v = S.view;
         }
         if (!open) {
             if (S.held.load()) {
-                { std::lock_guard<std::mutex> lk(S.ov_mu); jsp_overlay_close(); S.held = false; }
+                { std::lock_guard<std::mutex> lk(S.ov_mu); if (!S.exiting) jsp_overlay_close(); S.held = false; }
                 pc.clear(); painted_key.clear(); loading_shown = false; bd.close();
                 std::vector<uint8_t>().swap(pic); std::vector<uint8_t>().swap(busy_pic); c = jpui::Canvas();   // the 8 MB picture and the canvas
                 OLOG("page closed, overlay released\n");
@@ -429,6 +433,7 @@ void pad_closed(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly, uint64_t
 {
     S.gate.release(port, b, lx, ly);   // the buttons held when a page closed stay hidden from everything after this filter until let go
     if (port != 0) return;
+    const uint16_t own = *b;   // the player's own buttons (after the release mask), before a hand-off script adds its presses
     if (jsp_native_nav_pad) jsp_native_nav_pad(b, lx, ly);   // a hand-off script, when jsp_net_native.cpp's own filter is not installed
     {   // the join target of a hand-off: given up when its drive ended without joining (player input, the 60 s limit, a stall)
         if (S.gate.join_room()) {
@@ -439,7 +444,7 @@ void pad_closed(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly, uint64_t
             if (drop && jsp_discord_join_done) { jsp_discord_join_done(0); OLOG("join target of room %llu given up: the hand-off ended without joining\n", (unsigned long long)room); }
         }
     }
-    const uint16_t raw = *b, edge = (uint16_t)(raw & ~g_prev_raw);
+    const uint16_t raw = own, edge = (uint16_t)(raw & ~g_prev_raw);   // the player's press opens the hub, never a scripted one
     g_prev_raw = raw;
     if (!g_on || !(edge & jomb::B_CROSS)) return;
     const bool page_ok = mp_on() ? (mp_page_now() == 1 && !mp_busy()) : true;
@@ -455,6 +460,7 @@ void pad_closed(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly, uint64_t
 }
 void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
+    if (S.exiting.load(std::memory_order_acquire)) { if (g_prev_pad) g_prev_pad(port, b, lx, ly); return; }   // the process is ending
     const uint64_t now = now_ms();
     if (!S.open.load(std::memory_order_acquire)) {   // no page: no lock
         pad_closed(port, b, lx, ly, now);
@@ -497,19 +503,19 @@ void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 void rstick(uint32_t port, uint16_t* rx, uint16_t* ry)
 {
     if (g_prev_rstick) g_prev_rstick(port, rx, ry);
-    if (S.open.load(std::memory_order_acquire)) { *rx = 0x80; *ry = 0x80; }
+    if (!S.exiting.load(std::memory_order_acquire) && S.open.load(std::memory_order_acquire)) { *rx = 0x80; *ry = 0x80; }
 }
 
 }  // namespace
 
 // The overlay layer is shared: jsp_port_menu.cpp and jsp_net_game.cpp draw nothing while this file holds it.
-extern "C" int jsp_online_menu_overlay_held(void) { return S.held.load() || S.view_open.load() ? 1 : 0; }
+extern "C" int jsp_online_menu_overlay_held(void) { return !S.exiting.load() && (S.held.load() || S.view_open.load()) ? 1 : 0; }
 extern "C" int jsp_online_menu_b_on(void) { return g_on ? 1 : 0; }
 // A pad filter installed after this file's (so it runs first: JSP_ROLLBACK_PICK's) calls this at its top: the buttons held when a page
 // closed are hidden from it too. With no page ever closed it changes nothing. Pad thread only, no lock.
 extern "C" void jsp_online_menu_pad_first(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
-    if (!g_on || S.open.load(std::memory_order_acquire)) return;
+    if (!g_on || S.exiting.load(std::memory_order_acquire) || S.open.load(std::memory_order_acquire)) return;
     S.gate.release_first(port, b, lx, ly);
 }
 // The after-match art this file loaded (null until loaded, or with the switch off): jsp_net_game.cpp uses it instead of a second copy.
@@ -539,6 +545,7 @@ extern "C" void jsp_register_online_menu(void)
     if (!idle.empty()) { const long s = std::strtol(idle.c_str(), nullptr, 10); g_idle_ms = s <= 0 ? 0 : (uint64_t)s * 1000; }
     g_edit = jomb::settings_editable(std::getenv("JSP_PORT_MENU_EDIT"));
     g_on = true;
+    std::atexit([] { S.exiting = true; });   // the host's exit(): after this the worker makes no overlay call and the filters pass through
     g_prev_pad = g_cellpad_filter; g_cellpad_filter = pad;
     g_prev_rstick = g_cellpad_rstick_filter; g_cellpad_rstick_filter = rstick;
     {   // the art now, below normal, so the first open shows the page at once (a dark page with the spinner meanwhile)
