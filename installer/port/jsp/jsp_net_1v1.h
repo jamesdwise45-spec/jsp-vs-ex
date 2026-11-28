@@ -8,21 +8,30 @@
 //    anything else (unset too) = on. JSP_ONLINE_MODE (the host's choice, read once per link when the rollback link is planned): "1v1" / "1" = 1 vs 1, anything else = 2 vs 2 (the default).
 //    host_mode() is what the host offers; lane G's room tag can read it through jsp_online_1v1_room_mode() (1 or 2).
 //
-// 2. ModeLink: the host decides, every PC applies the same mode at the builder. The host sends its (rev, mode) on the link every kResendMs;
-//    the joiner holds the highest rev it got and answers each message with an ack of what it holds (and its own off bit). The host applies
-//    1 vs 1 only when the joiner acked the host's CURRENT rev with mode 1v1 and is not off; the joiner applies 1 vs 1 when it holds 1v1 and is
-//    not off. Equal at the build because the battle starts only from the host's room ("Go to battle", the host's Cross on the room page) and
-//    jsp_net_native.cpp swallows that Cross while block_start(): a 1v1 was offered on this link and the current rev is not acked yet. So at
-//    the host's start the joiner holds exactly the host's current rev (it cannot hold a higher one), and both compute the same answer.
-//    The ack must also be fresh (one within kFreshMs; the joiner answers every resend): a joiner whose link closed (it then builds 2 vs 2) stops
-//    answering, and the host's start is held again within kFreshMs instead of waiting for its own link to notice.
-//    After the link closes, a host that offered 1v1 keeps its start blocked kCooldownMs (longer than the handshake's 10 s silence limit), so a
-//    joiner whose own link has not noticed the close yet cannot build 1 vs 1 against a 2 vs 2 host. The mode is read once per link: a
-//    Fight again / Select character on the same link keeps it; a new room (new link) reads JSP_ONLINE_MODE again.
+// 2. The agreement, per FIGHT (review REVIEW-1V1.md 1, 2). The host decides; every PC builds the mode it LATCHED for that fight, and a rollback
+//    match whose two PCs built different fights is refused on both before it starts.
+//    ModeLink (one per rollback link): the host sends its (rev, mode) every kResendMs; the joiner holds the highest rev and acks every message
+//    (with its own off bit). Host: 1 vs 1 = the joiner acked the host's CURRENT rev with 1v1 and is not off. Joiner: 1 vs 1 = it holds 1v1, is
+//    not off, and the host's last message is at most kHoldMs old (it expires whether or not its own link is still open). After a close both
+//    keep the last agreed mode for kHoldMs (the joiner: kHoldMs after the host's last message), also across a new link's open.
+//    The host's start ("Go to battle", its Cross on the room page) waits while block_start(): 1 vs 1 offered on this link and the current rev
+//    not acked or no ack for kFreshMs; kCooldownMs (> kHoldMs + margin) after such a link closed; and (glue) while a link that will offer 1 vs 1
+//    is still being planned. After kGiveUpMs of waiting (BlockTimer) the glue closes the link and the room plays 2 vs 2.
+//    FightLatch: the host latches the mode at the Cross that passes the gate, the joiner at its last room-page frame before the loading; the
+//    builder uses the latch, so a close between the start and the build changes nothing. Why equal: at a passing Cross the ack is fresh, so
+//    the joiner heard the host within kFreshMs plus one trip and still holds 1v1 for kHoldMs from then, long enough to reach its last room frame
+//    (the host's start arrives one trip later); a close on either side keeps the mode kHoldMs; a host whose link closed cannot start for
+//    kCooldownMs, by when the joiner's hold has expired; a host still planning a 1 vs 1 link cannot start at all.
+//    Required check (start_check): every PC reports what it BUILT ("built" message, match k) and at the rollback session start compares its
+//    own build with the other PC's report of the same match: different, or a 1 vs 1 build without the other PC's report, refuses the rollback
+//    match (the handshake Cancel tells the other PC, which refuses too). A 2 vs 2 build without a report starts as before (the defaults path).
 //    Wire (tag kTag 'O' in front, on the link's settings channel like the 'P' / 'C' menu messages; the handshake's own start with 'J'):
-//      [0] kMagic 0xD1 [1] kVersion 1 [2..5] session tag (u32 LE, jspk::session_tag of the plan's session id, never 0) [6..7] rev (u16 LE,
-//      >= 1) [8] mode (0 = 2v2, 1 = 1v1) [9] flags: bit 0 ack (joiner -> host), bit 1 off (the sender's JSP_ONLINE_1V1=0), bits 2-7 zero
-//      [10] check: XOR of bytes 0..9 with 0x4F. decode() refuses a wrong length, magic, version, mode, reserved bit, check or a zero tag.
+//      offer / ack (kMsgLen 11): [0] kMagic 0xD1 [1] kVersion 1 [2..5] session tag (u32 LE, jspk::session_tag of the plan's session id, never 0)
+//      [6..7] rev (u16 LE, >= 1) [8] mode (0 = 2v2, 1 = 1v1) [9] flags: bit 0 ack (joiner -> host), bit 1 off (the sender's JSP_ONLINE_1V1=0),
+//      bits 2-7 zero [10] check: XOR of bytes 0..9 with 0x4F.
+//      built (kReportLen 12): [0] kReportMagic 0xD2 [1] kVersion 1 [2..5] session tag [6..9] match k (u32 LE) [10] mode [11] check: XOR of
+//      bytes 0..10 with 0x52. Both refuse a wrong length, magic, version, mode, reserved bit, check or a zero tag.
+//    The mode is read once per link: a Fight again / Select character on the same link keeps it; a new room (new link) reads JSP_ONLINE_MODE again.
 //
 // 3. prepare_room(): the room write at the builder's ENTRY (R = *(0x0095839C), the host's broadcast, equal on every PC). The builder places
 //    team 0's records, then team 1's, at most 2 a team, in record order (lift 0x002EF1FC..0x002EF49C), and always all 4 records: a room record
@@ -47,7 +56,9 @@
 //    2 vs 2 (host-tested). A pure function of W, which the builder makes the same on every PC from the same R.
 //
 // Also force_versus(): with a Select character / Fight again pair (JSP_ROLLBACK_PICK=1) the host's pick decides the team mode; in 1 vs 1 it is
-// VERSUS (one human a team), whatever the host's Teams row said, so the pick roster write (jspf::apply_pair) already gives the 1 + 1 layout.
+// VERSUS (one human a team), whatever the host's Teams row said (an OVERRIDE: a Together or room-teams choice does not count in 1 vs 1, and
+// the picker's Teams text is not changed), so the pick roster write (jspf::apply_pair) already gives the 1 + 1 layout. The room write's own
+// team changes are undone in R once the fight is over (jsp_net_native.cpp one_restore), so a later 2 vs 2 round starts from the room's teams.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -60,10 +71,11 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-int jsp_online_1v1_applied(void);      // 1: the coming build is 1 vs 1 (the agreed mode of this link), else 0
-int jsp_online_1v1_block_start(void);  // 1: the host's "Go to battle" Cross must wait (1 vs 1 offered and not confirmed yet, or the cooldown)
-int jsp_online_1v1_room_mode(void);    // the mode this PC offers when it hosts (lane G's room tag): 1 = 1 vs 1, 2 = 2 vs 2
-int jsp_online_1v1_fight_mode(void);   // the coming fight on this link: 1 = 1 vs 1, 2 = 2 vs 2 (the default, also with no link)
+int jsp_online_1v1_applied(void);      // 1: this PC would build 1 vs 1 now (lock-free mirror of the link's agreement; the builder uses its fight latch)
+int jsp_online_1v1_block_start(void);  // 1: the host's "Go to battle" Cross must wait (not confirmed yet, a 1 vs 1 link still planning, or the cooldown)
+int jsp_online_1v1_role(void);         // 0 no 2-player native link, 1 host, 2 joiner
+int jsp_online_1v1_room_mode(void);    // the mode this PC offers as host (lane G / L's room tag): the open link's fixed offer, else JSP_ONLINE_MODE; 1 or 2
+int jsp_online_1v1_fight_mode(void);   // 1 = this PC would build 1 vs 1 now, 2 = 2 vs 2 (the default, also with no link)
 #ifdef __cplusplus
 }
 #endif
@@ -88,13 +100,20 @@ inline Mode host_mode(const char* sw, const char* mode) { return switch_on(sw) ?
 
 // ---- 2. the agreement ----
 inline constexpr uint8_t kTag = 'O';
-inline constexpr uint8_t kMagic = 0xD1, kVersion = 1;
-inline constexpr size_t kMsgLen = 11;
+inline constexpr uint8_t kMagic = 0xD1, kReportMagic = 0xD2, kVersion = 1;
+inline constexpr size_t kMsgLen = 11, kReportLen = 12;
 inline constexpr uint8_t kFlagAck = 1, kFlagOff = 2;
-inline constexpr uint64_t kResendMs = 500, kCooldownMs = 12000, kFreshMs = 2000;
+inline constexpr uint64_t kResendMs = 500;     // the host's offer, and every PC's built report
+inline constexpr uint64_t kFreshMs = 2000;     // the host's start needs an ack this recent
+inline constexpr uint64_t kHoldMs = 5000;      // J: the joiner's 1v1 after the host's last message; both PCs' agreed mode after a close
+inline constexpr uint64_t kCooldownMs = kHoldMs + 4000;   // a host that offered 1v1 cannot start this long after its link closed
+inline constexpr uint64_t kGiveUpMs = 15000;   // the start waited this long: the glue closes the link, the room plays 2 vs 2
+inline constexpr uint64_t kLatchMs = 10000;    // the host's Cross latch counts when its last room frame came at most this long after it
 static_assert(kTag != 'P' && kTag != 'C' && kTag != 'J', "the link's other first bytes (menu 'P' / 'C', handshake 'J')");
+static_assert(kCooldownMs >= kHoldMs + 3000, "the cooldown outlasts the joiner's hold with a margin");
 
 struct Msg { uint32_t session = 0; uint16_t rev = 0; Mode mode = TWO; bool ack = false, off = false; };
+struct Report { uint32_t session = 0; uint32_t match = 0; Mode mode = TWO; };
 
 inline void encode(const Msg& m, uint8_t out[kMsgLen])
 {
@@ -119,22 +138,48 @@ inline bool decode(const uint8_t* p, size_t n, Msg* m)
     *m = r;
     return true;
 }
+inline void encode_report(const Report& m, uint8_t out[kReportLen])
+{
+    out[0] = kReportMagic; out[1] = kVersion;
+    for (int i = 0; i < 4; i++) { out[2 + i] = (uint8_t)(m.session >> (8 * i)); out[6 + i] = (uint8_t)(m.match >> (8 * i)); }
+    out[10] = (uint8_t)m.mode;
+    uint8_t x = 0x52; for (size_t i = 0; i < kReportLen - 1; i++) x ^= out[i];
+    out[11] = x;
+}
+inline bool decode_report(const uint8_t* p, size_t n, Report* m)
+{
+    if (!p || !m || n != kReportLen || p[0] != kReportMagic || p[1] != kVersion || p[10] > 1) return false;
+    uint8_t x = 0x52; for (size_t i = 0; i < kReportLen - 1; i++) x ^= p[i];
+    if (x != p[11]) return false;
+    Report r;
+    for (int i = 0; i < 4; i++) { r.session |= (uint32_t)p[2 + i] << (8 * i); r.match |= (uint32_t)p[6 + i] << (8 * i); }
+    if (!r.session) return false;
+    r.mode = (Mode)p[10];
+    *m = r;
+    return true;
+}
 
 class ModeLink {
 public:
     // A new link (the plan is known). session = jspk::session_tag(plan session id), never 0; self_on = this PC's JSP_ONLINE_1V1.
-    // The host starts at rev 1 with 2 vs 2 (set_choice right after gives the setting). The cooldown of an older link is kept.
+    // The host starts at rev 1 with 2 vs 2 (set_choice right after gives the link's offer). The cooldown and the kept mode of an older link stay.
     void open(uint32_t session, bool host, bool self_on, uint64_t now)
     {
         open_ = session != 0; session_ = session; host_ = host; self_on_ = self_on;
         choice_ = TWO; rev_ = 1; acked_rev_ = 0; acked_mode_ = TWO; peer_off_ = false; ever_one_ = false;
-        held_rev_ = 0; held_mode_ = TWO; dirty_ = true; next_ = now; acks_ = 0; ack_ms_ = 0;
+        held_rev_ = 0; held_mode_ = TWO; dirty_ = true; next_ = now; acks_ = 0; ack_ms_ = 0; offer_ms_ = 0;
+        own_ok_ = false; own_ = Report(); peer_ok_ = false; peer_ = Report(); rep_next_ = now;
     }
-    // The link is gone. A host that offered 1 vs 1 on it blocks its start until now + kCooldownMs (cool_until()).
+    // The link is gone. Both keep the agreed mode for kHoldMs (the joiner: from the host's last message); a host that offered 1 vs 1 on it
+    // cannot start until now + kCooldownMs.
     void close(uint64_t now)
     {
-        if (open_ && host_ && ever_one_) cool_until_ = now + kCooldownMs;
-        open_ = false; held_rev_ = 0; held_mode_ = TWO; acked_rev_ = 0; ever_one_ = false;
+        if (!open_) return;
+        const Mode a = applied(now);
+        keep_mode_ = a;
+        keep_until_ = a == ONE ? (host_ ? now + kHoldMs : offer_ms_ + kHoldMs) : 0;
+        if (host_ && ever_one_ && now + kCooldownMs > cool_until_) cool_until_ = now + kCooldownMs;
+        open_ = false; ever_one_ = false; own_ok_ = peer_ok_ = false;
     }
     bool is_open() const { return open_; }
     bool host() const { return host_; }
@@ -159,6 +204,7 @@ public:
         }
         if (m.ack) return false;
         if (m.rev > held_rev_) { held_rev_ = m.rev; held_mode_ = m.mode; }
+        offer_ms_ = now;
         dirty_ = true;   // every host message gets an ack of what is held (an ack may have been lost)
         return true;
     }
@@ -180,19 +226,46 @@ public:
         *out = m;
         return true;
     }
-    // The mode this PC builds now.
-    Mode applied() const
+    // The mode this PC would build now (the latch takes it at the start, see FightLatch).
+    Mode applied(uint64_t now) const
     {
-        if (!open_ || !self_on_) return TWO;
-        if (host_) return choice_ == ONE && acked_rev_ == rev_ && acked_mode_ == ONE && !peer_off_ ? ONE : TWO;
-        return held_rev_ && held_mode_ == ONE ? ONE : TWO;
+        if (open_ && self_on_) {
+            if (host_ && acked_rev_) return choice_ == ONE && acked_rev_ == rev_ && acked_mode_ == ONE && !peer_off_ ? ONE : TWO;
+            if (!host_ && held_rev_ && now < offer_ms_ + kHoldMs) return held_mode_;
+        }
+        return now < keep_until_ ? keep_mode_ : TWO;
     }
-    // Host: the start must wait (1 vs 1 offered on this link and the current rev not acked yet or no ack for kFreshMs, or the cooldown of a closed link).
-    bool block_start(uint64_t now) const
+    // When a 1 vs 1 of applied(now) ends by itself (0: it does not, or it is 2 vs 2): for the lock-free mirror of the glue.
+    uint64_t applied_until(uint64_t now) const
     {
-        if (now < cool_until_) return true;
-        return open_ && host_ && ever_one_ && (acked_rev_ != rev_ || now > ack_ms_ + kFreshMs);
+        if (applied(now) != ONE) return 0;
+        if (open_ && self_on_ && host_ && acked_rev_) return 0;
+        if (open_ && self_on_ && !host_ && held_rev_ && now < offer_ms_ + kHoldMs) return offer_ms_ + kHoldMs;
+        return keep_until_;
     }
+    // Host: the start must wait (1 vs 1 offered on this link and the current rev not acked or no ack for kFreshMs, or the cooldown).
+    bool block_start(uint64_t now) const { return now < cool_until_ || link_block(now); }
+    // The part of the block the link itself causes (not the cooldown): what the give-up timer watches.
+    bool link_block(uint64_t now) const { return open_ && host_ && ever_one_ && (acked_rev_ != rev_ || now > ack_ms_ + kFreshMs); }
+    // ---- the built reports (both roles) ----
+    void set_built(uint32_t match, Mode m, uint64_t now) { if (!open_) return; own_ok_ = true; own_.session = session_; own_.match = match; own_.mode = m; rep_next_ = now; }
+    bool take_report(uint64_t now, Report* out)
+    {
+        if (!open_ || !own_ok_ || now < rep_next_) return false;
+        rep_next_ = now + kResendMs; *out = own_;
+        return true;
+    }
+    bool receive_report(const Report& r)
+    {
+        if (!open_ || r.session != session_) return false;
+        if (!peer_ok_ || r.match >= peer_.match) { peer_ = r; peer_ok_ = true; }
+        return true;
+    }
+    bool receive_report_bytes(const uint8_t* d, size_t n) { Report r; return decode_report(d, n, &r) && receive_report(r); }
+    // The other PC's build of match k, if reported.
+    bool peer_built(uint32_t match, Mode* m) const { if (!open_ || !peer_ok_ || peer_.match != match) return false; *m = peer_.mode; return true; }
+    bool own_built(uint32_t match, Mode* m) const { if (!open_ || !own_ok_ || own_.match != match) return false; *m = own_.mode; return true; }
+
     uint64_t cool_until() const { return cool_until_; }
     Mode choice() const { return choice_; }
     uint16_t rev() const { return rev_; }
@@ -206,9 +279,55 @@ public:
 private:
     bool open_ = false, host_ = false, self_on_ = true, peer_off_ = false, ever_one_ = false, dirty_ = false;
     uint32_t session_ = 0, acks_ = 0;
-    Mode choice_ = TWO, acked_mode_ = TWO, held_mode_ = TWO;
+    Mode choice_ = TWO, acked_mode_ = TWO, held_mode_ = TWO, keep_mode_ = TWO;
     uint16_t rev_ = 1, acked_rev_ = 0, held_rev_ = 0;
-    uint64_t next_ = 0, cool_until_ = 0, ack_ms_ = 0;
+    uint64_t next_ = 0, cool_until_ = 0, ack_ms_ = 0, offer_ms_ = 0, keep_until_ = 0, rep_next_ = 0;
+    bool own_ok_ = false, peer_ok_ = false;
+    Report own_, peer_;
+};
+
+// The latch of one fight. cross(): the host's Cross that passed the gate (the start); room(): every room-page frame (the joiner's last one
+// before the loading is its latch). take() at the builder: the host's Cross latch when its last room frame came at most kLatchMs after it,
+// else the last room-frame latch, else `now_mode`; then the latch is cleared for the next fight.
+class FightLatch {
+public:
+    void cross(Mode m, uint64_t now) { cross_ = m; cross_ms_ = now; has_cross_ = true; }
+    void room(Mode m, uint64_t now) { room_ = m; room_ms_ = now; has_room_ = true; }
+    Mode take(bool host, Mode now_mode)
+    {
+        Mode r = now_mode;
+        if (host && has_cross_ && (!has_room_ || room_ms_ <= cross_ms_ + kLatchMs)) r = cross_;
+        else if (has_room_) r = room_;
+        has_cross_ = has_room_ = false;
+        return r;
+    }
+private:
+    Mode cross_ = TWO, room_ = TWO;
+    uint64_t cross_ms_ = 0, room_ms_ = 0;
+    bool has_cross_ = false, has_room_ = false;
+};
+
+// The required check at the rollback session start: nullptr = start, else the refusal's text (it starts with "Rollback off", shown as it is).
+inline const char* start_check(Mode own, bool have_peer, Mode peer)
+{
+    if (have_peer && own != peer)
+        return own == ONE ? "Rollback off: this PC built a 1 vs 1 fight and the other PC a 2 vs 2 one. The fight cannot run on rollback."
+                          : "Rollback off: this PC built a 2 vs 2 fight and the other PC a 1 vs 1 one. The fight cannot run on rollback.";
+    if (!have_peer && own == ONE) return "Rollback off: this PC built a 1 vs 1 fight and the other PC did not confirm its own. The fight cannot run on rollback.";
+    return nullptr;
+}
+
+// The host's wait: true once `blocking` held kGiveUpMs in a row (then the glue gives 1 vs 1 up for the room and closes the link).
+struct BlockTimer {
+    uint64_t since = 0; bool on = false;
+    bool step(bool blocking, uint64_t now)
+    {
+        if (!blocking) { on = false; return false; }
+        if (!on) { on = true; since = now; }
+        if (now - since < kGiveUpMs) return false;
+        on = false;
+        return true;
+    }
 };
 
 // ---- the pick pair: 1 vs 1 is always VERSUS (the host's pick decides jspk::agreed_mode) ----

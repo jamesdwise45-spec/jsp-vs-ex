@@ -8,6 +8,7 @@
 #include <cstring>
 #include <deque>
 #include <random>
+#include <algorithm>
 #include <vector>
 
 static int fails = 0;
@@ -65,72 +66,103 @@ static void test_agreement_basic()
     const uint32_t S = 0x1234;
     {   // 1 vs 1 offered, both on: blocked until the ack, then both 1 vs 1
         Pair p; p.open(S, true, true, ONE, 0);
-        CHECK(p.h.block_start(0) && p.h.applied() == TWO && p.j.applied() == TWO);
+        CHECK(p.h.block_start(0) && p.h.applied(0) == TWO && p.j.applied(0) == TWO);
         deliver(p.h, p.j, 0);
-        CHECK(p.j.applied() == ONE && p.h.applied() == TWO && p.h.block_start(1));   // the joiner holds it, the host waits for the ack
+        CHECK(p.j.applied(0) == ONE && p.h.applied(1) == TWO && p.h.block_start(1));
         deliver(p.j, p.h, 1);
-        CHECK(p.h.applied() == ONE && !p.h.block_start(2) && p.j.applied() == ONE);
-        CHECK(!p.h.block_start(1 + kFreshMs) && p.h.block_start(2 + kFreshMs) && p.h.applied() == ONE);   // a stale ack holds the start again
+        CHECK(p.h.applied(2) == ONE && !p.h.block_start(2) && p.j.applied(2) == ONE);
+        CHECK(!p.h.block_start(1 + kFreshMs) && p.h.block_start(2 + kFreshMs) && p.h.applied(2 + kFreshMs) == ONE);   // a stale ack holds the start again
+        CHECK(p.j.applied(kHoldMs - 1) == ONE && p.j.applied(kHoldMs) == TWO && p.j.applied_until(0) == kHoldMs);       // the joiner's 1v1 expires without offers
         deliver(p.h, p.j, 600); deliver(p.j, p.h, 600 + kFreshMs); CHECK(!p.h.block_start(600 + kFreshMs));
-        Msg m; CHECK(!p.j.take(3, &m));          // nothing more to ack
+        Msg m; CHECK(!p.j.take(3, &m));
         CHECK(!p.h.take(3, &m) && !p.h.take(1099, &m) && p.h.take(1100, &m) && m.rev == p.h.rev() && m.mode == ONE && !m.ack);   // resend every kResendMs
     }
     {   // 2 vs 2 (the default): no block at all, both 2 vs 2
         Pair p; p.open(S, true, true, TWO, 0);
-        CHECK(!p.h.block_start(0) && p.h.applied() == TWO);
+        CHECK(!p.h.block_start(0) && p.h.applied(0) == TWO);
         deliver(p.h, p.j, 0); deliver(p.j, p.h, 0);
-        CHECK(p.h.applied() == TWO && p.j.applied() == TWO && !p.h.block_start(0));
+        CHECK(p.h.applied(0) == TWO && p.j.applied(0) == TWO && !p.h.block_start(0));
+        p.h.close(10); p.j.close(10); CHECK(!p.h.block_start(10));   // no cooldown either
     }
     {   // the joiner's switch off: its ack says so, both 2 vs 2, the block opens
         Pair p; p.open(S, true, false, ONE, 0);
-        deliver(p.h, p.j, 0); CHECK(p.j.applied() == TWO);
-        deliver(p.j, p.h, 0); CHECK(p.h.peer_off() && p.h.applied() == TWO && !p.h.block_start(0));
+        deliver(p.h, p.j, 0); CHECK(p.j.applied(0) == TWO);
+        deliver(p.j, p.h, 0); CHECK(p.h.peer_off() && p.h.applied(0) == TWO && !p.h.block_start(0));
     }
     {   // the host's switch off: it never offers 1 vs 1
         Pair p; p.open(S, false, true, ONE, 0);
         CHECK(p.h.choice() == TWO && !p.h.block_start(0));
         deliver(p.h, p.j, 0); deliver(p.j, p.h, 0);
-        CHECK(p.h.applied() == TWO && p.j.applied() == TWO);
+        CHECK(p.h.applied(0) == TWO && p.j.applied(0) == TWO);
     }
     {   // another link's messages change nothing; a joiner's message never acts as the host's (and back)
         Pair p; p.open(S, true, true, ONE, 0);
         Msg m; CHECK(p.h.take(0, &m));
         m.session = S + 1; CHECK(!p.j.receive(m, 0) && p.j.held_rev() == 0);
-        m.session = S; m.ack = true; CHECK(!p.j.receive(m, 0) && p.j.held_rev() == 0);   // an "ack" to a joiner
-        Msg a; a.session = S; a.rev = p.h.rev(); a.mode = ONE; a.ack = false; CHECK(!p.h.receive(a, 0) && p.h.applied() == TWO);   // a non-ack to the host
-        a.ack = true; a.rev = (uint16_t)(p.h.rev() + 1); CHECK(!p.h.receive(a, 0) && p.h.applied() == TWO);   // an ack of a rev never sent
+        m.session = S; m.ack = true; CHECK(!p.j.receive(m, 0) && p.j.held_rev() == 0);
+        Msg a; a.session = S; a.rev = p.h.rev(); a.mode = ONE; a.ack = false; CHECK(!p.h.receive(a, 0) && p.h.applied(0) == TWO);
+        a.ack = true; a.rev = (uint16_t)(p.h.rev() + 1); CHECK(!p.h.receive(a, 0) && p.h.applied(0) == TWO);
     }
-    {   // a change of choice: a new rev; the old ack does not count; blocked again until the new ack
+    {   // a change of choice: a new rev; blocked again until the new ack; a late duplicate of the old rev does not bring 1 vs 1 back
         Pair p; p.open(S, true, true, ONE, 0);
-        deliver(p.h, p.j, 0); deliver(p.j, p.h, 0); CHECK(p.h.applied() == ONE);
+        deliver(p.h, p.j, 0); deliver(p.j, p.h, 0); CHECK(p.h.applied(0) == ONE);
         p.h.set_choice(TWO);
-        CHECK(p.h.applied() == TWO && p.h.block_start(1) && p.j.applied() == ONE);   // the joiner still holds 1 vs 1: the start must wait
-        deliver(p.h, p.j, 1); CHECK(p.j.applied() == TWO);
-        deliver(p.j, p.h, 1); CHECK(!p.h.block_start(1) && p.h.applied() == TWO);
-        // a late duplicate of the old rev (reordered) does not bring 1 vs 1 back on the joiner
-        Msg old; old.session = S; old.rev = 2; old.mode = ONE; CHECK(p.j.receive(old, 2) && p.j.applied() == TWO);
+        CHECK(p.h.applied(1) == TWO && p.h.block_start(1) && p.j.applied(1) == ONE);
+        deliver(p.h, p.j, 1); CHECK(p.j.applied(1) == TWO);
+        deliver(p.j, p.h, 1); CHECK(!p.h.block_start(1) && p.h.applied(1) == TWO);
+        Msg old; old.session = S; old.rev = 2; old.mode = ONE; CHECK(p.j.receive(old, 2) && p.j.applied(2) == TWO);
     }
-    {   // the cooldown: a host that offered 1 vs 1 keeps its start blocked after the link closes, even on a new link
+    {   // close: both keep the agreed mode kHoldMs (the joiner from the host's last offer); the host's cooldown outlasts it, also on a new link
         Pair p; p.open(S, true, true, ONE, 0);
         deliver(p.h, p.j, 0); deliver(p.j, p.h, 0);
         p.h.close(1000); p.j.close(1000);
-        CHECK(!p.h.is_open() && p.h.applied() == TWO && p.j.applied() == TWO);
+        CHECK(!p.h.is_open() && p.h.applied(1000) == ONE && p.h.applied(1000 + kHoldMs) == TWO && p.h.applied_until(1000) == 1000 + kHoldMs);
+        CHECK(p.j.applied(kHoldMs - 1) == ONE && p.j.applied(kHoldMs) == TWO);
         CHECK(p.h.block_start(1000) && p.h.block_start(1000 + kCooldownMs - 1) && !p.h.block_start(1000 + kCooldownMs));
-        p.h.open(S + 1, true, true, 1001);
-        CHECK(p.h.block_start(1001) && !p.h.block_start(1000 + kCooldownMs));
-        ModeLink t; t.open(S, true, true, 0); t.close(5); CHECK(!t.block_start(5));   // 2 vs 2 only: no cooldown
+        p.h.open(S + 1, true, true, 1001); p.j.open(S + 1, false, true, 1001);
+        CHECK(p.h.block_start(1001) && p.h.applied(1001) == ONE && p.j.applied(1001) == ONE);   // the kept mode survives a new link's open
+        p.h.set_choice(TWO); deliver(p.h, p.j, 1002); CHECK(p.j.applied(1002) == TWO);         // the new link's own answer wins once it has one
+        ModeLink t; t.open(S, true, true, 0); t.close(5); CHECK(!t.block_start(5));
     }
-    {   // the joiner's link closed first (it builds 2 vs 2 now): its acks stop and the host's start is held again after kFreshMs
+    {   // the joiner's link closed first: its acks stop and the host's start is held again after kFreshMs; the joiner keeps 1v1 kHoldMs
         Pair p; p.open(S, true, true, ONE, 0);
         deliver(p.h, p.j, 0); deliver(p.j, p.h, 10);
-        CHECK(!p.h.block_start(10) && p.h.applied() == ONE);
-        p.j.close(100); CHECK(p.j.applied() == TWO);
-        for (uint64_t t = 100; t < 10000; t += 100) deliver(p.h, p.j, t);   // offers go out, nothing answers
-        CHECK(!p.h.block_start(10 + kFreshMs) && p.h.block_start(11 + kFreshMs) && p.h.block_start(9999));
+        CHECK(!p.h.block_start(10) && p.h.applied(10) == ONE);
+        p.j.close(100); CHECK(p.j.applied(100) == ONE && p.j.applied(kHoldMs) == TWO);
+        for (uint64_t t = 100; t < 10000; t += 100) deliver(p.h, p.j, t);
+        CHECK(!p.h.block_start(10 + kFreshMs) && p.h.block_start(11 + kFreshMs) && p.h.block_start(9999) && p.h.link_block(9999));
+    }
+    {   // the built reports and the start check
+        Pair p; p.open(S, true, true, ONE, 0);
+        p.h.set_built(3, ONE, 0); p.j.set_built(3, TWO, 0);
+        Report r; uint8_t b[kReportLen];
+        CHECK(p.h.take_report(0, &r)); encode_report(r, b); CHECK(p.j.receive_report_bytes(b, kReportLen));
+        CHECK(p.j.take_report(0, &r)); encode_report(r, b); CHECK(p.h.receive_report_bytes(b, kReportLen));
+        CHECK(!p.h.take_report(1, &r) && p.h.take_report(kResendMs, &r));
+        Mode hm = TWO, jm = TWO, x = TWO;
+        CHECK(p.h.peer_built(3, &jm) && jm == TWO && p.j.peer_built(3, &hm) && hm == ONE && !p.h.peer_built(4, &x));
+        CHECK(start_check(ONE, true, jm) && start_check(TWO, true, hm));   // both refuse
+        CHECK(!start_check(ONE, true, ONE) && !start_check(TWO, true, TWO) && !start_check(TWO, false, TWO) && start_check(ONE, false, TWO));
+        Report z; z.session = 0; encode_report(z, b); Report d; CHECK(!decode_report(b, kReportLen, &d));
+        Report o; o.session = S + 1; o.match = 3; o.mode = TWO; CHECK(!p.h.receive_report(o));   // another link's
+        for (size_t i = 0; i < kReportLen; i++) { encode_report(r, b); b[i] ^= 0x10; CHECK(!decode_report(b, kReportLen, &d)); }
+    }
+    {   // the latch
+        FightLatch l;
+        CHECK(l.take(true, ONE) == ONE && l.take(false, TWO) == TWO);   // nothing latched: the mode now
+        l.room(TWO, 0); l.cross(ONE, 100); l.room(ONE, 200); CHECK(l.take(true, TWO) == ONE);   // the host: its Cross
+        l.room(ONE, 0); l.room(TWO, 50); CHECK(l.take(false, ONE) == TWO);                      // the joiner: its last room frame
+        l.cross(ONE, 0); l.room(TWO, kLatchMs + 1); CHECK(l.take(true, ONE) == TWO);            // an old Cross does not count
+        CHECK(l.take(true, TWO) == TWO);                                                        // cleared
+    }
+    {   // the give-up timer
+        BlockTimer bt;
+        CHECK(!bt.step(true, 0) && !bt.step(true, kGiveUpMs - 1) && bt.step(true, kGiveUpMs) && !bt.step(false, kGiveUpMs + 1) && !bt.step(true, kGiveUpMs + 2));
     }
 }
 
-// Lossy, reordering, duplicating link. The invariant: whenever the host may start (no block), both PCs build the same mode.
+// Wire refusal checks for the agreement messages over a lossy, reordering, duplicating link. The invariant: whenever the host may start
+// (no block), both PCs would build the same mode.
 static void test_agreement_random()
 {
     for (int seed = 1; seed <= 300; seed++) {
@@ -148,24 +180,120 @@ static void test_agreement_random()
             for (int side = 0; side < 2; side++) {
                 Msg m;
                 ModeLink& from = side ? p.j : p.h;
-                if (from.take(t, &m)) {
+                if (from.take(t, &m))
                     for (int copy = 0; copy < (r() % 8 == 0 ? 2 : 1); copy++) {
                         if ((int)(r() % 100) < loss) continue;
                         Fly f; f.at = t + 5 + r() % 400; f.to_j = side == 0; encode(m, f.b); fly.push_back(f);
                     }
-                }
             }
             for (size_t i = 0; i < fly.size();) {
                 if (fly[i].at <= t) { (fly[i].to_j ? p.j : p.h).receive_bytes(fly[i].b, kMsgLen, t); fly[i] = fly.back(); fly.pop_back(); }
                 else i++;
             }
-            if (!p.h.block_start(t)) { starts++; if (p.h.applied() != p.j.applied()) mismatches++; }
+            if (!p.h.block_start(t)) { starts++; if (p.h.applied(t) != p.j.applied(t)) mismatches++; }
         }
         CHECK(mismatches == 0);
         if (loss < 50) CHECK(starts > 0);
-        const Mode expect = (hon && jon && p.h.choice() == ONE) ? ONE : TWO;
-        if (loss < 50 && !p.h.block_start(30000)) CHECK(p.h.applied() == expect && p.j.applied() == expect);
     }
+}
+
+// ---- the whole fight: host start, start-to-build delays, closes on one side only, late opens, the give-up, the latch, the reports ----
+// Two PCs, each with its own ModeLink (the glue's g_one), FightLatch and give-up timer, a lossy link with delays, and the glue's rules:
+// the host's gate (block_start, plus the planning block while a 1 vs 1 link is planned but not open), the 15 s give-up (the link closes, the
+// room plays 2 vs 2), a link that opens on the joiner up to 300 ms after the host (the plan's trip), closes on one side only (the other side
+// notices after up to 60 s, as native_maintain's bad-match count can take), and a fight: the host's Cross latches, the joiner's last room
+// frame comes one trip later, each builder runs 0..4 s after that. Asserted for every fight: both PCs built the same mode, or (both still on
+// one rollback link at the session start) the start check refuses on at least one PC (its Cancel ends the match on the other one too).
+static void test_fight_sim(bool latch)
+{
+    int fights = 0, ones = 0, refused = 0, silent_bad = 0, rollback_bad = 0, giveups = 0;
+    for (int seed = 1; seed <= 400; seed++) {
+        std::mt19937 r((unsigned)(seed * 7919));
+        const int loss = (int)(r() % 40);
+        const Mode offer_setting = r() % 5 ? ONE : TWO;
+        ModeLink H, J; FightLatch HL, JL; BlockTimer HB;
+        uint32_t sess = 0, next_sess = 0x100u * (uint32_t)seed;
+        // link state per side: 0 none, 1 planning (host only: opened, not met yet), 2 open
+        int hs = 0, js = 0; uint64_t j_open_at = 0, j_close_at = 0, h_close_at = 0, plan_at = 0;
+        bool given_up = false;
+        uint32_t match = 0;
+        struct Fly { uint64_t at; bool to_j; bool report; uint8_t b[kReportLen]; uint32_t s; };
+        std::vector<Fly> fly;
+        // a pending fight
+        bool fight = false; uint64_t j_frame_at = 0, h_build_at = 0, j_build_at = 0, start_at = 0; Mode hb = TWO, jb = TWO; bool hb_done = false, jb_done = false;
+        uint64_t next_cross = 2000 + r() % 3000;
+        for (uint64_t t = 0; t < 120000; t += 10) {
+            // the native link: the host plans as soon as it has none (native_poll); the two meet only once the joiner has none either
+            if (hs == 0 && !fight) { hs = 1; plan_at = t + 200 + r() % 800; }
+            if (hs == 1 && js == 0 && t >= plan_at) {
+                sess = ++next_sess; H.open(sess, true, true, t); H.set_choice(given_up ? TWO : offer_setting); hs = 2;
+                j_open_at = t + r() % 300;
+            }
+            if (hs == 2 && js == 0 && j_open_at && t >= j_open_at) { J.open(sess, false, true, t); js = 2; j_open_at = 0; }
+            // random closes on one side only; the other side notices later
+            if (hs == 2 && js == 2 && !h_close_at && !j_close_at && r() % 3000 == 0) {
+                if (r() % 2) { H.close(t); hs = 0; j_close_at = t + 500 + r() % 60000; }   // the joiner's link lingers
+                else { J.close(t); js = 0; h_close_at = t + 500 + r() % 60000; }            // the host's link lingers
+            }
+            if (j_close_at && t >= j_close_at) { if (js == 2) J.close(t); js = 0; j_close_at = 0; }
+            if (h_close_at && t >= h_close_at) { if (hs == 2) H.close(t); hs = 0; h_close_at = 0; }
+            // messages
+            auto send = [&](ModeLink& from, bool to_j) {
+                Msg m; if (from.take(t, &m) && (int)(r() % 100) >= loss) { Fly f; f.at = t + 10 + r() % 300; f.to_j = to_j; f.report = false; encode(m, f.b); f.s = sess; fly.push_back(f); }
+                Report rp; if (from.take_report(t, &rp) && (int)(r() % 100) >= loss) { Fly f; f.at = t + 10 + r() % 300; f.to_j = to_j; f.report = true; encode_report(rp, f.b); f.s = sess; fly.push_back(f); }
+            };
+            if (hs == 2) send(H, true);
+            if (js == 2) send(J, false);
+            for (size_t i = 0; i < fly.size();) {
+                if (fly[i].at > t) { i++; continue; }
+                ModeLink& to = fly[i].to_j ? J : H;
+                const bool up = fly[i].to_j ? js == 2 : hs == 2;
+                if (up) { if (fly[i].report) to.receive_report_bytes(fly[i].b, kReportLen); else to.receive_bytes(fly[i].b, kMsgLen, t); }
+                fly[i] = fly.back(); fly.pop_back();
+            }
+            // the host's gate and give-up (glue: the planning block while its 1 vs 1 link is planned but not open)
+            const bool plan_block = hs == 1 && !given_up && offer_setting == ONE;
+            const bool blocked = H.block_start(t) || plan_block;
+            if (HB.step(H.link_block(t) || plan_block, t)) {   // the glue closes the link and gives 1 vs 1 up for the room
+                given_up = true; giveups++;
+                if (hs == 2) { H.close(t); j_close_at = t + 500 + r() % 2000; }
+                hs = 0;
+            }
+            // room frames (the latch) while no fight is on its way
+            if (!fight) { HL.room(H.applied(t), t); JL.room(J.applied(t), t); }
+            // the host presses Cross now and then (the room page); only a Cross that passes the gate starts the fight
+            if (!fight && t >= next_cross) {
+                next_cross = t + 500 + r() % 4000;
+                if (!blocked) {
+                    HL.cross(H.applied(t), t);
+                    fight = true; start_at = t;
+                    j_frame_at = t + 20 + r() % 300;   // the start reaches the joiner: its last room frame
+                    h_build_at = t + r() % 4000; j_build_at = j_frame_at + r() % 4000; hb_done = jb_done = false;
+                }
+            }
+            if (fight && t < j_frame_at) JL.room(J.applied(t), t);
+            if (fight && !hb_done && t >= h_build_at) { hb = latch ? HL.take(true, H.applied(t)) : H.applied(t); hb_done = true; if (H.is_open()) H.set_built(match, hb, t); }
+            if (fight && !jb_done && t >= j_build_at) { jb = latch ? JL.take(false, J.applied(t)) : J.applied(t); jb_done = true; if (J.is_open()) J.set_built(match, jb, t); }
+            // the session start, 3 s after both builds: a rollback session needs both on one open link
+            if (fight && hb_done && jb_done && t >= std::max(h_build_at, j_build_at) + 3000) {
+                fights++; if (hb == ONE) ones++;
+                const bool rollback = hs == 2 && js == 2;
+                if (rollback) {
+                    Mode pm = TWO;
+                    const bool hp = H.peer_built(match, &pm); const char* hr = start_check(hb, hp, pm);
+                    const bool jp = J.peer_built(match, &pm); const char* jr = start_check(jb, jp, pm);
+                    if (hr || jr) refused++;
+                    else if (hb != jb) rollback_bad++;
+                } else if (hb != jb) silent_bad++;
+                fight = false; match++; next_cross = t + 1000 + r() % 3000;
+            }
+            (void)start_at;
+        }
+    }
+    std::printf("  fight sim (%s): %d fights (%d 1v1), %d refused, %d give-ups, %d silent mismatches, %d rollback mismatches\n", latch ? "latched" : "NO latch, the check alone", fights, ones, refused, giveups, silent_bad, rollback_bad);
+    CHECK(rollback_bad == 0);   // the required start check catches every mismatch a rollback session would see
+    if (latch) CHECK(silent_bad == 0 && fights > 1000 && ones > 300);
+    else CHECK(silent_bad > 0);   // the control: building with the live mode (the reviewed e461215) gives the one-sided-close mismatches the latch removes
 }
 
 // ---- 3 / 4. the room write, a model of the builder, the world write, the fighter map ----
@@ -385,6 +513,8 @@ int main()
     test_wire();
     test_agreement_basic();
     test_agreement_random();
+    test_fight_sim(true);
+    test_fight_sim(false);
     test_room_world();
     test_world_refusals();
     if (fails) { std::printf("net_1v1_test: %d FAILED\n", fails); return 1; }

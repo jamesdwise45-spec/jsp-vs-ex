@@ -240,12 +240,35 @@ int g_pick_trace = 0, g_pick_scene = 0;
 uint32_t g_room_tg[4] = { 0x00292090u, 0x00290FF4u, 0, 0 };
 std::atomic<unsigned long long> g_room_ms{0};
 std::atomic<unsigned long long> g_load_ms{0};   /* FIX (mapping run U4): when the online loading scene's update 0x002ECD30 last ran */
-/* ENHANCEMENT (test14, online 1 vs 1; jsp_net_1v1.h): g_1v1 = JSP_ONLINE_1V1 not 0 and the game's own online on. g_one_room_ms: when the room scene's
- * update 0x00292090 last ran (the host's start gate swallows its Cross only on the room page). g_one_build: the builder's entry decided 1 vs 1 and the
- * room write was made, so its leave writes the world (one builder call at a time: enter, body, leave on one guest thread). */
+/* ENHANCEMENT (test14, online 1 vs 1; jsp_net_1v1.h): g_1v1 = JSP_ONLINE_1V1 not 0 and the game's own online on.
+ * g_one_page_ms: when the room's MAIN page 0x00290FF4 last ran (the start gate holds Cross only there; FIX review 3: not the whole room scene
+ * 0x00292090, whose dialogs need Cross too. UNPROVEN pending the mapping run: that "Go to battle" lives on 0x00290FF4 and that the page stops under
+ * the Leave / Battle settings boxes). g_one_circle_ms: the player's own Circle (the Leave-room box opens with it: its Cross is never held for
+ * 10 s). g_one_held_ms: the last Cross the gate held (jsp_net_game.cpp shows the notice and runs the give-up from it).
+ * g_one_latch (g_one_mu): the fight latch (the host's passing Cross, every room scene frame 0x00292090); g_one_build: the builder's entry
+ * decided 1 vs 1 and the room write was made (enter, body, leave on one guest thread). g_one_built_seq / _mode: every build's outcome for the
+ * required start check. g_one_rs*: the room write's bytes, undone once the fight is over (review 6). */
 bool g_1v1 = false;
-std::atomic<unsigned long long> g_one_room_ms{0};
+std::atomic<unsigned long long> g_one_page_ms{0}, g_one_circle_ms{0}, g_one_held_ms{0};
 int g_one_build = 0;
+std::mutex g_one_mu;
+jsp1::FightLatch g_one_latch;
+std::atomic<unsigned> g_one_built_seq{0};
+std::atomic<int> g_one_built_mode{0};
+uint16_t g_one_rs_off[jspk::kRoomSize]; uint8_t g_one_rs_orig[jspk::kRoomSize], g_one_rs_wrote[jspk::kRoomSize];
+int g_one_rs_n = 0; uint32_t g_one_rs_R = 0; unsigned long long g_one_rs_ms = 0;
+// Undo the room write (g_one_mu held): only the bytes that still hold what it wrote (the host's later broadcast may already have brought them
+// back). Both PCs saved the same bytes from the same R, so they end equal. where: for the log.
+void one_restore_locked(const char* where)
+{
+    if (!g_one_rs_n) return;
+    int back = 0;
+    const uint32_t R = vm_read32(0x0095839Cu);
+    if (R == g_one_rs_R)
+        for (int i = 0; i < g_one_rs_n; i++) if (vm_read8(R + g_one_rs_off[i]) == g_one_rs_wrote[i]) { vm_write8(R + g_one_rs_off[i], g_one_rs_orig[i]); back++; }
+    NLOG("[online] 1v1: the room's own teams back (%s): %d of %d byte(s) restored\n", where, back, g_one_rs_n);
+    g_one_rs_n = 0;
+}
 /* ENHANCEMENT (JSP_PICK_NATIVE_SELECT=1): the room's Battle settings page (the game's own character select in the room): its per-frame update
  * targets (jsps::kPageTg, JSP_PICK_PAGE_TG) and when one last ran. With JSP_PICK_TRACE=1 the room scene object's state words (+0x84, +0x8C)
  * are logged on change, for the mapping run (TODO-MAPPING P1: a state value that marks the page would be a second signal). */
@@ -382,7 +405,15 @@ int icall(uint32_t target, uint64_t* gpr)
     const uint32_t r3 = (uint32_t)gpr[3];
     const unsigned long long t = now_ms();
     if (g_versus && (target == 0x002ECD30u || target == 0x00292090u)) versus_apply();   /* loading / room scene updates */
-    if (g_1v1 && target == 0x00292090u) g_one_room_ms = t;   /* ENHANCEMENT (test14, online 1 vs 1): the room page is up (the start gate) */
+    if (g_1v1) {   /* ENHANCEMENT (test14, online 1 vs 1): the main room page (the start gate), the room scene's frames (the fight latch, the team restore) */
+        if (target == 0x00290FF4u) g_one_page_ms = t;
+        else if (target == 0x00292090u) {
+            const jsp1::Mode m = jsp_online_1v1_applied() ? jsp1::ONE : jsp1::TWO;   // lock-free mirror
+            std::lock_guard<std::mutex> lk(g_one_mu);
+            g_one_latch.room(m, t);
+            if (g_one_rs_n && g_hud_ms.load() > g_one_rs_ms && t - g_hud_ms.load() > 1500) one_restore_locked("back in the room after the fight");
+        }
+    }
     if (g_pick) {   /* ENHANCEMENT (post-game / pick): the room page's update ran (jsp_native_room_seen_ms); the loading-scene re-apply (JSP_PICK_SCENE_APPLY=1) */
         for (uint32_t k : g_room_tg) if (k && target == k) g_room_ms = t;
         if (target == 0x002ECD30u) g_load_ms = t;   /* FIX (mapping run U4): the online loading scene runs: the next fight is on its way */
@@ -784,12 +815,27 @@ void (*g_one_prev_pad)(uint32_t, uint16_t*, uint16_t*, uint16_t*) = nullptr;
 void one_gate_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     if (g_one_prev_pad) g_one_prev_pad(port, b, lx, ly);
-    if (port != 0 || !(*b & 0x4000u) || jsp_net_lobby_phase() == JSP_LOBBY_RUNNING) return;
+    static uint16_t prev = 0;
+    if (port != 0) return;
+    const uint16_t edges = (uint16_t)(*b & ~prev);
+    prev = *b;
+    if (jsp_net_lobby_phase() == JSP_LOBBY_RUNNING) return;
     const unsigned long long t = now_ms();
-    if (t - g_one_room_ms.load() >= 500 || t - g_hud_ms.load() < 1500 || !jsp_online_1v1_block_start()) return;
-    *b = (uint16_t)(*b & ~0x4000u);
-    static unsigned long long said = 0;
-    if (t - said > 5000) { said = t; NLOG("[online] 1v1: the start (Cross on the room page) waits: the other PC has not confirmed 1 vs 1 yet\n"); }
+    if (edges & 0x2000u) g_one_circle_ms = t;   // Circle: the Leave-room box may open, its Yes is a Cross
+    if (!(*b & 0x4000u) || t - g_one_page_ms.load() >= 500 || t - g_hud_ms.load() < 1500) return;
+    if (jsp_online_1v1_block_start() && t - g_one_circle_ms.load() >= 10000) {
+        *b = (uint16_t)(*b & ~0x4000u);
+        prev = (uint16_t)(prev & ~0x4000u);   // a press held through the wait counts as new once it passes (the latch below)
+        g_one_held_ms = t;
+        static unsigned long long said = 0;
+        if (t - said > 5000) { said = t; NLOG("[online] 1v1: the start (Cross on the room page) waits: the other PC has not confirmed 1 vs 1 yet\n"); }
+        return;
+    }
+    if ((edges & 0x4000u) && jsp_online_1v1_role() == 1) {   // the host's Cross that passed: the latch of the fight it may start
+        const jsp1::Mode m = jsp_online_1v1_applied() ? jsp1::ONE : jsp1::TWO;
+        std::lock_guard<std::mutex> lk(g_one_mu);
+        g_one_latch.cross(m, t);
+    }
 }
 
 /* FIX (two-page Main Menu): the scripted presses are written BEFORE the filters this one chains behind (jsp_game.cpp's game_pad_filter with
@@ -854,7 +900,15 @@ bool one_room_write()
     const jsp1::Prep res = jsp1::prepare_room(img, &pi);
     if (res != jsp1::Prep::Ok) { NLOG("[online] 1v1 refused at the builder: %s; this fight is 2 vs 2 on every PC\n", jsp1::prep_text(res)); return false; }
     int written = 0;
-    for (uint32_t i = 0; i < jspk::kRoomSize; i++) if (img[i] != before[i]) { vm_write8(R + i, img[i]); written++; }
+    {
+        std::lock_guard<std::mutex> lk(g_one_mu);
+        g_one_rs_n = 0; g_one_rs_R = R; g_one_rs_ms = now_ms();
+        for (uint32_t i = 0; i < jspk::kRoomSize; i++) {
+            if (img[i] == before[i]) continue;
+            vm_write8(R + i, img[i]); written++;
+            g_one_rs_off[g_one_rs_n] = (uint16_t)i; g_one_rs_orig[g_one_rs_n] = before[i]; g_one_rs_wrote[g_one_rs_n] = img[i]; g_one_rs_n++;
+        }
+    }
     NLOG("[online] 1v1 room write: humans in records %d (team %u) and %d (team %u), COM partners records %d and %d (taken out at the builder's end), %d record(s) moved, %d byte(s) written\n",
          pi.human[0], pi.team[0], pi.human[1], pi.team[1], pi.com_with[0], pi.com_with[1], pi.moved, written);
     for (int r = 0; r < 4; r++) {
@@ -863,27 +917,37 @@ bool one_room_write()
     }
     return true;
 }
-void one_world_write()
+bool one_world_write()
 {
     const uint32_t w = one_world();
-    if (!w) { NLOG("[online] 1v1: no battle world at the builder's end: the fight stays 2 vs 2 (the room write made it human + COM against human + COM)\n"); return; }
+    if (!w) { NLOG("[online] 1v1: no battle world at the builder's end: the fight stays 2 vs 2 (the room write made it human + COM against human + COM)\n"); return false; }
     if (g_one_trace) one_world_dump("before", w);
     static uint8_t img[jsp1::kWorldSpan], before[jsp1::kWorldSpan];
     for (uint32_t i = 0; i < jsp1::kWorldSpan; i++) img[i] = before[i] = vm_read8(w + i);
     jsp1::DropInfo di;
     const jsp1::Drop res = jsp1::drop_partners(img, &di);
-    if (res == jsp1::Drop::BadLayout) { NLOG("[online] 1v1: the world write refused (%s): the fight stays 2 vs 2 with COM partners on every PC\n", di.why); one_world_dump("as built", w); return; }
+    if (res == jsp1::Drop::BadLayout) { NLOG("[online] 1v1: the world write refused (%s): the fight stays 2 vs 2 with COM partners on every PC\n", di.why); one_world_dump("as built", w); return false; }
     int written = 0;
     for (uint32_t i = 0; i < jsp1::kWorldSpan; i++) if (img[i] != before[i]) { vm_write8(w + i, img[i]); written++; }
     NLOG("[online] 1v1 world write (%s): team 0 fighter unit %d, team 1 fighter unit %d, partner units %d and %d taken out, %d byte(s) written: 1 vs 1\n",
          jsp1::drop_text(res), di.leader[0], di.leader[1], di.dropped[0], di.dropped[1], written);
     if (g_one_trace) one_world_dump("after", w);
+    return true;
 }
 }  // namespace
 extern "C" void jsp_pick_build_enter(ppu_context*)
 {
     g_one_build = 0;
-    const bool one = jsp_online_1v1_applied() != 0;   // once per build: the pick write and the room write use the same answer (it holds g_1v1, below)
+    // FIX (review 1): the mode of THIS fight: the host's latch at its passing Cross, the joiner's at its last room frame (jsp1::FightLatch), once per build;
+    // an earlier 1 vs 1 room write still in R is undone first, so the room write starts from the room's own teams
+    bool one = false;
+    if (g_1v1) {
+        const jsp1::Mode now_m = jsp_online_1v1_applied() ? jsp1::ONE : jsp1::TWO;
+        std::lock_guard<std::mutex> lk(g_one_mu);
+        one_restore_locked("before the next build");
+        one = g_one_latch.take(jsp_online_1v1_role() == 1, now_m) == jsp1::ONE;
+        if (one != (now_m == jsp1::ONE)) NLOG("[online] 1v1: this fight is %s (its latch); the link now says %s\n", one ? "1 vs 1" : "2 vs 2", jsp1::mode_text(now_m));
+    }
     if (g_pick) {
         if (g_pick_trace) room_dump("builder enter, before the pick write:", vm_read32(0x0095839Cu));
         pick_roster_apply("builder", false, one);
@@ -894,12 +958,19 @@ extern "C" void jsp_pick_build_enter(ppu_context*)
 extern "C" void jsp_pick_build_leave(ppu_context*)
 {
     if (g_pick && g_pick_trace) room_dump("builder leave:", vm_read32(0x0095839Cu));
-    if (g_one_build) { g_one_build = 0; one_world_write(); }
+    // FIX (review 1): what this build made, for the required check at the rollback session start (jsp_net_game.cpp reports it to the other PC)
+    bool built = false;
+    if (g_one_build) { g_one_build = 0; built = one_world_write(); }
+    if (g_1v1) { g_one_built_mode = built ? 1 : 0; g_one_built_seq.fetch_add(1); }
 }
 
 /* ENHANCEMENT (test14, online 1 vs 1): this PC's switch, read once at start (JSP_ONLINE_1V1 not 0 and the game's own online on). jsp_net_game.cpp opens
  * every link's agreement with it, so the PC that answers "on" is the PC whose start gate and room-page clock run (one source for both). */
 extern "C" int jsp_native_1v1_on(void) { return g_1v1 ? 1 : 0; }
+/* ENHANCEMENT (test14, online 1 vs 1): the last build's outcome (1 = the world write made it 1 vs 1, 0 = 2 vs 2) and its count; the last Cross the start
+ * gate held (GetTickCount64, 0 = none). Any thread (atomics). */
+extern "C" int jsp_native_1v1_built(unsigned* seq) { if (seq) *seq = g_one_built_seq.load(); return g_one_built_mode.load(); }
+extern "C" unsigned long long jsp_native_1v1_held_ms(void) { return g_one_held_ms.load(); }
 /* Called from stubs.cpp after the other pad filters and the icall hook are set (it chains behind them). */
 extern "C" void jsp_register_native_online(void)
 {
