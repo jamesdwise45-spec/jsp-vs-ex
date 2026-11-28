@@ -636,7 +636,9 @@ static jponl::OnlineArt fake_art()
                             { HOST, 160, 55 }, { SIGNAL_PL, 64, 32 }, { SIGNAL_0, 16, 32 }, { SIGNAL_1, 16, 32 }, { SIGNAL_2, 16, 32 },
                             { SIGNAL_3, 16, 32 }, { SIGNAL_4, 16, 32 }, { PERSON_ON, 32, 30 }, { PERSON_OFF, 32, 30 }, { PERSON_L_ON, 32, 40 },
                             { PERSON_L_OFF, 32, 40 }, { ARROW, 32, 32 }, { PAD_L1, 64, 64 }, { PAD_R1, 64, 64 }, { LEGEND_L, 32, 42 },
-                            { LEGEND_M, 32, 42 }, { LEGEND_R, 32, 42 }, { PAD_TRIANGLE, 64, 64 }, { PAD_SQUARE, 64, 64 }, { PAD_START, 128, 64 } };
+                            { LEGEND_M, 32, 42 }, { LEGEND_R, 32, 42 }, { PAD_TRIANGLE, 64, 64 }, { PAD_SQUARE, 64, 64 }, { PAD_START, 128, 64 },
+                            { HERO_6, 1059, 354 }, { PLAYER_ICON_0, 44, 44 }, { PLAYER_ICON_1, 44, 44 }, { PLAYER_ICON_2, 44, 44 }, { PLAYER_ICON_3, 44, 44 },
+                            { PAD_CROSS, 64, 64 }, { PAD_CIRCLE, 64, 64 } };
     for (const D& d : ds) a.im[d.p] = noise(d.w, d.h, uint32_t(d.p * 977 + 13), d.p == TITLE_BAR || d.p == COMIC_UP || d.p == COMIC_DN);
     return a;
 }

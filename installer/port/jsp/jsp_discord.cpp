@@ -373,3 +373,20 @@ extern "C" void jsp_discord_join_done(int ok)
     if (troom == room) ps3_np_matching2_set_join_target(0);
     std::fprintf(stderr, "[discord] join: room %llu %s\n", (unsigned long long)room, ok ? "joined (online menus)" : "given up by the online menus");
 }
+
+// ENHANCEMENT (online menus layout B, JSP_ONLINE_MENU_B=1; jsp_online_menu.cpp): a room picked in the port's own Rooms list, by Quick Play or by a
+// room code, joined through the same path as a Discord Join: the pending join (already taken: the menus run the drive themselves) and the
+// runtime's join target, so the game's own Search for a Room lists that one room. 1 = set.
+extern "C" int jsp_discord_join_room(uint64_t room)
+{
+    if (!room) return 0;
+    jdp::JoinReq req; req.room = room; req.server = my_server();
+    {
+        std::lock_guard<std::mutex> l(g_join_m);
+        g_join.offer(req, now_ms());
+        jdp::JoinReq taken; g_join.take(&taken);
+    }
+    ps3_np_matching2_set_join_target(room);
+    std::fprintf(stderr, "[discord] join: room %llu picked in the online menus: the search lists that room only\n", (unsigned long long)room);
+    return 1;
+}

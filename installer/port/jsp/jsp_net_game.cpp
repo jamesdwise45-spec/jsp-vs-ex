@@ -76,6 +76,7 @@ extern "C" int jsp_online_1v1_fight_mode(void) { return 2; }
 #include <vector>
 #include <utility>
 #include <windows.h>
+extern "C" __attribute__((weak)) int jsp_online_menu_overlay_held(void);   // jsp_online_menu.cpp (layout B): its page holds the layer
 extern "C" const char* ppu_vfs_root;   // ppu_fs.cpp: the folder holding PS3_GAME (ENHANCEMENT, after-match menu art: jsp_pick_art.h reads its archives)
 
 #include "ps3emu/ps3types.h"
@@ -543,8 +544,10 @@ void pk_draw(const jpskin::View& k)
 // a change of any redraws all.
 // The layer is shared: the Training readout (jsp_game.cpp) yields while this glue holds it (jsp_net_overlay_held, read from the game's pad thread).
 std::atomic<bool> g_layer_held{false};
+std::atomic<bool> g_menu_yield{false};   // FIX (layout B review): a redraw skipped while the online menus held the layer (native_poll draws it after)
 void redraw()
 {
+    if (jsp_online_menu_overlay_held && jsp_online_menu_overlay_held()) { g_menu_yield = true; return; }   // their page covers the screen
     const std::string& s = g.shown; const std::string& b = g.badge_shown; const std::string& p = g.ping_shown;
     const jpskin::View& k = g.pk;
     if (s.empty() && b.empty() && p.empty() && k.kind == jpskin::NONE && k.band.empty()) { g_layer_held = false; jsp_overlay_close(); return; }
@@ -3110,6 +3113,7 @@ void native_poll()
     if (now < g_nat.next_poll) return;
     g_nat.next_poll = now + 100;
     one_poll(now);   // ENHANCEMENT (test14, online 1 vs 1): the host's wait notice and its give-up
+    if (g_menu_yield.load() && !(jsp_online_menu_overlay_held && jsp_online_menu_overlay_held())) { g_menu_yield = false; redraw(); }
     if (g_vmsg_until && (now >= g_vmsg_until || g_hud_idle == 0)) { g_vmsg_until = 0; if (g.shown == g_vmsg) show(""); }   // the version mismatch line: until the fight or its time
     uint64_t room = 0; int members = 0, max = 0, own = 0; char peer[64] = {};
     const int st = ps3_np_matching2_room(&room, &members, &max, &own, peer, (int)sizeof peer);

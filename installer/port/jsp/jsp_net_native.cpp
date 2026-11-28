@@ -79,6 +79,7 @@ extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 #include "jsp_net_pick_page.h"   // ENHANCEMENT (JSP_PICK_NATIVE_SELECT=1): the Battle settings page's update targets
 #include "jsp_net_1v1.h"         // ENHANCEMENT (test14, online 1 vs 1): the room write and the world write at the builder, the agreed mode (jsp_online_1v1_*)
 extern "C" int jsp_setting_get(const char* key, char* out, int n);
+extern "C" __attribute__((weak)) int jsp_online_menu_overlay_held(void);   /* jsp_online_menu.cpp (layout B): its pages hold the screen and pads */
 /* jsp_net_game.cpp (ENHANCEMENT, post-game / pick): the pair the coming build applies, whether one is active, the switch, and the AUTO_ONLINE steps */
 extern "C" int jsp_pick_pair(jspf::PairOut* out);
 extern "C" int jsp_pick_active(void);
@@ -236,6 +237,8 @@ bool g_versus = false;
 /* ENHANCEMENT (post-game / pick, JSP_ROLLBACK_PICK=1): the room-page targets (when the after-match auto-skip has reached the room), the switches of the
  * roster write, and the write itself. g_pick: the switch is on and the game's own online is on. */
 bool g_pick = false;
+bool g_menu_b = false;     /* ENHANCEMENT (online menus layout B, JSP_ONLINE_MENU_B=1): the hub's hand-offs need the menu watch below */
+bool g_icall_in = false;   /* the icall hook (the main menu watch: g_main_ms, main_list_open) is installed */
 int g_pick_trace = 0, g_pick_scene = 0;
 uint32_t g_room_tg[4] = { 0x00292090u, 0x00290FF4u, 0, 0 };
 std::atomic<unsigned long long> g_room_ms{0};
@@ -806,6 +809,9 @@ void discord_poll(unsigned long long now, uint16_t held, bool stick_centred)
     if (now - last < 250) return;
     last = now;
     if (now - g_hud_ms < 2000) return;   /* not in a fight: the request waits */
+    /* FIX (layout B review): the online menus' page covers the screen and empties the pads: a drive under it would join a room unseen. The
+     * request waits (it is not taken) until the page closes. */
+    if (jsp_online_menu_overlay_held && jsp_online_menu_overlay_held()) return;
     uint64_t room = 0; char srv[128] = "";
     if (!jsp_discord_take_join(&room, srv, (int)sizeof srv)) return;
     if (!g_t0) g_t0 = now;
@@ -866,6 +872,36 @@ void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 }
 
 }  // namespace
+
+/* ENHANCEMENT (online menus layout B, JSP_ONLINE_MENU_B=1; jsp_online_menu.cpp): the hub's hand-offs to the game's own screens (jomb::nav_script)
+ * run here as autopilot scripts with the Discord Join drive's rules: the player's own input hands the pad back at once (a button held when it
+ * starts counts only after it was let go), 60 s at most, no Yes/No answered, never during a fight. 1 = started; 0 = refused (one is running, a
+ * fight is on screen, or an empty script). With JSP_ONLINE_MENU_B off nothing calls these. */
+extern "C" int jsp_native_nav_start(const char* script)
+{
+    const unsigned long long now = now_ms();
+    if (!script || !*script || g_auto_on || now - g_hud_ms < 2000) return 0;
+    if (!g_icall_in) {   /* FIX (layout B review): without the menu watch main_list_open() is always false: "home" would press Circle blind */
+        NLOG("[auto-online] online menu hand-off refused: the main menu watch is not installed (pick it by hand)\n");
+        return 0;
+    }
+    if (!g_t0) g_t0 = now;
+    g_steps = split_steps(script);
+    g_step = 0; g_sub = 0; g_step_t = g_said_t = now; g_press_t = 0; g_press_until = 0;
+    g_auto_on = true;
+    g_discord_run = true; g_nav_deadline = now + k_nav_limit_ms; g_nav_held0 = 0xFFFF; g_nav_stick_ok = false;
+    NLOG("[auto-online] online menu hand-off: %s\n", script);
+    return 1;
+}
+extern "C" int jsp_native_nav_busy(void) { return g_auto_on ? 1 : 0; }
+/* 1 = the hand-offs can run (the menu watch is installed); 0 = jsp_native_nav_start refuses them */
+extern "C" int jsp_native_nav_ready(void) { return g_icall_in ? 1 : 0; }
+/* the drive's presses when this file's own pad filter is not installed (no Discord auto-nav, no AUTO_ONLINE): jsp_online_menu.cpp's filter calls it */
+extern "C" void jsp_native_nav_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
+{
+    if (g_role || g_discord_nav) return;   /* pad() drives it */
+    if (g_auto_on) auto_pad(b, lx, ly);
+}
 
 /* ENHANCEMENT (post-game / pick): when the room page's update last ran (GetTickCount64; 0 = never or the switch is off). Any thread. */
 extern "C" unsigned long long jsp_native_room_seen_ms(void) { return g_pick ? g_room_ms.load() : 0ull; }
@@ -1034,7 +1070,14 @@ extern "C" void jsp_register_native_online(void)
                  jsp1::mode_text(jsp1::mode_from(m)), m[0] ? m : "unset");
         }
     }
-    if (!g_trace && !g_role && !g_discord_nav && !g_versus && !g_pick && !g_1v1) return;
+    {   /* ENHANCEMENT (online menus layout B): the hub's hand-offs read the main menu through the icall hook, so it goes in whenever the switch is
+         * on (exactly "1", as jsp_online_menu.cpp reads it), Discord or its auto-nav off included */
+        char b[16] = {};
+        const char* e = std::getenv("JSP_ONLINE_MENU_B");
+        const bool set = jsp_setting_get("JSP_ONLINE_MENU_B", b, sizeof b) && b[0];
+        g_menu_b = (set ? std::strcmp(b, "1") == 0 : (e && std::strcmp(e, "1") == 0)) && std::getenv("PS3_NET_ONLINE") != nullptr;
+    }
+    if (!g_trace && !g_role && !g_discord_nav && !g_versus && !g_pick && !g_1v1 && !g_menu_b) return;
     g_t0 = now_ms();
     if (g_trace) {
         if (std::getenv("PS3_NET_ONLINE")) {
@@ -1051,6 +1094,7 @@ extern "C" void jsp_register_native_online(void)
     }
     g_prev_icall = g_ppu_icall_hook;
     g_ppu_icall_hook = icall;
+    g_icall_in = true;
     if (g_role) {
         const char* sc = std::getenv("AUTO_ONLINE_SCRIPT");
         std::string script = (sc && *sc) ? sc : (g_role == 1 ? k_host_script : k_join_script);
