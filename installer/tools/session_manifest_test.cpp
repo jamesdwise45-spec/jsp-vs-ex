@@ -894,6 +894,36 @@ int main(int argc, char** argv)
         r.p[0].host->on_message(1, old_hello.data(), old_hello.size(), 4);
         CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->acks() == 0x03);
     }
+    // --- ENHANCEMENT (test14, Ranked Match): the Ack's optional flags byte (Client::set_ack_flags -> Host::ack_flags) ---
+    {   // no flags: the Ack is byte for byte the old one (69 bytes of payload) and the host sees 0
+        std::unique_ptr<Room> hold; Room& r = *happy(0x07, hold);
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->ack_flags() == 0);
+    }
+    {   // client 2 reports a drawn fight: the host sees it (OR over the clients); the ranked host's decision is a Cancel to every client: nobody starts
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x07); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps); r.make_client(2, r.caps);
+        r.p[2].cl->set_ack_flags(kAckFightDrawn);
+        r.p[0].host->begin(77, 0x07, 0x1234, r.now); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->acks() == 0x07);
+        CHECK((r.p[0].host->ack_flags() & kAckFightDrawn) != 0);
+        r.p[0].host->cancel(Reason::SessionRefused); r.pump();
+        CHECK(r.p[1].cl->state() != State::Started && r.p[2].cl->state() != State::Started && terminal(r.p[1].cl->state()) && terminal(r.p[2].cl->state()));
+    }
+    {   // a hand-made Ack with a flags byte (payload 70) is accepted; 71 bytes is dropped
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x03); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps);
+        r.p[1].net.hold = (int)Msg::Ack;   // capture the client's real Ack instead of delivering it
+        r.p[0].host->begin(77, 0x03, 0x1234, r.now); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        const std::vector<uint8_t> a = r.p[1].net.held;
+        CHECK(!a.empty() && r.p[0].host->state() == State::Proposed);
+        std::vector<uint8_t> two = a; two.push_back(kAckFightDrawn); two.push_back(0);
+        r.p[0].host->on_message(1, two.data(), two.size(), r.now); CHECK(r.p[0].host->state() == State::Proposed);
+        std::vector<uint8_t> one = a; one.push_back(kAckFightDrawn);
+        r.p[0].host->on_message(1, one.data(), one.size(), r.now);
+        CHECK(r.p[0].host->state() == State::Ready && (r.p[0].host->ack_flags() & kAckFightDrawn) != 0);
+    }
     std::printf("session settings test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

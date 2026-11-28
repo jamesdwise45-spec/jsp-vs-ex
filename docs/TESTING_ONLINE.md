@@ -101,10 +101,25 @@ with "Online Battle + rollback (2 vs 2)". You can change your online name there.
 ## Known limits
 
 - Experimental: expect bugs.
-- Two players per room, one per PC, 2 vs 2, unless every PC sets `JSP_ROLLBACK_MAX_PLAYERS=3` or `4` (experimental: 3 or 4 players, one per PC; the after-match menu is off then). Friendly Match by default. Rank Match uses the game's own connection unless both PCs set `JSP_ROLLBACK_RANKED=1` (experimental, not yet tried in a game: one fight per ranked room, no after-match menu, and a fight that starts before the rollback link is ready stays on the game's connection). 3 vs 3 is offline only.
+- Two players per room, one per PC, 2 vs 2, unless every PC sets `JSP_ROLLBACK_MAX_PLAYERS=3` or `4` (experimental: 3 or 4 players, one per PC; the after-match menu is off then). Friendly Match is the tested way. A Rank Match room is paired as before (it can get a rollback link by chance; not tested). The log names each room's kind (`[net] ranked: native room N: kind ...`). Rollback rules for Rank Match need `JSP_ROLLBACK_RANKED_DETECT=1` and `JSP_ROLLBACK_RANKED=1` on both PCs (experimental, not yet tried in a game). 3 vs 3 is offline only.
 - If a player joins after the rollback link opened and the fight starts before the link is set up again, that fight shows "Rollback off for this fight" and uses the game's own connection; the link is set up again for the new count after the fight.
 - Only the host picks characters.
 - A sudden gap in the connection itself (a tenth of a second or more with no data) can still cause a short hitch.
 - Gameplay mods turn the game's own online off for the session.
 - A public test server may be down or restarted, and your online name is not reserved. Each game also opens a hidden connection named `<your online name>-rb`, which may show up in the server's logs.
 - Matches through the server (`connected through the server`) have more delay than direct ones.
+
+### Ranked Match check (test14, two PCs, the same build)
+
+1. Friendly host and joiner, with Create a Room and Search for a Room. Both PCs log `[net] ranked: room kind detection log only` and
+   `[net] ranked: native room N: kind friendly`, never `kind ranked`. Play one match, then Fight again, then Select character: the
+   ownership line says OK, and there is no `[sceNpScore] RecordScore(...) HELD` line.
+2. On the joiner, start a Rank Match search, cancel it, and join a Friendly room within about 5 s. The room must still be `kind friendly`,
+   and the rollback link must open.
+3. With `JSP_NATIVE_TRACE=1`, go through the Friendly create / search and the Rank Match menus. The scene targets 2A95B8 / 2A8B70 must
+   show up only in Rank Match (the room lines list the targets seen in each room); note whether 292090 ever runs next to them.
+4. Rank Match with the defaults. Both PCs log the room's kind; the fight plays as in test13, and `[sceNpScore] RecordScore(...)` appears
+   without HELD.
+5. Optional, `JSP_ROLLBACK_RANKED_DETECT=1` and `JSP_ROLLBACK_RANKED=1` on both PCs: if the host logs `ranked: host decision: cancel`, no
+   PC may log `native fight taken over` for that match; otherwise both log it at the first save, and any RecordScore comes after
+   `score uploads allowed again`.

@@ -25,6 +25,8 @@ public:
 };
 
 enum class State : uint8_t { Idle, Open, Proposed, Ready, Started, Ended, Cancelled, TimedOut, Failed };
+// ENHANCEMENT (test14, Ranked Match): Ack flag bits (Client::set_ack_flags, Host::ack_flags).
+inline constexpr uint8_t kAckFightDrawn = 1;   // the client's fight was already drawn when it acked: a ranked host cancels instead of Start
 inline bool terminal(State s) { return s >= State::Ended; }
 
 enum class Channel : uint8_t { DirectIp, RoomServer };   // informational: the host is the room owner either way
@@ -336,15 +338,19 @@ public:
             break;
         }
         case Msg::Ack: {
-            if (state_ != State::Proposed || h.revision != revision_ || payload != 69) { ++dropped_; return; }
+            // ENHANCEMENT (test14, Ranked Match): an Ack may carry one more byte, the client's flags (kAckFightDrawn); 69 bytes = no flags, as before
+            if (state_ != State::Proposed || h.revision != revision_ || (payload != 69 && payload != 70)) { ++dropped_; return; }
             const uint8_t slot = static_cast<uint8_t>(c.get(1));
             const uint32_t ep = static_cast<uint32_t>(c.get(4));
             if (ep != peers_caps_[from].epoch) { ++dropped_; return; }                // an Ack of an older join of this peer counts for nothing
             last_heard_[from] = now;
             Digest dg, ad;
-            if (!detail::get_digest(c, &dg) || !detail::get_digest(c, &ad) || !c.done() || slot != from) { ++dropped_; return; }
+            if (!detail::get_digest(c, &dg) || !detail::get_digest(c, &ad)) { ++dropped_; return; }
+            const uint8_t flags = payload == 70 ? static_cast<uint8_t>(c.get(1)) : 0;
+            if (!c.done() || slot != from) { ++dropped_; return; }
             if (dg != digest_ || ad != applied_expect_) { fail(State::Failed, Reason::DigestMismatch, from); return; }
             acks_ |= static_cast<uint8_t>(1u << from);
+            ack_flags_[from] = flags;
             rs_.drop(Msg::Propose, from);
             if (acks_ == roster_) state_ = State::Ready;
             break;
@@ -389,6 +395,8 @@ public:
     Id bad_id() const { return bad_id_; }
     uint32_t revision() const { return revision_; }
     uint8_t acks() const { return acks_; }
+    // ENHANCEMENT (test14): the OR of the flags in the Acks of the current revision (kAckFightDrawn: that client's fight was already drawn when it acked)
+    uint8_t ack_flags() const { uint8_t f = 0; for (uint8_t p = 0; p < kMaxRoster; ++p) if ((acks_ & (1u << p)) && p != slot_) f |= ack_flags_[p]; return f; }
     uint8_t hellos() const { return hello_; }
     uint32_t dropped() const { return dropped_; }
     uint32_t anchor() const { return anchor_; }
@@ -412,6 +420,7 @@ private:
     uint64_t session_ = 0, seed_ = 0, deadline_ = 0, now_ = 0;
     uint32_t revision_ = 0, dropped_ = 0, anchor_ = 0;
     uint8_t roster_ = 0, hello_ = 0, acks_ = 0, bad_peer_ = 0;
+    uint8_t ack_flags_[kMaxRoster] = {};   // ENHANCEMENT (test14): each client's Ack flags (valid while its acks_ bit is set)
     bool have_values_ = false, auto_repropose_ = false, restore_failed_ = false, handover_ = false;
     uint64_t next_ka_ = 0;
     std::array<uint64_t, kMaxRoster> last_heard_{};
@@ -460,6 +469,9 @@ public:
         end(State::Cancelled, r);
     }
     void match_ended() { release(); rs_.drop(Msg::Ack); if (!terminal(state_)) state_ = State::Ended; }
+    // ENHANCEMENT (test14, Ranked Match): flags the NEXT Ack carries (kAckFightDrawn: this PC's fight is already drawn). The host decides on them
+    // once, before its Start (jsp_net_game.cpp pump_tick); the client never cancels on its own for that.
+    void set_ack_flags(uint8_t f) { ack_flags_ = f; }
 
     void tick(uint64_t now)
     {
@@ -591,6 +603,7 @@ private:
     {
         std::vector<uint8_t> b; put_header(b, Msg::Ack, session_, revision_);
         wire::put(b, slot_, 1); wire::put(b, epoch_, 4); detail::put_digest(b, digest_); detail::put_digest(b, applied_);
+        if (ack_flags_) wire::put(b, ack_flags_, 1);   // ENHANCEMENT (test14): only when set, so an Ack without flags is byte for byte the old one
         rs_.drop(Msg::Ack);
         rs_.send(tx_, host_, Msg::Ack, std::move(b), now_, cfg_);
     }
@@ -618,6 +631,7 @@ private:
     uint32_t revision_ = 0, dropped_ = 0, anchor_ = 0;
     uint8_t host_ = 0;
     uint32_t epoch_ = 0;
+    uint8_t ack_flags_ = 0;   // ENHANCEMENT (test14)
     bool restore_failed_ = false;
     Id bad_id_ = Id::Rollback;
     Manifest manifest_; Digest digest_{}, applied_{};
