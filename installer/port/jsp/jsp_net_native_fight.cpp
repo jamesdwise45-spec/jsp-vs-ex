@@ -51,6 +51,7 @@
 
 #include "ps3emu/ps3types.h"
 #include "ppu_recomp.h"
+#include "jsp_region.h"   // FIX (EU build, merge of main): the pad take and the queue feed call US 1.00 functions (JSP_US_CODE)
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 #include "jsp_hook_chain.h"
@@ -108,6 +109,9 @@ uint32_t mode_obj()
 // ENHANCEMENT: 0x0F7234 with the queue pop replaced by a local pad read. r3 = the online mode object. Returns the original's code.
 uint32_t take_armed(ppu_context* c, uint32_t mode)
 {
+#if !JSP_US_CODE   // EU: rollback is refused before main() (jsp_net_game.cpp decide_env), so this hook is never installed
+    (void)c; (void)mode; return 1;
+#else
     const uint64_t lr0 = c->lr, cr0 = c->cr, r1 = c->gpr[1];
     // own frame (0x0F7234 makes a 0xA0 one): stdu r1,-0xA0(r1)
     c->gpr[1] = r1 - 0xA0u; vm_write64(c->gpr[1], r1);
@@ -166,6 +170,7 @@ uint32_t take_armed(ppu_context* c, uint32_t mode)
     }
     c->gpr[1] = r1; c->lr = lr0; c->cr = cr0;
     return ret;   // never 6: nothing waits for a queue
+#endif
 }
 
 fn_t g_orig_slot4 = nullptr, g_orig_take = nullptr;
@@ -288,6 +293,9 @@ void sp_counts(uint32_t sp, char* out, size_t n)
 // The 12-byte neutral sample at guest `addr` (as take_armed builds it): buttons 0, sticks 0x56610(f[TOC + 0x61D8]) twice, two bytes each, flags 0.
 void write_neutral(ppu_context* c, uint32_t addr)
 {
+#if !JSP_US_CODE   // EU: never reached (see take_armed); the neutral stick bytes come from a US function
+    (void)c; vm_write32(addr + 0x0u, 0); vm_write32(addr + 0x4u, 0); vm_write32(addr + 0x8u, 0); return;
+#else
     vm_write32(addr + 0x0u, 0);
     for (int k = 0; k < 2; k++) {
         const uint32_t fw = vm_read32(kToc + 0x61D8u); float f; std::memcpy(&f, &fw, 4); c->fpr[1] = f;
@@ -295,6 +303,7 @@ void write_neutral(ppu_context* c, uint32_t addr)
         vm_write8(addr + 4u + 2u * k, (uint8_t)c->gpr[3]); vm_write8(addr + 5u + 2u * k, (uint8_t)c->gpr[3]);
     }
     vm_write32(addr + 0x8u, 0);
+#endif
 }
 
 // Push one neutral sample into queue entry q (0x473704(q + 4, 1, sample, 12), as the receive path 0x4824CC does). 1 = landed (12 bytes copied and
@@ -310,7 +319,11 @@ int feed_neutral(ppu_context* c, uint32_t q)
     const uint32_t buf = (uint32_t)c->gpr[1] + 0x70u;
     write_neutral(c, buf);
     c->gpr[3] = q + 4u; c->gpr[4] = 1; c->gpr[5] = buf; c->gpr[6] = 12;
+#if JSP_US_CODE
     call(c, func_00473704, 0x00482688u);
+#else
+    c->gpr[3] = 0;   // EU: never reached (see take_armed)
+#endif
     const uint32_t len = (uint32_t)c->gpr[3];
     c->gpr[1] = r1;
     return len == 12 && vm_read32(q + 8u) == before + 1u ? 1 : 0;

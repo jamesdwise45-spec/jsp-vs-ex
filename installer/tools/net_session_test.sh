@@ -22,7 +22,7 @@ part="${2:-}"
 if [[ -z "$out" ]]; then out=$(mktemp -d "${TMPDIR:-/tmp}/jsp_net_session_test.XXXXXX"); trap 'rm -rf "$out"' EXIT; fi
 mkdir -p "$out/obj"
 common=(-std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -DGEKKONET_STATIC -DGEKKONET_NO_ASIO -I"$g/include" -I"$port")
-for f in "$g"/src/*.cpp; do   # third-party, unchanged: compiled without warnings
+for f in "$g"/src/*.cpp; do   # third-party (three marked local additions, gekkonet/PIN.md): compiled without warnings
   g++ "${common[@]}" -I"$g/include/private" -I"$g/thirdparty" -w -c "$f" -o "$out/obj/$(basename "$f" .cpp).o"
 done
 g++ "${common[@]}" -c "$port/jsp_net_session.cpp" -o "$out/jsp_net_session.o"

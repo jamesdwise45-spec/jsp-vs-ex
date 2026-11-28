@@ -133,6 +133,19 @@ int main()
         CHECK(jsr::step(st, lost(1000 + jsr::kFailMs, 0, 7)) == Act::WriteOff);   // the write-off is asked again first
         CHECK(jsr::step(st, lost(1000 + jsr::kFailMs + 1, 0, 7)) == Act::Fail);
     }
+    {   // FIX (review of the upstream merge): the stall's handshake Cancel goes out once, only for a running non-bench match whose session failed on a failed frame clock
+        CHECK(jsr::stall_cancel_due(true, false, true, true, false));
+        CHECK(!jsr::stall_cancel_due(true, false, true, true, true));     // already told (the pump thread or the boundary)
+        CHECK(!jsr::stall_cancel_due(false, false, true, true, false));   // not running (armed, ended)
+        CHECK(!jsr::stall_cancel_due(true, true, true, true, false));     // the bench: no peer
+        CHECK(!jsr::stall_cancel_due(true, false, false, true, false));   // the keepalive worker has not failed the session yet
+        CHECK(!jsr::stall_cancel_due(true, false, true, false, false));   // a session failure that is not the frame clock's: the boundary's own end
+        // the per-match flag: the pump thread asks every tick and sends once; the boundary's end then does not send again
+        bool told = false; int sent = 0;
+        for (int tick = 0; tick < 5; tick++) if (jsr::stall_cancel_due(true, false, true, true, told) && !told) { told = true; sent++; }
+        if (!told) { told = true; sent++; }   // the boundary's stall end (exchange) sends only when nobody did
+        CHECK(sent == 1);
+    }
     if (g_fail) { std::printf("stall_rule_test: %d failure(s)\n", g_fail); return 1; }
     std::printf("stall_rule_test: all checks passed\n");
     return 0;

@@ -16,8 +16,9 @@
 // the same end as a vblank the guest never takes.
 // FIX (review of PR 248, the freeze timeout): (1) the no-flip deadline starts when the lockstep clock starts (start()): before the first live flip the
 // last-flip time is 0, and a guest that never flipped at all was never failed. (2) The failure must reach an owner that stays responsive: the flag was
-// consumed only at the tick boundary on the game thread, which a guest stalled for good never reaches. Now the rollback layer's pump thread ends the
-// session as soon as the flag is set (jsp_net_game.cpp pump_tick: the peer is told at once, the keepalive stops answering), and if no flip came for
+// consumed only at the tick boundary on the game thread, which a guest stalled for good never reaches. Now the frame clock posts the session's host abort
+// request as soon as it fails (jsp_host_abort.h) and the session's keepalive worker ends the session (NetSession::fail: the peer sees the disconnect at
+// once, the keepalive stops answering; no guest state is touched off the game thread), and if no flip came for
 // kReleaseMs after the failure the frame clock itself hands the guest back to the normal frame clock (release_due), so the game thread can reach its
 // boundary and end the match locally. Both owners act on the frame clock's own state; nothing waits on the stalled thread.
 #pragma once
@@ -85,5 +86,14 @@ inline Act step(State& st, const Sample& s)
 
 // A flip was taken: the next stall starts from scratch (a write-off that was refused may be asked again for a later flip).
 inline void flip_taken(State& st) { st.shape_since = 0; st.failed = false; st.failed_ms = 0; }
+
+// FIX (review of the upstream merge, finding 2): the frame clock's failure ends the session on the keepalive worker (jsp_host_abort.h), which only
+// disconnects; the peer would see a plain "disconnected". The pump thread (it owns the handshake) sends the handshake Cancel (SessionFailed) once,
+// as soon as a running, non-bench match has a failed session AND a failed frame clock; `told` is per match (cleared at the session start, set by
+// whoever sends it first: this check or the boundary's own end). Pure: stall_rule_test.sh.
+inline bool stall_cancel_due(bool running, bool bench, bool session_failed, bool clock_failed, bool told)
+{
+    return running && !bench && session_failed && clock_failed && !told;
+}
 
 }  // namespace jsr

@@ -52,7 +52,7 @@ J-Stars Victory VS-EX is an unofficial fan port of J-Stars Victory VS+ (PS3) to 
 
 ## Status
 
-> **Pre-release (<!-- version -->0.6.1<!-- /version -->), work in progress.** The default build is the v19 tree, built on ps3recomp v0.19.0 (installer switch `--tree current`).
+> **Pre-release (<!-- version -->0.7.1<!-- /version -->), work in progress.** The default build is the v19 tree, built on ps3recomp v0.19.0 (installer switch `--tree current`).
 
 | What | Result | Measured on |
 |---|---|---|
@@ -87,7 +87,7 @@ Linux and Steam Deck (Proton) are not supported yet. Every detail is in [docs/IN
 
 **Steps**
 
-1. Download `jsp-setup.exe` from the <!-- version -->[0.6.1 pre-release](https://github.com/Tsamiuy/jsp-vs-ex/releases/tag/v0.6.1)<!-- /version -->. A portable zip (<!-- version -->`jsp-0.6.1-portable.zip`<!-- /version -->) is there too. You now have the file.
+1. Download `jsp-setup.exe` from the <!-- version -->[0.7.1 pre-release](https://github.com/Tsamiuy/jsp-vs-ex/releases/tag/v0.7.1)<!-- /version -->. A portable zip (<!-- version -->`jsp-0.7.1-portable.zip`<!-- /version -->) is there too. You now have the file.
 2. Run `jsp-setup.exe`. The setup wizard opens. Windows may warn that the file is not code-signed. To check the download first, compare its SHA-256 with the release page: `SHA256SUMS.txt` for 0.3.0 and earlier, `SHA256SUMS` from 0.4.0 ([how](docs/INSTALL.md#check-your-download)).
 3. Point the wizard at your disc folder and at `EBOOT.elf`. It checks both and names the problem if one is wrong.
 4. Let setup finish. It builds the game on your PC, which takes a while. You see the finish page.
@@ -111,7 +111,7 @@ The full list is in [docs/INSTALL.md](docs/INSTALL.md#what-setup-refuses). If th
 
 ## What goes online and where your data goes
 
-Nothing goes online unless you turn Online Battle on. There is no update check, no crash report and no telemetry. The support bundle is a file on your Desktop that you attach yourself. Saves stay in `%APPDATA%\JSP Fan Revival\hdd0` (a portable install: `hdd0` in the install folder). Details: [installer/README.md](installer/README.md).
+Nothing goes online unless you turn online play on in the Online settings (Port Settings > Online in the game, or the settings window's Online tab). With Netcode set to Delay (the game's own online), the game connects to the re-psn server you chose, and during a match the two PCs also send the fight to each other directly over UDP (peer port 3658 by default), so each player's PC sees the other's IP address (if the direct link fails and the server was started with relay, the fight goes through the server instead). Rollback (experimental) connects to the other player's PC, either by direct IP (one player hosts on a UDP port, the other types the host's address) or through a room on a re-psn server. The re-psn server sees your online name, your IP address and the rooms you create or join. A community server can be chosen in the settings, but this build has no client for one yet, so choosing one keeps the game offline. With rollback over re-psn and Allow relay set to Yes, if the two PCs cannot reach each other directly and the server offers a relay, the match traffic goes through the server. The optional re-psn desktop app (an unticked installer box) sends nothing until you act in it, and the game does not need it ([docs/ONLINE.md](docs/ONLINE.md#the-re-psn-desktop-app-optional)). There is no update check, no crash report and no telemetry. The support bundle is a file on your Desktop that you attach yourself. Saves stay in `%APPDATA%\JSP Fan Revival\hdd0` (a portable install: `hdd0` in the install folder). Details: [installer/README.md](installer/README.md).
 
 <p align="center"><img src="assets/divider-glow.png" width="900" alt=""></p>
 
@@ -125,10 +125,10 @@ Nothing goes online unless you turn Online Battle on. There is no update check, 
 | Keyboard, mouse or controller, with a launcher to rebind keys | [Features: Input](docs/FEATURES.md#input-modes) |
 | A two-page Main Menu (Battle Modes, J-Customize, J-Point Shop, Gallery, Options), on by default | [Features: Main Menu](docs/FEATURES.md#main-menu-pages) |
 | 3v3 Free Battle (three fighters per team, six in the fight), on by default | [Features: 3v3](docs/FEATURES.md#free-battle-3v3) |
-| Training Mode in Free Battle | [Features: Training](docs/FEATURES.md#training-mode) |
+| Training Mode in Free Battle, with a menu for CPU behaviour, position resets and more | [Features: Training](docs/FEATURES.md#training-mode) |
 | Online Battle with rollback netcode (experimental, 2 vs 2, set up by the installer) | [docs/ONLINE.md](docs/ONLINE.md), [player guide](docs/TESTING_ONLINE.md) |
 | Coming soon: spectating and lobbies | [Roadmap, section 4](docs/ROADMAP.md) |
-| Coming soon: more match options (1v1, and 3v3 in other modes) and Training options | [Roadmap, section 3](docs/ROADMAP.md) |
+| Coming soon: more match options (1v1, and 3v3 in other modes) | [Roadmap, section 3](docs/ROADMAP.md) |
 
 <p align="center"><img src="assets/divider-glow.png" width="900" alt=""></p>
 
@@ -138,7 +138,7 @@ Nothing goes online unless you turn Online Battle on. There is no update check, 
 - **PlayStation pads:** DualSense, DualSense Edge and DualShock 4 (v1 and v2), up to four, are read directly over USB or Bluetooth, each as its own player next to Xbox-style pads. This is marked "in progress", because it was only checked against the documented report layout, not on real pads yet. They have no rumble or lightbar.
 - **Other pads:** a pad that only works through DirectInput is not handled by the code. Use the keyboard.
 - **Player 2:** the keyboard or a second controller.
-- **Display:** the picture is 16:9 today. The window, a resolution scale, borderless fullscreen (F11) and graphics options (edge smoothing, shadows, model detail, object draw distance) are in the settings window.
+- **Display:** the picture is 16:9 today. The window, a resolution scale, borderless fullscreen (F11) and graphics options (edge smoothing, sharpening, texture filtering, shadows, model detail, object draw distance) are in the settings window.
 - **Wide monitors:** fullscreen stretches the picture to a monitor of another shape. Wide screens without stretching are planned.
 
 See [Features: Input](docs/FEATURES.md#input-modes), [PlayStation pads](docs/FEATURES.md#dualsense) and [Features: Wide screens](docs/FEATURES.md#wide-screens). Saves, updating and uninstalling: [docs/INSTALL.md](docs/INSTALL.md#saves).
@@ -162,7 +162,7 @@ Heavy fights can drop to about 20 frames per second. The Training freeze after R
 
 More symptoms and the log places: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
-To report a bug, click **Make a support bundle (JSP Fan Revival)** in the Start menu (portable zip: double-click `support-bundle.cmd`). It writes `jsp-support-<time>.zip` on the Desktop. It holds logs and settings as text, never the EBOOT, disc files or saves, and it sends nothing anywhere. Attach it to a [new issue](https://github.com/Tsamiuy/jsp-vs-ex/issues/new/choose) and say which graphics card and CPU you have. The forms are: bug report, performance report, play-test report, feature request, and feedback or question. Never attach game files.
+To report a bug, click **Make a support bundle (JSP Fan Revival)** in the Start menu (portable zip: double-click `support-bundle.cmd`). It writes `jsp-support-<version>-<time>.zip` on the Desktop. It holds logs and settings as text, never the EBOOT, disc files or saves, and it sends nothing anywhere. Attach it to a [new issue](https://github.com/Tsamiuy/jsp-vs-ex/issues/new/choose) and say which graphics card and CPU you have. The forms are: bug report, performance report, play-test report, feature request, and feedback or question. Never attach game files.
 
 <p align="center"><img src="assets/divider-glow.png" width="900" alt=""></p>
 
