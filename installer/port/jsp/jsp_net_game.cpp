@@ -50,6 +50,8 @@ extern "C" int jsp_pick_enabled(void) { return 0; }
 extern "C" int jsp_pick_choose(int) { return 0; }
 extern "C" int jsp_pick_submit(unsigned, unsigned, int, int) { return 0; }
 extern "C" int jsp_net_mesh_players(void) { return 0; }   // ENHANCEMENT (4-player online)
+extern "C" uint32_t jsp_net_build_word(void) { return 0; }   // ENHANCEMENT (online menus, room tag 7943): no rollback build word here
+extern "C" int jsp_net_native_rollback(void) { return 0; }
 #else
 
 #include <atomic>
@@ -3593,5 +3595,10 @@ extern "C" int jsp_net_presence(int* players, int* host)
     *players = g.started_ms && !g.bench ? (int)g.plan.total_players : 0; *host = g.host ? 1 : 0;
     return *players > 0 ? 1 : 0;
 }
+
+// ENHANCEMENT (online menus, room tag, toolkit patch 7943; jsp_online_roomdata.cpp): the build word the room tag carries (the one the rollback
+// pairing compares, mods folded in, once jsp_net_game_install ran; else build_id()) and whether native-room rollback is on. Any thread (written once at install).
+extern "C" uint32_t jsp_net_build_word(void) { return g_net_build ? g_net_build : build_id(); }
+extern "C" int jsp_net_native_rollback(void) { return g_nat.on ? 1 : 0; }
 
 #endif  // JSP_ROLLBACK_BUILD

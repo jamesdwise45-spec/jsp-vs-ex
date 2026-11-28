@@ -52,6 +52,8 @@ def main():
         w(app / "EBOOT.log", "named like an EBOOT\n")
         w(app / "root.sav", "save")
         w(app / "facts.txt", "GPU: Stray Old GPU 12 GB\n")   # an unpacked earlier bundle's facts.txt beside the game
+        w(app / "recent_opponents.txt", "# salt=0123456789abcdef\nv2|RivalName|1v1|5|0123456789abcdef||9\n")   # portable mode: beside the exe
+        w(app / "game/run/recent_opponents.txt.tmp123", "v2|RivalName|1v1|5|0123456789abcdef||9\n")   # an interrupted save
         w(ad / sb.APPDIR / "play_settings.txt", "FULLSCREEN=0\n")
         w(tmp / "Setup Log 2026-01-01 #001.txt", "Log opened\nAppDir: C:\\Program Files\\JSP Fan Revival\n")
         w(tmp / "Setup Log 2026-01-01 #002.txt", "an unrelated installer\n")
@@ -66,6 +68,7 @@ def main():
         # (zip files are closed as soon as they are read: Windows cannot delete an open file when the temp folder goes)
         check(names == want, f"zip lists the expected names (extra {sorted(names - want)}, missing {sorted(want - names)})")
         alltext = b"".join(z.read(n) for n in names).decode()
+        check("RivalName" not in alltext and not any("recent_opponents" in n for n in names), "Recent opponents (other players' names) never go in the zip")
         check("tester42" not in alltext.lower(), "the user name is redacted everywhere")
         check("%USERPROFILE%" in z.read("logs/firstrun-20260101-000000.log").decode(), "the profile path became %USERPROFILE%")
         body = b"".join(z.read(n) for n in names if n != "facts.txt").decode()

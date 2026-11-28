@@ -236,6 +236,7 @@ add_executable(${PROJECT_NAME}
     jsp_lod_lifetime.cpp # verified emitted entries + actual loader-buffer identity
     jsp_roster.cpp # ENHANCEMENT: roster section of mod.json (added fighters on the character select), only with a roster mod
     jsp_discord.cpp    # ENHANCEMENT: Discord Rich Presence and Join/Invite over the local Discord app's IPC pipe (JSP_DISCORD=0 off)
+    jsp_online_roomdata.cpp # ENHANCEMENT: the room tag of this game's rooms and the Rooms page's room list over toolkit patch 7943 (JSP_ROOM_ADVERT=0 / JSP_ROOM_LIST=0 off)
     jsp_mods.cpp       # ENHANCEMENT: the mods folder (mods.txt, JSP_MODS_LIST/JSP_MODS_DIR, JSP_MODS=0 off): virtual CPK archives through toolkit patch 6502
     feat_menu_pages.cpp  # ENHANCEMENT: two-page main menu, on by default (MENU_PAGES=0 off); Battle Modes page with Training Mode and Impossible Mode rows
     feat_3v3.cpp  # ENHANCEMENT: 3v3 Free Battle, on by default with the two-page menu (SIX=0 or MENU_PAGES=0 off); the team size window, 3v3 Character Select, six fighters in the fight
