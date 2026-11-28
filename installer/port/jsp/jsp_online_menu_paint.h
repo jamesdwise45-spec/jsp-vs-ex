@@ -43,8 +43,10 @@ struct PaintCache {
     std::map<std::string, std::pair<float, float>> ink;   // "size|text" -> ink left offset and width (design px)
     std::string blur_key; Canvas blurred;
     float tab_size = 0;   // the tab label size for this font (tab_label_size), 0 = not measured yet
+    jpart::Image pip_gold; const void* pip_src = nullptr;   // the person mark recoloured gold (r3 pips), built once per art
+    jpart::Image rays; const void* rays_src = nullptr;      // the burst as pale light (r3 rooms_empty), built once per art
     int paints = 0, blurs = 0;
-    void clear() { sc.clear(); ink.clear(); blur_key.clear(); blurred = Canvas(); tab_size = 0; }
+    void clear() { sc.clear(); ink.clear(); blur_key.clear(); blurred = Canvas(); tab_size = 0; pip_gold = jpart::Image(); pip_src = nullptr; rays = jpart::Image(); rays_src = nullptr; }
 };
 
 inline constexpr Rgba kOff{ 236, 236, 240 }, kInkC{ 16, 12, 6 }, kGoldTxt{ 255, 214, 72 }, kErrTxt{ 255, 150, 110 };
@@ -62,7 +64,7 @@ public:
     // advance width in design px
     float heavy_w(const std::string& t, float size) const
     {
-        if (heavy_ok()) return r_.jmf->width(t, hscale(size)) / f_.s;
+        if (heavy_ok()) return r_.jmf->width(fold_latin(t), hscale(size)) / f_.s;
         if (body_font()) return body_w(t, 0.72f * size);
         return 0.6f * size * float(t.size());   // no font at all: an estimate (nothing is drawn)
     }
@@ -112,7 +114,7 @@ public:
                                      : jpui::Ramp::flat(col);
             st.rim = rim ? Rgba{ 10, 10, 12, 1.0f } : Rgba{ 0, 0, 0, 0.0f };
             if (shade > 0) { st.shadow = { 0, 0, 0, shade }; st.shadow_dx = 4 * f_.s; st.shadow_dy = 5 * f_.s; st.shadow_blur = 3 * f_.s; }
-            jpui::heavy_text(c_, *r_.jmf, f_.X(x), f_.Y(base), t, hscale(size), st, alpha);
+            jpui::heavy_text(c_, *r_.jmf, f_.X(x), f_.Y(base), fold_latin(t), hscale(size), st, alpha);
         } else if (body_font()) {
             body(t, x, base, 0.72f * size, fill == F_GOLD ? kGoldTxt : fill == F_OFFWHITE ? kOff : col, LEFT_, alpha);
         }
@@ -121,8 +123,8 @@ public:
     const jpart::Font* body_font() const { return r_.art && r_.art->font.ok() && r_.art->font.cap > 0 ? &r_.art->font : nullptr; }
     float body_w(const std::string& t, float cap) const
     {
-        if (const jpart::Font* fo = body_font()) return fo->width(jpui::ascii(t), cap * f_.s / float(fo->cap)) / f_.s;
-        if (heavy_ok()) return r_.jmf->width(t, cap * f_.s / float(r_.jmf->cap)) / f_.s;
+        if (const jpart::Font* fo = body_font()) return fo->width(fold_latin(t), cap * f_.s / float(fo->cap)) / f_.s;
+        if (heavy_ok()) return r_.jmf->width(fold_latin(t), cap * f_.s / float(r_.jmf->cap)) / f_.s;
         return 0.55f * cap * float(t.size());
     }
     // body text, pen at x, baseline at base, cap height `cap` (design px); returns the width
@@ -130,10 +132,10 @@ public:
     {
         const float w = body_w(t, cap);
         if (al == CENTER_) x -= w / 2; else if (al == RIGHT_) x -= w;
-        if (const jpart::Font* fo = body_font()) c_.text(*fo, f_.X(x), f_.Y(base), jpui::ascii(t), cap * f_.s / float(fo->cap), col.r, col.g, col.b, alpha * col.a);
+        if (const jpart::Font* fo = body_font()) c_.text(*fo, f_.X(x), f_.Y(base), fold_latin(t), cap * f_.s / float(fo->cap), col.r, col.g, col.b, alpha * col.a);
         else if (heavy_ok()) {
             jpui::HeavyStyle st; st.fill = jpui::Ramp::flat(col); st.rim = { 0, 0, 0, 0.0f };
-            jpui::heavy_text(c_, *r_.jmf, f_.X(x), f_.Y(base), t, cap * f_.s / float(r_.jmf->cap), st, alpha);
+            jpui::heavy_text(c_, *r_.jmf, f_.X(x), f_.Y(base), fold_latin(t), cap * f_.s / float(r_.jmf->cap), st, alpha);
         }
         return w;
     }
@@ -154,7 +156,7 @@ public:
     }
     std::string fit(const std::string& t, float cap, float width) const
     {
-        return jpui::ellipsize(jpui::ascii(t), width, [&](const std::string& q) { return body_w(q, cap); });
+        return jpui::ellipsize(fold_latin(t), width, [&](const std::string& q) { return body_w(q, cap); });
     }
 
     // ---- shapes (design px in, canvas px out) ------------------------------------------------------------------------------------------
@@ -230,21 +232,37 @@ public:
         const std::string n = ms < 0 ? std::string("--") : "~" + std::to_string(ms);
         const float nx = x + 56 + (big ? 8 : 0);
         const float w = big ? heavy(n, nx, base, 34, F_OFFWHITE) : heavy(n, nx, base, 24, F_FLAT, col);
-        body("ms", nx + w + 4, base, big ? 16 : 14, on_sweep ? Rgba{ 84, 56, 8 } : Rgba{ 170, 170, 180 });
+        body("ms", nx + w + 4 + 0.25f * (big ? 34 : 24), base, big ? 16 : 14, on_sweep ? Rgba{ 84, 56, 8 } : Rgba{ 170, 170, 180 });   // r3 measures the slanted ink
     }
     void pips(float x, float base, int filled, int total, float size = 24)
     {
         if (total > 4) size = 22;
+        const jpart::Image* on = online(jponl::PERSON_ON);
+        if (on && pc_.pip_src != on) {   // r3 pips: the filled mark's grey levels mapped from deep amber to pale gold, its alpha kept
+            pc_.pip_gold = *on; pc_.pip_src = on;
+            for (size_t i = 0; i + 3 < pc_.pip_gold.px.size(); i += 4) {
+                uint8_t* q = &pc_.pip_gold.px[i];
+                const float l = (0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2]) / 255.0f;
+                q[0] = uint8_t(106 + (255 - 106) * l + 0.5f); q[1] = uint8_t(67 + (226 - 67) * l + 0.5f); q[2] = uint8_t(122 * l + 0.5f);
+            }
+        }
         jpui::Tint gold; gold.r = 1.0f; gold.g = 0.86f; gold.b = 0.45f;
-        for (int i = 0; i < total; i++) piece(i < filled ? jponl::PERSON_ON : jponl::PERSON_OFF, x + float(i) * (size - 2), base - size + 2, size, size, 1, i < filled ? gold : jpui::Tint());
+        for (int i = 0; i < total; i++) {
+            const float px = x + float(i) * (size - 2), py = base - size + 2;
+            if (i < filled && on) jpui::image(c_, pc_.pip_gold, f_.X(px), f_.Y(py), f_.L(size), f_.L(size), 1);
+            else piece(i < filled ? jponl::PERSON_ON : jponl::PERSON_OFF, px, py, size, size, 1, i < filled ? gold : jpui::Tint());
+        }
     }
     void caps(const std::string& t, float x, float base, Rgba col = { 156, 156, 168 }, float cap = 15) { body(t, x, base, cap, col); }
-    // a button glyph 40 x 40 (Cross / Circle from the after-match art, Square / Triangle from the online art), else its flat shape
+    // a button glyph 40 x 40, all four from the game's pad_texture (as round 3 draws them; Cross / Circle fall back to the after-match
+    // art's), else its flat shape
     void glyph(int g, float x, float y, float sz = 40)
     {
         const jpart::Image* im = nullptr;
-        if (r_.art && g == G_CROSS && r_.art->pad[jpart::PG_CROSS].ok()) im = &r_.art->pad[jpart::PG_CROSS];
-        if (r_.art && g == G_CIRCLE && r_.art->pad[jpart::PG_CIRCLE].ok()) im = &r_.art->pad[jpart::PG_CIRCLE];
+        if (g == G_CROSS) im = online(jponl::PAD_CROSS);
+        if (g == G_CIRCLE) im = online(jponl::PAD_CIRCLE);
+        if (!im && r_.art && g == G_CROSS && r_.art->pad[jpart::PG_CROSS].ok()) im = &r_.art->pad[jpart::PG_CROSS];
+        if (!im && r_.art && g == G_CIRCLE && r_.art->pad[jpart::PG_CIRCLE].ok()) im = &r_.art->pad[jpart::PG_CIRCLE];
         if (g == G_SQUARE) im = online(jponl::PAD_SQUARE);
         if (g == G_TRIANGLE) im = online(jponl::PAD_TRIANGLE);
         if (im) { jpui::image(c_, *im, f_.X(x), f_.Y(y), f_.L(sz), f_.L(sz), 1); return; }
@@ -305,9 +323,16 @@ public:
     }
     void help(const std::string& t, bool err)
     {
-        if (const jpart::Image* g = online(jponl::GHOST)) {   // the ghost "Online Battle" word at 28 %
-            const float gh = std::min(float(g->h) * 1.1f, kBandH - 8), gw = float(g->w) * gh / float(g->h);
-            jpui::image(c_, *g, f_.X(kW - gw - 56), f_.Y(kBandY + (kBandH - gh) / 2 + 4), f_.L(gw), f_.L(gh), 0.28f);
+        if (const jpart::Image* g = online(jponl::GHOST)) {   // the ghost "Online Battle" word at 28 %, cropped to its ink (r3 help_text)
+            int x0 = g->w, y0 = g->h, x1 = -1, y1 = -1;
+            for (int y = 0; y < g->h; y++)
+                for (int x = 0; x < g->w; x++)
+                    if (g->px[(size_t(y) * g->w + x) * 4 + 3]) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+            if (x1 >= x0 && y1 >= y0) {
+                const float sw = float(x1 - x0 + 1), sh = float(y1 - y0 + 1);
+                const float gh = std::min(sh * 1.1f, kBandH - 8), gw = sw * gh / sh;
+                jpui::image(c_, *g, float(x0), float(y0), sw, sh, f_.X(kW - gw - 56), f_.Y(kBandY + (kBandH - gh) / 2 + 4), f_.L(gw), f_.L(gh), 0.28f);
+            }
         }
         body(fit(t, 24, kW - 216 - 120), 216, kBandY + kBandH / 2 + 11, 24, err ? kErrTxt : Rgba{ 244, 244, 246 });
     }
@@ -411,7 +436,11 @@ public:
                     const float cx = g.notch_cx(int(i));
                     fill(jpui::poly_mask(Contour{ { f_.X(cx - kNotchW / 2), f_.Y(kRuleY - 1) }, { f_.X(cx + kNotchW / 2), f_.Y(kRuleY - 1) }, { f_.X(cx), f_.Y(kRuleY + kNotchH) } },
                                          jpui::clip_of(c_)), jpui::kGold);
-                } else if (t.state == TAB_FOCUSED) heavy(t.label, lx, o.base, ts, F_FLAT, { 255, 255, 255 }, true);
+                } else if (t.state == TAB_FOCUSED) {   // r3: white with its rim and a warm glow round the rim
+                    if (heavy_ok())
+                        glow_of(jpui::jmf_mask(*r_.jmf, f_.X(lx), f_.Y(o.base), t.label, hscale(ts), r_.jmf->planes() ? 2 : 0, jpui::clip_of(c_)), 6, { 255, 230, 140 }, 0.9f);
+                    heavy(t.label, lx, o.base, ts, F_FLAT, { 255, 255, 255 }, true);
+                }
                 else if (t.state == TAB_DISABLED) heavy(t.label, lx, o.base, ts, F_FLAT, { 122, 122, 130 });
                 else heavy(t.label, lx, o.base, ts, F_FLAT, { 232, 232, 236 }, true);
             }
@@ -432,7 +461,7 @@ public:
     static int hero_piece(int h)
     {
         switch (h) { case 1: return jponl::HERO_1; case 2: return jponl::HERO_2; case 3: return jponl::HERO_ONLINE; case 5: return jponl::HERO_5;
-                     case 6: case 7: return jponl::HERO_7; case 8: return jponl::HERO_8; default: return jponl::HERO_2; }
+                     case 6: return jponl::HERO_6; case 7: return jponl::HERO_7; case 8: return jponl::HERO_8; default: return jponl::HERO_2; }
     }
     // a slanted window of hero art (screens.art_window): cover-cropped to the window, fading in from the left over `fade` of its width
     void art_window(int piece_id, const float box[4], const Para& win, float fade, float dim, bool bottom_fade = false)
@@ -520,10 +549,10 @@ public:
             const RoomV& r = rows[k];
             const float b = y0 + float(k) * pitch;
             const bool on = int(k) == sel;
-            if (on) sweep(Para{ edge_x(L, b + 16) + 12, b - 42, sweep_w > 0 ? sweep_w : L.w - 40, 56 });
+            if (on) sweep(Para{ edge_x(L, b + 16) + 12, b - 42, sweep_w > 0 ? sweep_w : L.w - kShear * L.h - 40, 56 });   // r3: top width - 40
             const Rgba col = on ? kInkC : Rgba{ 242, 242, 246 }, sub = on ? Rgba{ 84, 56, 8 } : Rgba{ 164, 164, 174 };
             const float x = text_x(L, b);
-            const std::string nm = jpui::ellipsize(jpui::ascii(r.name), cols.host - 24, [&](const std::string& q) { return heavy_w(q, 28); });
+            const std::string nm = jpui::ellipsize(fold_latin(r.name), cols.host - 24, [&](const std::string& q) { return heavy_w(q, 28); });
             if (on) heavy(nm, x, b, 28, F_FLAT, col); else heavy(nm, x, b, 28, F_OFFWHITE, kOff, true);
             body(fit(r.host, 19, cols.mode - cols.host - 16), x + cols.host, b - 1, 19, sub);
             body(r.mode, x + cols.mode, b - 1, 20, col);
@@ -537,14 +566,17 @@ public:
         caps("ROOM", x, hy); caps("HOST", x + cols.host, hy); caps("MODE", x + cols.mode, hy); caps("PLAYERS", x + cols.players, hy); caps("PING", x + cols.ping, hy);
         rule(text_x(L, hy + 16) - 8, hy + 16, rule_w);
     }
-    void icon_frame(float x, float y, float s = 56)
+    // a player icon (the game's online_room player_icon_000..003) in a slanted black frame with a thin gold rim; no icon art: the person mark
+    void icon_frame(float x, float y, int icon, float s = 56)
     {
         const Para p{ x, y, s + 8, s };
         const Mask m = para_m(p, 6 / s);
         shadow_of(m, 3, 4, 3, 0.6f);
         fill(jpui::poly_mask(jpui::inset(para_c(p, 6 / s), -2 * f_.s), jpui::clip_of(c_)), { 8, 8, 10 });
         fill(m, { 34, 34, 40 });
-        piece(jponl::PERSON_L_ON, x + 4 + s * 0.15f, y + s * 0.08f, s * 0.75f, s * 0.9f);
+        if (const jpart::Image* im = online(jponl::PLAYER_ICON_0 + (icon & 3)))
+            jpui::image(c_, *im, 0, 0, float(im->w), float(im->h), f_.X(x + 4), f_.Y(y), f_.L(s), f_.L(s), 1, jpui::Tint(), &m);
+        else piece(jponl::PERSON_L_ON, x + 4 + s * 0.15f, y + s * 0.08f, s * 0.75f, s * 0.9f);
         jpui::rim(c_, para_c(p, 6 / s), std::max(1.0f, f_.s), { 200, 160, 50 });
     }
 
@@ -594,7 +626,7 @@ public:
             const bool on = int(k) == v.recent_focus;
             if (k) rule(text_x(R, y) - 8, y - 4, 560);
             if (on) sweep(Para{ text_x(R, y + 40) - 16, y + 4, 600, 64 });
-            icon_frame(text_x(R, y + 40), y + 8);
+            icon_frame(text_x(R, y + 40), y + 8, v.recent[k].icon);
             if (on) heavy(v.recent[k].name, text_x(R, b) + 80, b, 28, F_FLAT, { 14, 12, 10 }); else heavy(v.recent[k].name, text_x(R, b) + 80, b, 28, F_OFFWHITE, kOff, true);
             body(v.recent[k].line, text_x(R, b + 28) + 80, b + 28, 17, on ? Rgba{ 80, 50, 6 } : Rgba{ 168, 168, 178 });
         }
@@ -604,6 +636,22 @@ public:
         const Para L = rooms_list_plate(), R = rooms_detail_plate();
         plate(L);
         if (v.rooms.empty()) {   // empty / loading / error (r3.py rooms_empty)
+            if (const jpart::Image* bu = online(jponl::BURST)) {   // the game's burst behind the message: its grey levels x 0.30 as pale light
+                if (pc_.rays_src != bu) {
+                    pc_.rays = *bu; pc_.rays_src = bu;
+                    for (size_t i = 0; i + 3 < pc_.rays.px.size(); i += 4) {
+                        uint8_t* q = &pc_.rays.px[i];
+                        const float l = (0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2]) * 0.30f * (q[3] / 255.0f);
+                        q[0] = 255; q[1] = 236; q[2] = 180; q[3] = uint8_t(std::min(255.0f, l + 0.5f));
+                    }
+                }
+                const Para win{ kM + 6, kTop + 4, 1148, kBot - kTop - 8 };
+                const Mask m = para_m(win);
+                const float bx[4] = { 0.08f, 0.0f, 0.92f, 1.0f };
+                const float sx = bx[0] * bu->w, sw = (bx[2] - bx[0]) * bu->w, sh = float(bu->h);
+                const float dw = f_.L(win.w), dh = f_.L(win.h), k = std::max(dw / sw, dh / sh), vw = dw / k, vh = dh / k;
+                jpui::image(c_, pc_.rays, sx + (sw - vw) / 2, (sh - vh) / 2, vw, vh, f_.X(win.x), f_.Y(win.y), dw, dh, 1, jpui::Tint(), &m);
+            }
             const float cx = 640;
             heavy(v.state_title, cx, kTop + 120, 52, F_GOLD, kOff, true, 0.8f, 1, CENTER_);
             body(v.state_line1, cx, kTop + 176, 22, { 240, 240, 244 }, CENTER_);
@@ -611,7 +659,7 @@ public:
             const float b1 = kTop + 296;
             if (v.empty_focus == 0) sweep(Para{ 336, b1 - 42, 656, 56 }); else sweep(Para{ 352, b1 + 72 - 42, 560, 56 });
             if (v.empty_focus == 0) heavy("Create a Room", 392, b1, 40, F_FLAT, { 14, 12, 10 }); else heavy("Create a Room", 392, b1, 40, F_OFFWHITE, kOff, true);
-            body("1 vs 1 or 2 vs 2, CPU fill", 392 + heavy_w("Create a Room", 40) + 16, b1 - 2, 18, v.empty_focus == 0 ? Rgba{ 70, 44, 6 } : Rgba{ 190, 190, 198 });
+            heavy(v.create_sub, 392 + heavy_w("Create a Room", 40) + 16, b1 - 2, 20, F_FLAT, v.empty_focus == 0 ? Rgba{ 70, 44, 6 } : Rgba{ 190, 190, 198 });
             if (v.empty_focus == 1) heavy("Search again", 408, b1 + 72, 38, F_FLAT, { 14, 12, 10 }); else heavy("Search again", 408, b1 + 72, 38, F_OFFWHITE, kOff, true);
             body("Checks again every 5 s while this page is open.", cx, kBot - 32, 17, { 160, 160, 170 }, CENTER_);
             plate(R);
@@ -634,9 +682,9 @@ public:
         if (!v.has_detail) return;
         const RoomV& d = v.detail;
         const float box[4] = { 0.50f, 0.05f, 0.95f, 0.75f };
-        art_window(jponl::HERO_2, box, Para{ R.x + 296, kTop + 3, R.w - 300, 152 }, 0.65f, 0.6f, true);
+        art_window(jponl::HERO_2, box, Para{ R.x + 296, kTop + 3, R.w - kShear * R.h - 300, 152 }, 0.65f, 0.6f, true);   // r3: top width - 300
         const auto ex = [&](float y) { return text_x(R, y); };
-        heavy(jpui::ellipsize(jpui::ascii(d.name), R.w - 120, [&](const std::string& q) { return heavy_w(q, 40); }), ex(kTop + 64), kTop + 64, 40, F_GOLD, kOff, true, 0.8f);
+        heavy(jpui::ellipsize(fold_latin(d.name), R.w - 120, [&](const std::string& q) { return heavy_w(q, 40); }), ex(kTop + 64), kTop + 64, 40, F_GOLD, kOff, true, 0.8f);
         piece(jponl::HOST, ex(kTop + 112), kTop + 82, 112, 38);
         heavy(d.host, ex(kTop + 112) + 128, kTop + 112, 26, F_OFFWHITE, kOff, true);
         const float cy = kTop + 168;
@@ -705,19 +753,29 @@ public:
         float yy = kTop + 128;
         if (!v.det_opts.empty()) {   // the netcode options, the working choice marked (r3.py settings_netcode)
             yy = kTop + 92;
+            const float top_w = R.w - kShear * R.h;   // r3: the plate's top width - 88 (the box sits inside the slanted edge)
+            std::vector<std::vector<std::string>> all;
+            float total = 0;
             for (const OptV& o : v.det_opts) {
-                std::vector<std::string> lines = wrap(o.text, 18, R.w - 168);
-                if (lines.size() > 2) lines.resize(2);
-                const float hgt = 42 + 24 * float(lines.size());
-                const Para box{ ex(yy + hgt) - 8, yy, R.w - 88, hgt };
+                all.push_back(wrap(o.text, 18, top_w - 136));
+                if (all.back().size() > 2) { all.back().resize(2); all.back()[1] = fit(all.back()[1] + " ...", 18, top_w - 136); }
+                total += 46 + 24 * float(all.back().size()) + 6;
+            }
+            if (yy + total > kBot - 8)   // another font wraps more: one line each, so every option stays on the plate
+                for (size_t i = 0; i < all.size(); i++) if (all[i].size() > 1) all[i] = { fit(v.det_opts[i].text, 18, top_w - 136) };
+            for (size_t oi = 0; oi < v.det_opts.size(); oi++) {
+                const OptV& o = v.det_opts[oi];
+                const std::vector<std::string>& lines = all[oi];
+                const float hgt = 46 + 24 * float(lines.size());
+                const Para box{ ex(yy + hgt) - 8, yy, top_w - 88, hgt };
                 const Contour bc = jpui::para(f_.X(box.x), f_.Y(box.y), f_.L(box.w), f_.L(box.h), kShear);
                 if (o.on) { fill(jpui::poly_mask(bc, jpui::clip_of(c_)), { 255, 214, 60 }, 0.12f); jpui::rim(c_, bc, std::max(1.0f, f_.s), jpui::kGold); }
                 else jpui::rim(c_, bc, std::max(1.0f, f_.s), { 70, 70, 80 });
                 if (o.on) heavy(o.name, ex(yy + 32) + 20, yy + 32, 24, F_GOLD); else heavy(o.name, ex(yy + 32) + 20, yy + 32, 24, F_OFFWHITE, kOff, true);
                 if (o.on) chip("SELECTED", ex(yy + 32) + 20 + heavy_w(o.name, 24) + 16, yy + 30, 0);
-                float ty = yy + 58;
+                float ty = yy + 60;
                 for (const std::string& ln : lines) { body(ln, ex(ty) + 20, ty, 18, o.on ? Rgba{ 220, 220, 228 } : Rgba{ 170, 170, 180 }); ty += 24; }
-                yy += hgt + 8;
+                yy += hgt + 6;
             }
             return;
         }
@@ -727,6 +785,16 @@ public:
         }
         yy += 12;
         for (const auto& fct : v.det_facts) {
+            if (fct.first == "STATUS" && v.det_ms > -2) {   // r3: the meter, "Connected", the figure in gold, the rest
+                caps(fct.first, ex(yy), yy, jpui::kGold); yy += 48;
+                signal(ex(yy), yy - 32, bars_of(v.det_ms), 32);
+                heavy("Connected", ex(yy) + 64, yy, 30, F_OFFWHITE);
+                const std::string n = v.det_ms < 0 ? std::string("--") : "~" + std::to_string(v.det_ms);
+                const float w = heavy(n, ex(yy) + 272, yy, 30, F_FLAT, kGoldTxt);
+                body("ms  " + v.det_rest, ex(yy) + 272 + w + 4 + 0.25f * 30, yy - 1, 18, { 194, 194, 204 });
+                yy += 64;
+                continue;
+            }
             caps(fct.first, ex(yy), yy, jpui::kGold); yy += 40;
             for (const std::string& ln : wrap(fct.second, 21, R.w - 128)) { body(ln, ex(yy), yy, 21, { 236, 236, 240 }); yy += 32; }
             yy += 16;

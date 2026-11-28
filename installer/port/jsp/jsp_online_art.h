@@ -15,11 +15,11 @@
 //   partition_op_progress_ps3.cpk
 //     progress/bg/progress_bg_ALL_m.pak > common_bg_ALL_m.pak > common_bg.srd: comic_up_002, comic_dn_002 (the Online yellow), bg_000, bg_deco_000
 //     progress/title/progress_scene_title_ALL_m.pak > title_bg_ALL_m.pak > title_bg.srd: title_bg_ef_{l,r}_{up,md,dn}, title_bg_side_r
-//     progress/mainmenu/progress_scene_mainmenu_US_m.pak > mainmenu_US_m.pak > main_img_US.srd: main_img_ef_000, main_img_00{1,2,3,5,7,8}, main_chara_001
+//     progress/mainmenu/progress_scene_mainmenu_US_m.pak > mainmenu_US_m.pak > main_img_US.srd: main_img_ef_000, main_img_00{1,2,3,5,6,7,8}, main_chara_001
 //     progress/online/battle/progress_scene_online_battle_US_m.pak >
 //       online_common_set_US_m.pak > online_title_US_m.pak > online_title_US.srd: main_title_bar_000
 //       online_common_set_US_m.pak > online_match_setumei_US_m.pak > match_setumei_US.srd: subtitle_tx_000 (the ghost "Online Battle")
-//       online_room_US_m.pak > online_room_US.srd: pl_000..005 (room plates), host_tx_000, denpa_pl_000, denpa_memori_000..004
+//       online_room_US_m.pak > online_room_US.srd: pl_000..005 (room plates), player_icon_000..003, host_tx_000, denpa_pl_000, denpa_memori_000..004
 //       online_kensaku_kekka_US_m.pak > online_kensaku_kekka_US.srd: human_s_000/001, human_l_000/001
 //       online_room_create_US_m.pak > online_room_create_US.srd: yazirusi_000 (the value arrow)
 //     progress/online/battle/progress_scene_online_battle_ALL_m.pak >
@@ -27,7 +27,7 @@
 //       online_shougou_ALL_m.pak > shougou.srd: 06_sys_l1, 09_sys_r1
 //   partition_op_game_ps3.cpk
 //     game/resident/game_resident_ALL_m.pak > game_window_m.pak > guide.srd: ja_guide_000..002 (the dark legend capsule)
-//     game/resident/game_resident_ALL_m.pak > pad_texture.srd: 04_sys_triangle, 03_sys_square, 01_sys_start
+//     game/resident/game_resident_ALL_m.pak > pad_texture.srd: 04_sys_triangle, 03_sys_square, 01_sys_start, 05_sys_cross, 02_sys_circle
 #ifndef JSP_ONLINE_ART_H
 #define JSP_ONLINE_ART_H
 
@@ -55,6 +55,7 @@ enum Piece {
     PERSON_ON, PERSON_OFF, PERSON_L_ON, PERSON_L_OFF,
     ARROW, PAD_L1, PAD_R1,
     LEGEND_L, LEGEND_M, LEGEND_R, PAD_TRIANGLE, PAD_SQUARE, PAD_START,
+    HERO_6, PLAYER_ICON_0, PLAYER_ICON_1, PLAYER_ICON_2, PLAYER_ICON_3, PAD_CROSS, PAD_CIRCLE,   // round 3 (layout B)
     N_PIECES
 };
 
@@ -87,6 +88,7 @@ inline const std::vector<Spec>& specs()
         { HERO_2, kProgress, MM, "mainmenu_US_m.pak", "main_img_US.srd", "main_img_002.png" },
         { HERO_ONLINE, kProgress, MM, "mainmenu_US_m.pak", "main_img_US.srd", "main_img_003.png" },
         { HERO_5, kProgress, MM, "mainmenu_US_m.pak", "main_img_US.srd", "main_img_005.png" },
+        { HERO_6, kProgress, MM, "mainmenu_US_m.pak", "main_img_US.srd", "main_img_006.png" },
         { HERO_7, kProgress, MM, "mainmenu_US_m.pak", "main_img_US.srd", "main_img_007.png" },
         { HERO_8, kProgress, MM, "mainmenu_US_m.pak", "main_img_US.srd", "main_img_008.png" },
         { CHARA, kProgress, MM, "mainmenu_US_m.pak", "main_img_US.srd", "main_chara_001.png" },
@@ -98,6 +100,10 @@ inline const std::vector<Spec>& specs()
         { ROOM_3, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "pl_003.png" },
         { ROOM_4, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "pl_004.png" },
         { ROOM_5, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "pl_005.png" },
+        { PLAYER_ICON_0, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "player_icon_000.png" },
+        { PLAYER_ICON_1, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "player_icon_001.png" },
+        { PLAYER_ICON_2, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "player_icon_002.png" },
+        { PLAYER_ICON_3, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "player_icon_003.png" },
         { HOST, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "host_tx_000.png" },
         { SIGNAL_PL, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "denpa_pl_000.png" },
         { SIGNAL_0, kProgress, OU, "online_room_US_m.pak", "online_room_US.srd", "denpa_memori_000.png" },
@@ -122,6 +128,8 @@ inline const std::vector<Spec>& specs()
         { PAD_TRIANGLE, kGame, GR, "", "pad_texture.srd", "04_sys_triangle.png" },
         { PAD_SQUARE, kGame, GR, "", "pad_texture.srd", "03_sys_square.png" },
         { PAD_START, kGame, GR, "", "pad_texture.srd", "01_sys_start.png" },
+        { PAD_CROSS, kGame, GR, "", "pad_texture.srd", "05_sys_cross.png" },
+        { PAD_CIRCLE, kGame, GR, "", "pad_texture.srd", "02_sys_circle.png" },
     };
     return s;
 }

@@ -10,6 +10,10 @@
 //   - the painter: every screen painted (no art, no game font) at 1920x1080 and 2560x1080, opaque, the dialog base blurred once.
 // Synthetic data only: no game files; nothing is written unless asked:
 //   online_menu_test --render OUTDIR [--jmf menu_font.jmf]   desk render of every screen to OUTDIR/*.png with PLACEHOLDER art (never the game's)
+//   online_menu_test --render OUTDIR --disc DISC [--jmf ...]  the same with the GAME'S art, read from the player's own disc copy DISC through the
+//     port's loaders (jponl::load_online_art and jpart::load_art over jpart::DirIo on DISC/PS3_GAME/USRDIR/data/PS3), decoded in memory only.
+//     Only composited screenshots are written, and only into a folder that holds a README.txt starting PRIVATE and sits in no git work
+//     tree (the private review folder); anything else is refused before the disc is read.
 #include "../port/jsp/jsp_online_menu_paint.h"
 
 #include <cstdio>
@@ -131,7 +135,7 @@ static jor::RoomList rooms_r3(uint64_t at = 1000)
     jor::Context c; c.own_build = kBuild; c.max_players_setting = 4;
     jor::RoomList L(c);
     jor::WirePage p; p.total = 6;
-    p.rooms = { wroom(6, "Hokage", 3, 4, "2v2", "Hokage Dojo"), wroom(5, "nathost", 1, 2, "1v1", "nathost room"), wroom(4, "Kurosaki_88", 2, 4, "2v2", "Late night scraps"),
+    p.rooms = { wroom(6, "Hokage", 3, 4, "2v2", "Hokage Dojo"), wroom(5, "nathost", 1, 2, "1v1", "nathost's room"), wroom(4, "Kurosaki_88", 2, 4, "2v2", "Late night scraps"),
                 wroom(3, "SaiyanSoul", 2, 4, "2v2", "Friends only"), wroom(2, "Deku_EU", 3, 4, "2v2", "EU evening lobby"), wroom(1, "gintoki_fan", 1, 2, "1v1", "Training partners") };
     L.requested(at); L.apply(p, 0, at);
     return L;
@@ -499,6 +503,13 @@ static void test_misc()
     CHECK(stick_buttons(128, 128, 0) == 0 && stick_buttons(40, 128, 0) == B_LEFT && stick_buttons(250, 10, 0) == (B_RIGHT | B_UP));
     CHECK(stick_buttons(128 + 50, 128, 0) == 0 && stick_buttons(128 + 50, 128, B_RIGHT) == B_RIGHT);   // hysteresis
     CHECK(menu_b_on("1") && !menu_b_on(nullptr) && !menu_b_on("") && !menu_b_on("0") && !menu_b_on("yes") && !menu_b_on("10"));
+    // names in the ASCII-only menu fonts: the apostrophe kept, accents folded, curly quotes straightened, the rest one '?' per character
+    CHECK(fold_latin("nathost's room") == "nathost's room");
+    CHECK(fold_latin("Jos\xC3\xA9 \xC3\x91\xC3\xBA\xC3\xB1" "ez") == "Jose Nunez");               // José Ñúñez
+    CHECK(fold_latin("Bj\xC3\xB6rn \xC5\x81\xC3\xB3" "d\xC5\xBA") == "Bjorn Lodz");                // Björn Łódź
+    CHECK(fold_latin("nathost\xE2\x80\x99s \xE2\x80\x9C" "den\xE2\x80\x9D \xE2\x80\x94 ok\xE2\x80\xA6") == "nathost's \"den\" - ok...");
+    CHECK(fold_latin("\xE6\x9D\xB1\xE4\xBA\xAC x") == "?? x" && fold_latin("\xF0\x9F\x98\x80!") == "?!");   // CJK, an emoji
+    CHECK(fold_latin("a\xC3") == "a?" && fold_latin("\x80z") == "?z" && fold_latin("tab\there") == "tab?here");   // cut, stray, control
     // the hub opens only with the switch on, on the main list's Online Battle row, on a Cross press, when no hand-off is driving the menus
     CHECK(open_hub_now(true, true, true, 4, true, false));
     CHECK(!open_hub_now(false, true, true, 4, true, false));   // switch off: the game's own Online Battle, untouched
@@ -623,29 +634,65 @@ static bool write_png(const std::string& path, int w, int h, const std::vector<u
     chunk("IHDR", ihdr); chunk("IDAT", z); chunk("IEND", {});
     return std::fclose(fp) == 0;
 }
-static int render(const std::string& out, const char* jmf_path)
+// The disc render writes only into a private folder: it must hold a README.txt whose first line starts PRIVATE, and must not sit inside a
+// git work tree (no .git in it or in any parent).
+static bool private_out(const std::string& out, std::string& why)
 {
+    std::string d = out;
+    for (char& ch : d) if (ch == '\\') ch = '/';
+    while (d.size() > 1 && d.back() == '/') d.pop_back();
+    FILE* r = std::fopen((d + "/README.txt").c_str(), "rb");
+    if (!r) { why = d + "/README.txt missing (the private folder's marker)"; return false; }
+    char first[64] = {}; const size_t n = std::fread(first, 1, sizeof first - 1, r); std::fclose(r);
+    if (n < 7 || std::strncmp(first, "PRIVATE", 7) != 0) { why = d + "/README.txt does not start with PRIVATE"; return false; }
+    for (std::string up = d;;) {
+        FILE* g = std::fopen((up + "/.git/HEAD").c_str(), "rb");
+        if (!g) g = std::fopen((up + "/.git").c_str(), "rb");
+        if (g) { std::fclose(g); why = up + " is in a git work tree"; return false; }
+        const size_t k = up.find_last_of('/');
+        if (k == std::string::npos || k == 0 || (k == 2 && up[1] == ':')) break;
+        up.resize(k);
+    }
+    return true;
+}
+static int render(const std::string& out, const char* jmf_path, const char* disc)
+{
+    std::string pwhy;
+    if (disc && !private_out(out, pwhy)) { std::printf("refused: %s; game art is rendered only into the private review folder\n", pwhy.c_str()); return 2; }
     jpui::Jmf real; std::string why;
     const bool have = jmf_path && jpui::jmf_load(jmf_path, real, &why);
     if (jmf_path && !have) std::printf("menu font %s not read (%s): the synthetic font is used\n", jmf_path, why.c_str());
     const jpui::Jmf synth = synth_jmf();
     const jpui::Jmf& font = have ? real : synth;
-    const jponl::OnlineArt art = placeholder_art();
-    if (have) test_margins(&real);
+    jponl::OnlineArt art = placeholder_art();
+    jpart::Art after;
+    if (disc) {   // the game's path: the disc copy's data folder and the loaders the port runs on its worker
+        jpart::DirIo io(std::string(disc) + "/PS3_GAME/USRDIR/data/PS3");
+        std::vector<std::string> log;
+        art = jponl::load_online_art(io, log);
+        after = jpart::load_art(io, log);
+        for (const std::string& l : log) std::printf("log: %s\n", l.c_str());
+        std::printf("online art %d of %d pieces; missing:", art.count(), int(jponl::N_PIECES));
+        for (int p = 0; p < jponl::N_PIECES; p++) if (!art.has(p)) std::printf(" %s", jponl::piece_name(p));
+        std::printf("\nafter-match art: font %s, cross %s, circle %s, busy %s\n", after.font.ok() ? "yes" : "NO", after.pad[jpart::PG_CROSS].ok() ? "yes" : "NO",
+                    after.pad[jpart::PG_CIRCLE].ok() ? "yes" : "NO", after.busy.ok() ? "yes" : "NO");
+        for (int p = 0; p < jponl::N_PIECES; p++) if (art.has(p)) std::printf("  %-22s %4dx%d\n", jponl::piece_name(p), art.im[p].w, art.im[p].h);
+    }
+    if (have) { std::printf("menu font: %d glyphs from 0x%02X, cap %d, planes %d\n", real.count, real.first, real.cap, real.nst); test_margins(&real); }
     std::vector<std::pair<int, int>> sizes = { { 1920, 1080 }, { 2560, 1080 } };
     for (auto sz : sizes) {
         jpui::BackdropOpts o; o.w = sz.first; o.h = sz.second;
         const jpui::Canvas bc = jpui::compose_backdrop(&art, o);
         jpui::BackdropPage page; page.w = bc.w; page.h = bc.h; jpui::to_rgba(bc, page.pic);
         for (const auto& sv : screens(sz.first, sz.second)) {
-            if (sz.first == 2560 && sv.first != "hub_play") continue;
+            if (!disc && sz.first == 2560 && sv.first != "hub_play") continue;
             Canvas c; c.make(sz.first, sz.second);
-            PaintCache pc; Res r; r.jmf = &font; r.online = &art; r.page = &page;
+            PaintCache pc; Res r; r.jmf = &font; r.online = &art; r.page = &page; if (disc) r.art = &after;
             Painter P(c, r, pc);
             const auto t0 = std::chrono::steady_clock::now();
             P.paint(sv.second);
             const Rect b = busy_rect(sv.second, c.w, c.h);
-            if (b.w) { Canvas bz; bz.make(b.w, b.h); paint_busy(bz, 2, nullptr); jpui::blit(c, bz, b.x, b.y); }
+            if (b.w) { Canvas bz; bz.make(b.w, b.h); paint_busy(bz, 2, disc ? &after : nullptr); jpui::blit(c, bz, b.x, b.y); }
             const double ms = jpui::ms_since(t0);
             std::vector<uint8_t> rgba; c.straight(rgba);
             const std::string fn = out + "/" + sv.first + (sz.first == 2560 ? "_21x9" : "") + ".png";
@@ -658,7 +705,15 @@ static int render(const std::string& out, const char* jmf_path)
 int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc >= 3 && !std::strcmp(argv[1], "--render")) return render(argv[2], argc >= 5 && !std::strcmp(argv[3], "--jmf") ? argv[4] : nullptr);
+    if (argc >= 3 && !std::strcmp(argv[1], "--render")) {
+        const char* jmf = nullptr; const char* disc = nullptr;
+        for (int i = 3; i < argc; i += 2) {
+            if (i + 1 < argc && !std::strcmp(argv[i], "--jmf")) jmf = argv[i + 1];
+            else if (i + 1 < argc && !std::strcmp(argv[i], "--disc")) disc = argv[i + 1];
+            else { std::printf("unknown option %s\n", argv[i]); return 2; }
+        }
+        return render(argv[2], jmf, disc);
+    }
     test_layout(); test_margins(nullptr); test_flow_hub(); test_flow_quick(); test_flow_rooms(); test_flow_code(); test_settings(); test_misc(); test_paint();
     if (fails) { std::printf("online_menu_test: %d FAILED\n", fails); return 1; }
     std::printf("online_menu_test: all passed\n");

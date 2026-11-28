@@ -145,7 +145,7 @@ struct TabV { std::string label; int state = TAB_INACTIVE; };
 struct LegendV { int glyph = G_CROSS; std::string word; };
 struct ChipV { std::string text; int kind = 0; };   // 0 gold, 1 dark, 2 off (grey)
 struct TileV { std::string name, sub; std::vector<ChipV> chips; int hero = 0; float box[4] = { 0, 0, 1, 1 }; };
-struct RecentV { std::string name, line, chip; bool won = false; };
+struct RecentV { std::string name, line, chip; bool won = false; int icon = 0; };
 struct RoomV { std::string name, host, mode, netcode, version; int n = 0, max = 0, ms = -1, rb = 0; };
 struct RowV { std::string label, value; bool cycles = false, sep = false; };
 struct OptV { std::string name, text; bool on = false; };
@@ -159,12 +159,13 @@ struct PageView {
     std::vector<TileV> tiles; int tile_focus = -1;
     bool recent_on = false; std::vector<RecentV> recent; int recent_focus = -1;
     // hub Rooms tab and the Rooms page
-    std::vector<RoomV> rooms; int room_sel = -1; int side_focus = -1, empty_focus = -1;
+    std::vector<RoomV> rooms; int room_sel = -1; int side_focus = -1, empty_focus = -1; std::string create_sub;   // what Create makes (offer_mode)
     std::string rooms_note, rooms_foot, state_title, state_line1, state_line2;
     RoomV detail; bool has_detail = false;
     // Online Settings
     std::vector<RowV> rows; int row_sel = -1; bool picking = false; int pick_pos = 0;
     std::string det_head; std::vector<std::string> det_text; std::vector<std::pair<std::string, std::string>> det_facts; std::vector<OptV> det_opts;
+    int det_ms = -2; std::string det_rest;   // STATUS when connected (r3: bars, "Connected", the figure, the rest); -2 = the plain line
     // Join with Code
     std::string code; int code_pos = 0;
     DialogV dlg;
@@ -477,12 +478,13 @@ inline std::string PageView::key() const
     for (const RecentV& r : recent) { add(r.name); add(r.line); add(r.chip); }
     num(recent_focus);
     for (const RoomV& r : rooms) { add(r.name); add(r.host); add(r.mode); num(r.n); num(r.max); num(r.ms); num(r.rb); }
-    num(room_sel); num(side_focus); num(empty_focus); add(rooms_note); add(rooms_foot); add(state_title); add(state_line1); add(state_line2);
+    num(room_sel); num(side_focus); num(empty_focus); add(create_sub); add(rooms_note); add(rooms_foot); add(state_title); add(state_line1); add(state_line2);
     num(has_detail); add(detail.name); add(detail.host); add(detail.netcode); add(detail.version); num(detail.ms);
     for (const RowV& r : rows) { add(r.label); add(r.value); num(r.cycles); num(r.sep); }
     num(row_sel); num(picking); num(pick_pos); add(det_head);
     for (const std::string& s : det_text) add(s);
     for (const auto& f : det_facts) { add(f.first); add(f.second); }
+    num(det_ms); add(det_rest);
     for (const OptV& o : det_opts) { add(o.name); num(o.on); }
     add(code); num(code_pos);
     num(dlg.kind); add(dlg.title); add(dlg.line1); add(dlg.line2); add(dlg.small); add(dlg.timer); num(dlg.focus);
@@ -490,6 +492,38 @@ inline std::string PageView::key() const
     return k;
 }
 
+// Names and room names in the menu fonts: both fonts (the game's system font and menu_font.jmf) hold printable ASCII only, so UTF-8 is
+// folded to it: Latin-1 and Latin Extended-A letters lose their accents (Jose Nunez, Bjorn, Lodz), curly quotes and dashes become ' " -,
+// an ellipsis "...", anything else (CJK, emoji) one '?'. The apostrophe is in both fonts and stays.
+inline std::string fold_latin(const std::string& s)
+{
+    static const char* const l1 = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";   // U+00C0..U+00FF
+    static const char* const xa = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiJjJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOo"
+                                  "RrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";                         // U+0100..U+017F
+    std::string o;
+    o.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) { o += c >= 0x20 && c < 0x7F ? char(c) : '?'; i++; continue; }
+        int n = c >= 0xF0 && c < 0xF8 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+        uint32_t cp = n == 3 ? c & 0x07u : n == 2 ? c & 0x0Fu : c & 0x1Fu;
+        size_t j = i + 1;
+        for (int k = 0; k < n && j < s.size() && ((unsigned char)s[j] & 0xC0) == 0x80; k++, j++) cp = (cp << 6) | ((unsigned char)s[j] & 0x3Fu);
+        if (n == 0 || j - i != size_t(n) + 1) { o += '?'; i = j; continue; }   // a stray or cut sequence: one '?'
+        i = j;
+        if (cp >= 0xC0 && cp <= 0xFF) o += l1[cp - 0xC0];
+        else if (cp >= 0x100 && cp <= 0x17F) o += xa[cp - 0x100];
+        else if (cp == 0x2018 || cp == 0x2019 || cp == 0x2032) o += '\'';
+        else if (cp == 0x201C || cp == 0x201D) o += '"';
+        else if (cp >= 0x2010 && cp <= 0x2015) o += '-';
+        else if (cp == 0x2026) o += "...";
+        else if (cp == 0xA0 || cp == 0x3000) o += ' ';
+        else o += '?';
+    }
+    return o;
+}
+// which of the game's four player icons a name shows (stable per name; the store keeps no icon)
+inline int icon_of(const std::string& name) { uint32_t h = 2166136261u; for (unsigned char ch : name) h = (h ^ ch) * 16777619u; return int(h >> 7) & 3; }
 inline std::string ms_text(int ms) { return ms < 0 ? std::string("--") : std::to_string(ms); }
 inline RoomV room_view(const jor::RoomEntry& e, int rtt)
 {
@@ -529,8 +563,12 @@ inline PageView Flow::view(int w, int h) const
             v.tiles = { q, r, c, d };
             v.tile_focus = zone == Z_MAIN ? tile : -1;
             v.recent_on = snap.recent_on;
+            int used = 0;   // the visible rows show different icons where they can (four icons, four rows)
             for (size_t i = 0; i < snap.recent.size() && i < size_t(kRecentRows); i++) {
                 RecentV rv; rv.name = snap.recent[i].name; rv.line = snap.recent[i].mode + "   |   " + snap.recent[i].when;
+                rv.icon = icon_of(rv.name);
+                for (int k = 0; k < 4 && (used >> rv.icon & 1); k++) rv.icon = (rv.icon + 1) & 3;
+                used |= 1 << rv.icon;
                 v.recent.push_back(rv);
             }
             v.recent_focus = zone == Z_SIDE ? recent_sel : -1;
@@ -567,6 +605,7 @@ inline PageView Flow::view(int w, int h) const
             v.help = !snap.list_on ? "The room list is off (JSP_ROOM_LIST=0)." : "No rooms yet. Make one: friends see it here and on Discord.";
             v.legend = { { G_CROSS, "Confirm" }, { G_CIRCLE, "Back" }, { G_TRIANGLE, "Refresh" } };
             v.empty_focus = empty_btn;
+            v.create_sub = snap.offer_mode == 1 ? "1 vs 1" : "2 vs 2, CPU fill";
             if (!L.has_data() && !L.error().empty()) { v.state_title = "Can't reach re-psn"; v.state_line1 = L.error(); v.state_line2 = "Try again with Triangle, or check Online Settings."; }
             else if (!L.has_data()) { v.state_title = "Looking for rooms..."; v.state_line1 = "Asking the server for its room list."; }
             else { v.state_title = "No open rooms yet"; v.state_line1 = "Nobody has opened a room on re-psn in the last few minutes."; v.state_line2 = "Make one now: it shows here and on your Discord profile."; }
@@ -605,6 +644,7 @@ inline PageView Flow::view(int w, int h) const
             const int ms = snap.rtt;
             v.det_facts.push_back({ "STATUS", !snap.list_on ? "Room list off" : L.has_data() ? "Connected  |  ~" + ms_text(ms) + " ms  |  " + std::to_string(std::max(open_n, 0)) + " rooms open"
                                                 : !L.error().empty() ? "Not reached: " + L.error() : "Not checked yet: Test connection" });
+            if (snap.list_on && L.has_data()) { v.det_ms = ms; v.det_rest = "|  " + std::to_string(std::max(open_n, 0)) + " rooms open"; }
             v.det_facts.push_back({ "ADDRESS", snap.server.empty() ? std::string("(no server set)") : snap.server });
         } else if (set.tab == ST_NETCODE) {
             v.help = set.editing() ? "Up / Down: digit   Left / Right: place" : "Rollback feels like offline play. Use Delay only if a fight keeps stuttering.";
@@ -612,7 +652,7 @@ inline PageView Flow::view(int w, int h) const
             const int nc = set.m.nc;
             v.det_opts = { { "Online Battle + rollback", "The game's own rooms; rollback runs the fight, so your inputs show at once.", nc == jpno::NC_NATIVE },
                            { "Delay", "The game's own netcode, as on PS3: both PCs wait a few frames.", nc == jpno::NC_DELAY },
-                           { "Rollback, start-up link", "A direct link set here (port or address), made at start.", nc == jpno::NC_ROLLBACK },
+                           { "Rollback, start-up link", "A direct link (port or address), made at start.", nc == jpno::NC_ROLLBACK },
                            { "Off", "No online play.", nc == jpno::NC_OFF } };
         } else if (set.tab == ST_DISCORD) {
             v.help = "Discord shows your screen and lets friends join your room.";
