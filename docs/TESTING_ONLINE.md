@@ -143,3 +143,12 @@ Host: `JSP_ONLINE_MODE=1v1`, `JSP_1V1_TRACE=1`, `JSP_NATIVE_TRACE=1`. Joiner: th
    - Both logs must show the same mode for every fight, or `[net] 1v1 check ... REFUSED` on at least one PC. Record the Cross-to-builder
      time on each PC; the hold (kHoldMs) is 5 s.
 5. Defaults (`JSP_ONLINE_MODE` unset): 2 vs 2 with 4 fighters, no `waits` lines, and Leave room with Circle then Cross works.
+6. The start gate's assumptions (review 2; record each answer in ONE-VS-ONE.md):
+   - Does "Go to battle" open a confirm box? If yes, which Cross starts the fight: the one on the main page or the one in the box?
+   - Is the start Cross pressed while the room's main page 0x00290FF4 runs (`JSP_NATIVE_TRACE=1`: its update in the last 500 ms)? Does
+     0x00290FF4 keep running under the Leave-room box (if not, the 10 s Circle exemption can go)?
+   - On each PC, the time from the host's Cross to that PC's last room frame (0x00292090) before the loading. The joiner's must stay well
+     under 2.4 s (5 s hold - 2 s fresh ack - 0.5 s late ack - trips).
+7. Quick rematch: with `JSP_ROLLBACK_PICK=1`, press READY at once after a 1 vs 1 match, 5 times. No `1v1 check ... REFUSED`; a
+   `the last build is match N's ... reported again` line is fine.
+8. Traffic at the defaults: with `JSP_ONLINE_MODE` unset, the 'O' messages stop after the first answer, and none are sent during a fight.

@@ -73,6 +73,8 @@ extern "C" {
 #endif
 int jsp_online_1v1_applied(void);      // 1: this PC would build 1 vs 1 now (lock-free mirror of the link's agreement; the builder uses its fight latch)
 int jsp_online_1v1_block_start(void);  // 1: the host's "Go to battle" Cross must wait (not confirmed yet, a 1 vs 1 link still planning, or the cooldown)
+int jsp_online_1v1_block_kind(void);   // FIX (review 2, 1): 0 no block, 1 only the open link's own wait (both links open: the start check
+                                       // catches a mismatch), 2 a hard block (the cooldown after a 1 vs 1 link closed, or a 1 vs 1 link still planning)
 int jsp_online_1v1_role(void);         // 0 no 2-player native link, 1 host, 2 joiner
 int jsp_online_1v1_room_mode(void);    // the mode this PC offers as host (lane G / L's room tag): the open link's fixed offer, else JSP_ONLINE_MODE; 1 or 2
 int jsp_online_1v1_fight_mode(void);   // 1 = this PC would build 1 vs 1 now, 2 = 2 vs 2 (the default, also with no link)
@@ -109,8 +111,10 @@ inline constexpr uint64_t kHoldMs = 5000;      // J: the joiner's 1v1 after the 
 inline constexpr uint64_t kCooldownMs = kHoldMs + 4000;   // a host that offered 1v1 cannot start this long after its link closed
 inline constexpr uint64_t kGiveUpMs = 15000;   // the start waited this long: the glue closes the link, the room plays 2 vs 2
 inline constexpr uint64_t kLatchMs = 10000;    // the host's Cross latch counts when its last room frame came at most this long after it
+inline constexpr uint64_t kAckLateMs = kResendMs;   // J: an offer is acked only this soon after it came (FIX review 2: not after a quiet match)
 static_assert(kTag != 'P' && kTag != 'C' && kTag != 'J', "the link's other first bytes (menu 'P' / 'C', handshake 'J')");
 static_assert(kCooldownMs >= kHoldMs + 3000, "the cooldown outlasts the joiner's hold with a margin");
+static_assert(kFreshMs + kAckLateMs + 2000 <= kHoldMs, "a fresh ack leaves the joiner's hold 2 s for the start's trips");
 
 struct Msg { uint32_t session = 0; uint16_t rev = 0; Mode mode = TWO; bool ack = false, off = false; };
 struct Report { uint32_t session = 0; uint32_t match = 0; Mode mode = TWO; };
@@ -168,7 +172,7 @@ public:
         open_ = session != 0; session_ = session; host_ = host; self_on_ = self_on;
         choice_ = TWO; rev_ = 1; acked_rev_ = 0; acked_mode_ = TWO; peer_off_ = false; ever_one_ = false;
         held_rev_ = 0; held_mode_ = TWO; dirty_ = true; next_ = now; acks_ = 0; ack_ms_ = 0; offer_ms_ = 0;
-        own_ok_ = false; own_ = Report(); peer_ok_ = false; peer_ = Report(); rep_next_ = now;
+        own_ok_ = false; own_ = Report(); peer_ok_ = false; peer_ = Report(); rep_next_ = now; started_ = false;
     }
     // The link is gone. Both keep the agreed mode for kHoldMs (the joiner: from the host's last message); a host that offered 1 vs 1 on it
     // cannot start until now + kCooldownMs.
@@ -209,12 +213,13 @@ public:
         return true;
     }
     bool receive_bytes(const uint8_t* d, size_t n, uint64_t now) { Msg m; return decode(d, n, &m) && receive(m, now); }
-    // The message to send now, if any. Host: at once after a change, else every kResendMs. Joiner: one ack per host message.
+    // The message to send now, if any. Host: at once after a change, else every kResendMs (FIX review 2, 4: a 2 vs 2 offer only until its
+    // first ack; the joiner's 2 vs 2 never expires). Joiner: one ack per host message.
     bool take(uint64_t now, Msg* out)
     {
         if (!open_) return false;
         if (host_) {
-            if (!dirty_ && now < next_) return false;
+            if (!dirty_ && (now < next_ || (choice_ == TWO && acked_rev_ == rev_))) return false;
             dirty_ = false; next_ = now + kResendMs;
             Msg m; m.session = session_; m.rev = rev_; m.mode = choice_; m.off = !self_on_;
             *out = m;
@@ -222,39 +227,58 @@ public:
         }
         if (!dirty_ || !held_rev_) return false;
         dirty_ = false;
+        // FIX (review 2, found by the sim): an ack held back (a rollback match sends nothing) is dropped once the offer is kAckLateMs old: the
+        // host's fresh ack must mean the joiner's hold is fresh too (the host sends the offer again)
+        if (now >= offer_ms_ + kAckLateMs) return false;
         Msg m; m.session = session_; m.rev = held_rev_; m.mode = held_mode_; m.ack = true; m.off = !self_on_;
         *out = m;
         return true;
     }
     // The mode this PC would build now (the latch takes it at the start, see FightLatch).
+    // FIX (review 2, 1 and 3): an open link answers alone, never with an older link's keep (the host with no ack yet: 2 vs 2); the host's 1 vs 1
+    // needs an ack at most kHoldMs old (the joiner's own hold), so a room-frame latch long after the last ack is 2 vs 2 on both PCs.
     Mode applied(uint64_t now) const
     {
-        if (open_ && self_on_) {
-            if (host_ && acked_rev_) return choice_ == ONE && acked_rev_ == rev_ && acked_mode_ == ONE && !peer_off_ ? ONE : TWO;
-            if (!host_ && held_rev_ && now < offer_ms_ + kHoldMs) return held_mode_;
+        if (open_) {
+            if (!self_on_) return TWO;
+            if (host_) return choice_ == ONE && acked_rev_ && acked_rev_ == rev_ && acked_mode_ == ONE && !peer_off_ && now <= ack_ms_ + kHoldMs ? ONE : TWO;
+            return held_rev_ && held_mode_ == ONE && now < offer_ms_ + kHoldMs ? ONE : TWO;
         }
         return now < keep_until_ ? keep_mode_ : TWO;
     }
-    // When a 1 vs 1 of applied(now) ends by itself (0: it does not, or it is 2 vs 2): for the lock-free mirror of the glue.
+    // When a 1 vs 1 of applied(now) ends by itself (0: it is 2 vs 2): for the lock-free mirror of the glue (1 vs 1 while now < this).
     uint64_t applied_until(uint64_t now) const
     {
         if (applied(now) != ONE) return 0;
-        if (open_ && self_on_ && host_ && acked_rev_) return 0;
-        if (open_ && self_on_ && !host_ && held_rev_ && now < offer_ms_ + kHoldMs) return offer_ms_ + kHoldMs;
+        if (open_) return host_ ? ack_ms_ + kHoldMs + 1 : offer_ms_ + kHoldMs;
         return keep_until_;
     }
     // Host: the start must wait (1 vs 1 offered on this link and the current rev not acked or no ack for kFreshMs, or the cooldown).
     bool block_start(uint64_t now) const { return now < cool_until_ || link_block(now); }
     // The part of the block the link itself causes (not the cooldown): what the give-up timer watches.
     bool link_block(uint64_t now) const { return open_ && host_ && ever_one_ && (acked_rev_ != rev_ || now > ack_ms_ + kFreshMs); }
+    // FIX (review 2, 1): the cooldown alone (no link to check a fight against): the start gate holds every Cross then.
+    bool hard_block(uint64_t now) const { return now < cool_until_; }
     // ---- the built reports (both roles) ----
-    void set_built(uint32_t match, Mode m, uint64_t now) { if (!open_) return; own_ok_ = true; own_.session = session_; own_.match = match; own_.mode = m; rep_next_ = now; }
+    // FIX (review 2, 4): a report is sent (every kResendMs) only from its build to this PC's next session start (mark_started), never in a fight.
+    void set_built(uint32_t match, Mode m, uint64_t now) { if (!open_) return; own_ok_ = true; started_ = false; own_.session = session_; own_.match = match; own_.mode = m; rep_next_ = now; }
     bool take_report(uint64_t now, Report* out)
     {
-        if (!open_ || !own_ok_ || now < rep_next_) return false;
+        if (!open_ || !own_ok_ || started_ || now < rep_next_) return false;
         rep_next_ = now + kResendMs; *out = own_;
         return true;
     }
+    // FIX (review 2, 2): match k was armed. A build no session start has used yet belongs to that match (the builder can run before the arm:
+    // the pick's quick READY), so it is relabelled and sent again at once. true = relabelled.
+    bool relabel(uint32_t match, uint64_t now)
+    {
+        if (!open_ || !own_ok_ || started_ || own_.match == match) return false;
+        own_.match = match; rep_next_ = now;
+        return true;
+    }
+    // This PC's session start ran its check (started or refused): the report's job is done.
+    void mark_started() { started_ = true; }
+    bool report_pending() const { return open_ && own_ok_ && !started_; }
     bool receive_report(const Report& r)
     {
         if (!open_ || r.session != session_) return false;
@@ -282,7 +306,7 @@ private:
     Mode choice_ = TWO, acked_mode_ = TWO, held_mode_ = TWO, keep_mode_ = TWO;
     uint16_t rev_ = 1, acked_rev_ = 0, held_rev_ = 0;
     uint64_t next_ = 0, cool_until_ = 0, ack_ms_ = 0, offer_ms_ = 0, keep_until_ = 0, rep_next_ = 0;
-    bool own_ok_ = false, peer_ok_ = false;
+    bool own_ok_ = false, peer_ok_ = false, started_ = false;
     Report own_, peer_;
 };
 
@@ -295,16 +319,28 @@ public:
     void room(Mode m, uint64_t now) { room_ = m; room_ms_ = now; has_room_ = true; }
     Mode take(bool host, Mode now_mode)
     {
-        Mode r = now_mode;
-        if (host && has_cross_ && (!has_room_ || room_ms_ <= cross_ms_ + kLatchMs)) r = cross_;
-        else if (has_room_) r = room_;
+        const Mode r = pending(host, now_mode);
         has_cross_ = has_room_ = false;
+        last_ = r; has_last_ = true;
         return r;
     }
+    // FIX (review 2, 5): this fight's mode without taking it: what take() would give while a latch is pending (in the loading scene before the
+    // builder), else what the last take() gave (after it), else `now_mode`. The loading-scene pick write uses it, never the live mode.
+    Mode fight(bool host, Mode now_mode) const
+    {
+        if (has_cross_ || has_room_) return pending(host, now_mode);
+        return has_last_ ? last_ : now_mode;
+    }
 private:
-    Mode cross_ = TWO, room_ = TWO;
+    Mode pending(bool host, Mode now_mode) const
+    {
+        if (host && has_cross_ && (!has_room_ || room_ms_ <= cross_ms_ + kLatchMs)) return cross_;
+        if (has_room_) return room_;
+        return now_mode;
+    }
+    Mode cross_ = TWO, room_ = TWO, last_ = TWO;
     uint64_t cross_ms_ = 0, room_ms_ = 0;
-    bool has_cross_ = false, has_room_ = false;
+    bool has_cross_ = false, has_room_ = false, has_last_ = false;
 };
 
 // The required check at the rollback session start: nullptr = start, else the refusal's text (it starts with "Rollback off", shown as it is).

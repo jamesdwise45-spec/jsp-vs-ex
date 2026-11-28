@@ -243,8 +243,8 @@ std::atomic<unsigned long long> g_load_ms{0};   /* FIX (mapping run U4): when th
 /* ENHANCEMENT (test14, online 1 vs 1; jsp_net_1v1.h): g_1v1 = JSP_ONLINE_1V1 not 0 and the game's own online on.
  * g_one_page_ms: when the room's MAIN page 0x00290FF4 last ran (the start gate holds Cross only there; FIX review 3: not the whole room scene
  * 0x00292090, whose dialogs need Cross too. UNPROVEN pending the mapping run: that "Go to battle" lives on 0x00290FF4 and that the page stops under
- * the Leave / Battle settings boxes). g_one_circle_ms: the player's own Circle (the Leave-room box opens with it: its Cross is never held for
- * 10 s). g_one_held_ms: the last Cross the gate held (jsp_net_game.cpp shows the notice and runs the give-up from it).
+ * the Leave / Battle settings boxes). g_one_circle_ms: the player's own Circle (the Leave-room box opens with it: for 10 s its Cross is not
+ * held by the open link's own wait; FIX review 2, 1: the cooldown and the planning block still hold it). g_one_held_ms: the last Cross the gate held (jsp_net_game.cpp shows the notice and runs the give-up from it).
  * g_one_latch (g_one_mu): the fight latch (the host's passing Cross, every room scene frame 0x00292090); g_one_build: the builder's entry
  * decided 1 vs 1 and the room write was made (enter, body, leave on one guest thread). g_one_built_seq / _mode: every build's outcome for the
  * required start check. g_one_rs*: the room write's bytes, undone once the fight is over (review 6). */
@@ -400,6 +400,16 @@ void stall_wrap(ppu_context* c)
     drain(c);
 }
 
+/* FIX (review 2, 5): this fight's mode from its latch (jsp1::FightLatch::fight: pending before the builder, the taken one after it), never the live
+ * mode: the loading-scene pick write (JSP_PICK_SCENE_APPLY=1) must agree with the builder's on both PCs, also after a close. */
+bool one_fight_latched()
+{
+    if (!g_1v1) return false;
+    const jsp1::Mode now_m = jsp_online_1v1_applied() ? jsp1::ONE : jsp1::TWO;
+    std::lock_guard<std::mutex> lk(g_one_mu);
+    return g_one_latch.fight(jsp_online_1v1_role() == 1, now_m) == jsp1::ONE;
+}
+
 int icall(uint32_t target, uint64_t* gpr)
 {
     const uint32_t r3 = (uint32_t)gpr[3];
@@ -423,7 +433,7 @@ int icall(uint32_t target, uint64_t* gpr)
             const uint32_t a = vm_read32(r3 + 0x84u), b = vm_read32(r3 + 0x8Cu);
             if ((a != last84 || b != last8c) && said < 400) { said++; last84 = a; last8c = b; NLOG("[ptrace] f=%u t=%.1f room scene %08X state +84 %08X +8C %08X\n", flips(), secs(), r3, a, b); }
         }
-        if (g_pick_scene && target == 0x002ECD30u) pick_roster_apply("loading scene", true, jsp_online_1v1_applied() != 0);
+        if (g_pick_scene && target == 0x002ECD30u) pick_roster_apply("loading scene", true, one_fight_latched());   /* FIX (review 2, 5): this fight's latch */
     }
     if (target == 0x001DE098u) { g_main_obj = r3; g_main_ms = t; if (!g_menu_seen && plausible_obj(r3) && vm_read32(r3) == 0x0087D600u) g_menu_seen = true; }
     else if (target == 0x00085CECu) {
@@ -823,7 +833,10 @@ void one_gate_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     const unsigned long long t = now_ms();
     if (edges & 0x2000u) g_one_circle_ms = t;   // Circle: the Leave-room box may open, its Yes is a Cross
     if (!(*b & 0x4000u) || t - g_one_page_ms.load() >= 500 || t - g_hud_ms.load() < 1500) return;
-    if (jsp_online_1v1_block_start() && t - g_one_circle_ms.load() >= 10000) {
+    // FIX (review 2, 1): the 10 s after a Circle pass a Cross only through the open link's own wait (both links open: a mismatch is refused on both
+    // PCs at the session start); the cooldown and the planning block hold every Cross (no link could check that fight)
+    const int kind = jsp_online_1v1_block_kind();
+    if (kind == 2 || (kind == 1 && t - g_one_circle_ms.load() >= 10000)) {
         *b = (uint16_t)(*b & ~0x4000u);
         prev = (uint16_t)(prev & ~0x4000u);   // a press held through the wait counts as new once it passes (the latch below)
         g_one_held_ms = t;
