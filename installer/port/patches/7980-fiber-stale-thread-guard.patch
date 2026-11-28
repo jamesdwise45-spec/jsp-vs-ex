@@ -1,0 +1,381 @@
+Patch 7980 (J-Stars, fix, PS3_FIBER_STALE_GUARD=0 turns it off): cellFiber never resumes a fiber after a host thread it ran on has ended.
+
+test14 lane N (exit crash). Closing the window sometimes ended with 0xC0000005 (2 of 3 runs with the online menus on, dumps
+jsp.exe.57396.dmp and jsp.exe.34692.dmp, both at jsp.exe+0x3F03090 in func_005778C0 on fiber_entry -> ppu_thread_entry_trampoline).
+Cause: RunFibers runs a ready fiber on whichever PPU thread calls it, and the lifted code keeps the address of the thread-local
+g_trampoline_fn (TLS block + 0x100) in r13 across the call to func_00733AD0, inside which the job fiber parks. At quit the job
+workers end (sys_ppu_thread_exit tid 3..9), then the main thread signals and joins the job fiber; RunFibers resumes it on the main
+thread and it reads the ended worker's freed TLS block. In both dumps the fault address is r13, it is not the faulting (main)
+thread's own TLS block, and it is unmapped; the host quit thread was still in its 3 s grace (no exit() had run), so this is not CRT
+teardown.
+libs/spurs/cellFiber.c:
+- every host thread that runs fibers gets a slot (host_slot, on its first RunFibers); every fiber records the slots it ran on;
+- a slot is marked ended by a destructor the OS runs at that thread's exit before it frees the thread's TLS (Windows FlsAlloc
+  callback, POSIX pthread key destructor). It only sets a bit (no lock), so it cannot hold up any exit;
+- RunFibers does not resume a fiber that ran on an ended thread: it ends it with status 0 (JoinFiber gets CELL_OK and 0), as if it
+  had returned, logs "[fiber] fiber 0x... not resumed: ..." and counts it (ps3_fiber_stale_ended). PS3_FIBER_STALE_GUARD=0 resumes
+  it as before. Slots 0..62 are one thread each, later threads share slot 63 (counts as ended once any of them ended).
+Not covered: a thread that ends while a fiber it ran is already running elsewhere (checked at each resume only). Not fixed: a fiber
+resumed on another LIVE thread still reaches the first thread's thread-locals through such cached addresses (a lifter matter).
+tests/fiber_switch/test_fiber_stale_thread.c (installer/tools/fiber_stale_test.sh): stale fiber ended, live-thread and same-thread
+fibers resumed, a thread that ran no fibers changes nothing, and the switch off resumes the stale fiber.
+Functions: host_slot, host_slot_end, stale_guard_on, ps3_fiber_stale_ended, cellFiberPpuRunFibers
+
+diff --git a/libs/spurs/cellFiber.c b/libs/spurs/cellFiber.c
+index 5ac25f6..4f2e1a9 100644
+--- a/libs/spurs/cellFiber.c
++++ b/libs/spurs/cellFiber.c
+@@ -94,6 +94,7 @@ struct Fiber {
+ #endif
+     ppu_context ctx;
+     uint64_t hle_mark_store[12];   /* patch 7912: this fiber's HLE marker stack (sys_snapshot_census.c mark_ctx, 96 bytes) while it is not running */
++    uint64_t host_seen;            /* patch 7980: a bit per host thread slot (host_slot) this fiber has run on; the lock is held */
+ };
+ 
+ struct Sched {
+@@ -177,6 +178,83 @@ static pthread_cond_t  s_cv   = PTHREAD_COND_INITIALIZER;
+ #  define WAKE()    pthread_cond_broadcast(&s_cv)
+ #endif
+ 
++/* ---------------------------------------------------------------------------
++ * Patch 7980: never resume a fiber after a host thread it ran on has ended
++ *
++ * RunFibers runs whichever fiber is ready on whatever PPU thread calls it, so a fiber that started on host thread A can
++ * be resumed later on host thread B. The lifted code (and this file) is compiled C, and the compiler may keep the
++ * address of a thread-local in a callee-saved register across a call: in J-Stars, func_005778C0 keeps the address of
++ * the lifted code's g_trampoline_fn (its TLS block + 0x100) in r13 across func_00733AD0, inside which the fiber parks.
++ * Resumed on B, those live frames still reach A's TLS block. Once A has ended its block is freed, and the next use
++ * faults: J-Stars' quit ends the job worker threads, then the main thread signals and joins the job fiber, RunFibers
++ * resumes it on the main thread, and it reads the freed block (0xC0000005 at func_005778C0 right after the call
++ * returns; crash dumps of 2026-11-28, where the cached r13 is not the faulting thread's TLS block and is unmapped).
++ * So every host thread that runs fibers gets a slot, every fiber remembers the slots it has run on, and a slot is
++ * marked ended by a destructor the OS runs at that thread's exit before it frees the thread's TLS block (Windows:
++ * fiber-local storage callback; POSIX: thread-specific key destructor). RunFibers does not resume a fiber that has run
++ * on an ended thread: it ends it on the spot with status 0 (a joiner gets CELL_OK and 0), as if it had returned, and
++ * logs one line. PS3_FIBER_STALE_GUARD=0 resumes it anyway (the old behaviour). The destructor takes no lock, so it can
++ * never hold up a thread's or the process's exit. Slots 0..62 are one thread each; threads after those share slot 63,
++ * which counts as ended once any of them has ended (such a fiber is then ended early rather than run on freed memory).
++ * Not covered: a thread that ends while a fiber it ran is already running on another thread (checked at each resume).
++ * -----------------------------------------------------------------------*/
++#define HOST_SLOTS 64
++static uint64_t s_host_gone;                 /* bit per slot: that host thread has ended (atomic) */
++static int      s_host_next;                 /* the next unused slot (atomic) */
++static int      s_stale_ended;               /* fibers ended by the guard (atomic), for the log and tests */
++static PPU_THREAD_LOCAL int t_host_slot;     /* this thread's slot + 1; 0: it has not run fibers yet */
++
++static void host_slot_mark_gone(uintptr_t v)
++{
++    if (v >= 1 && v <= HOST_SLOTS) __atomic_fetch_or(&s_host_gone, 1ull << (v - 1), __ATOMIC_SEQ_CST);
++}
++
++#ifdef _WIN32
++static DWORD     s_host_fls = FLS_OUT_OF_INDEXES;
++static INIT_ONCE s_host_once = INIT_ONCE_STATIC_INIT;
++static VOID WINAPI host_slot_end(PVOID v) { host_slot_mark_gone((uintptr_t)v); }   /* at thread exit, before its TLS is freed */
++static BOOL CALLBACK host_slot_init(PINIT_ONCE o, PVOID p, PVOID* c)
++{
++    (void)o; (void)p; (void)c;
++    s_host_fls = FlsAlloc(host_slot_end);
++    return TRUE;
++}
++#else
++static pthread_key_t  s_host_key;
++static int            s_host_key_ok;
++static pthread_once_t s_host_once = PTHREAD_ONCE_INIT;
++static void host_slot_end(void* v) { host_slot_mark_gone((uintptr_t)v); }
++static void host_slot_init(void) { s_host_key_ok = pthread_key_create(&s_host_key, host_slot_end) == 0; }
++#endif
++
++/* This host thread's slot, assigned on its first call. Called by RunFibers on the thread's own (primary) fiber, the one
++ * that is current when the thread ends, so the destructor is registered for the thread and not for a cellFiber fiber. */
++static int host_slot(void)
++{
++    if (t_host_slot) return t_host_slot - 1;
++    int slot = __atomic_fetch_add(&s_host_next, 1, __ATOMIC_RELAXED);
++    if (slot > HOST_SLOTS - 1) slot = HOST_SLOTS - 1;
++    t_host_slot = slot + 1;
++#ifdef _WIN32
++    InitOnceExecuteOnce(&s_host_once, host_slot_init, NULL, NULL);
++    if (s_host_fls != FLS_OUT_OF_INDEXES) FlsSetValue(s_host_fls, (PVOID)(uintptr_t)(slot + 1));
++#else
++    pthread_once(&s_host_once, host_slot_init);
++    if (s_host_key_ok) pthread_setspecific(s_host_key, (void*)(uintptr_t)(slot + 1));
++#endif
++    return slot;
++}
++
++static int stale_guard_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("PS3_FIBER_STALE_GUARD"); on = !(e && e[0] == '0'); }
++    return on;
++}
++
++/* Fibers the guard has ended so far. */
++int ps3_fiber_stale_ended(void) { return __atomic_load_n(&s_stale_ended, __ATOMIC_RELAXED); }
++
+ /* Lookups; the lock is held. */
+ static Sched* find_sched(u32 ea)
+ {
+@@ -482,6 +560,10 @@ s32 cellFiberPpuRunFibers(CellFiberPpuScheduler* scheduler)
+     if (!s) { UNLOCK(); return (s32)CELL_FIBER_ERROR_INVAL; }
+     if (s->running || t_cur) { UNLOCK(); return (s32)CELL_FIBER_ERROR_STAT; }
+     s->running = 1;
++    /* Patch 7980: this thread's slot. The shared overflow slot never counts as this thread's own. */
++    const int my_slot = host_slot();
++    const uint64_t my_bit = 1ull << my_slot;
++    const uint64_t my_own = my_slot < HOST_SLOTS - 1 ? my_bit : 0;
+ 
+     for (;;) {
+         Fiber* f = pick_runnable(s);
+@@ -491,6 +573,17 @@ s32 cellFiberPpuRunFibers(CellFiberPpuScheduler* scheduler)
+          * ASSUMPTION: return semantics as the v0.15 port (jstars_fiber.cpp run_fibers), which reached the
+          * menus with it. */
+         if (!f) break;
++        /* Patch 7980: its frames may hold an ended thread's TLS address: end it instead of resuming it (see host_slot) */
++        if ((f->host_seen & __atomic_load_n(&s_host_gone, __ATOMIC_SEQ_CST) & ~my_own) && stale_guard_on()) {
++            const int n = __atomic_add_fetch(&s_stale_ended, 1, __ATOMIC_RELAXED);
++            fprintf(stderr, "[fiber] fiber 0x%08X not resumed: a host thread it ran on has ended and its thread-local memory is freed;"
++                            " ended it with status 0 (%d so far; PS3_FIBER_STALE_GUARD=0 resumes it)\n", (unsigned)f->ea, n);
++            fiber_finish_locked(f, 0);
++            host_destroy(f);     /* not running and never resumed: its host stack goes; the Fiber stays for JoinFiber's status */
++            WAKE();              /* JoinFiber callers outside any fiber */
++            continue;
++        }
++        f->host_seen |= my_bit;
+         f->state = F_RUNNING;
+         gf_update(f->ea, GF_PENDING, GF_RUNNING);
+         UNLOCK();
+diff --git a/libs/spurs/cellFiber.h b/libs/spurs/cellFiber.h
+index be88d44..00ebcb0 100644
+--- a/libs/spurs/cellFiber.h
++++ b/libs/spurs/cellFiber.h
+@@ -84,6 +84,10 @@ CellFiberPpu* cellFiberPpuSelf(void);
+ s32 cellFiberPpuSendSignal(CellFiberPpu* fiber, u32* numWorker);
+ s32 cellFiberPpuJoinFiber(CellFiberPpu* fiber, s32* status);
+ 
++/* Patch 7980: fibers RunFibers ended instead of resuming, because a host thread they had run on has ended (its TLS is
++ * freed; PS3_FIBER_STALE_GUARD=0 resumes them anyway). */
++int ps3_fiber_stale_ended(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/tests/fiber_switch/test_fiber_stale_thread.c b/tests/fiber_switch/test_fiber_stale_thread.c
+new file mode 100644
+index 0000000..4d032b5
+--- /dev/null
++++ b/tests/fiber_switch/test_fiber_stale_thread.c
+@@ -0,0 +1,212 @@
++/*
++ * ps3recomp - tests/fiber_switch/test_fiber_stale_thread.c (patch 7980)
++ *
++ * RunFibers runs a ready fiber on whichever thread calls it, so a fiber can start on one host thread and be resumed on
++ * another. Compiled frames may keep a thread-local's address across a call, so a fiber that ran on a thread that has
++ * since ended may hold that thread's freed TLS block. Patch 7980 ends such a fiber (status 0) instead of resuming it.
++ *
++ *   1. stale: fiber F starts on thread A and parks in WaitSignal; A ends; the main thread signals F and runs the
++ *      scheduler: F is not resumed, it is ended with status 0, JoinFiber returns CELL_OK and 0, the count is 1.
++ *   2. live: fiber G starts on thread B and parks; B is still alive; the main thread signals and runs: G is resumed
++ *      on the main thread (the old behaviour) and returns its own status.
++ *   3. same thread: fiber H starts on the main thread, parks, is signalled and resumed there.
++ *   4. a thread that ended without running fibers changes nothing (case 3 runs after thread C, which ran none).
++ * With the argument "off" the test sets PS3_FIBER_STALE_GUARD=0 first and case 1 must resume F instead (count 0).
++ *
++ * The guest entry is a host function, found by its descriptor address as in tests/fiber_switch/main.c. The entries
++ * keep no thread-local address across WaitSignal, so resuming F with the guard off is harmless here.
++ * Exit code 0 = pass.
++ */
++#include "cellFiber.h"
++#include "../../runtime/syscalls/sys_ppu_thread.h"   /* ppu_context, ppu_thread_entry_fn */
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#else
++#include <pthread.h>
++#include <sched.h>
++#endif
++
++/* Guest memory and the stubs cellFiber.c links against (as tests/fiber_switch/main.c). */
++#define GUEST_MEM_SIZE (1u * 1024u * 1024u)
++static uint8_t g_guest_mem[GUEST_MEM_SIZE];
++uint8_t* vm_base = g_guest_mem;
++uint32_t g_ww_lo = 0xFFFFFFFFu, g_ww_hi = 0;
++int      g_resv_store_active = 0;
++void ppu_resv_break_store(uint64_t ea) { (void)ea; }
++void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width) { (void)addr; (void)val; (void)width; }
++int  spu_coh_is_reserved(uint32_t addr) { (void)addr; return 0; }
++int  spu_coh_line_reserved(uint32_t addr) { (void)addr; return 0; }
++void spu_lockline_lock(void)   { }
++void spu_lockline_unlock(void) { }
++void spu_coh_notify_write(uint32_t addr) { (void)addr; }
++volatile int g_ps3_gate_armed = 0;
++void ps3_gate_bump(int site) { (void)site; }
++void ps3_hle_mark_fiber(uint64_t tid, void* store, void* save) { (void)tid; (void)store; (void)save; }
++void ps3_hle_mark_fiber_back(uint64_t tid, void* store, void* save) { (void)tid; (void)store; (void)save; }
++PPU_THREAD_LOCAL ppu_context* g_active_ctx;
++
++static uint32_t g_bump = 4096;
++static uint32_t guest_alloc(uint32_t size, uint32_t align)
++{
++    g_bump = (g_bump + align - 1u) & ~(align - 1u);
++    uint32_t a = g_bump;
++    g_bump += size;
++    return a;
++}
++static uint32_t read_be32(uint32_t addr)
++{
++    const uint8_t* p = g_guest_mem + addr;
++    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
++}
++
++typedef int32_t (*guest_fn)(uint64_t arg);
++#define ENTRY_BASE 0x1000u
++static guest_fn g_entries[8];
++static uint32_t register_entry(guest_fn fn)
++{
++    for (uint32_t i = 0; i < 8; i++) if (!g_entries[i]) { g_entries[i] = fn; return ENTRY_BASE + i; }
++    return 0;
++}
++static void trampoline(ppu_context* ctx)
++{
++    guest_fn fn = g_entries[ctx->cia - ENTRY_BASE];
++    ctx->gpr[3] = (uint64_t)(uint32_t)fn(ctx->gpr[3]);
++}
++ppu_thread_entry_fn g_ppu_thread_entry_trampoline = trampoline;
++
++static int g_fails;
++#define CHECK(c) do { if (!(c)) { g_fails++; fprintf(stderr, "[FAIL] line %d: %s\n", __LINE__, #c); } } while (0)
++
++/* The fibers: each counts its start and its resume, parks once, and returns 0x40 + its argument. */
++static volatile int started[4], resumed[4];
++static int32_t park_entry(uint64_t arg)
++{
++    started[arg]++;
++    cellFiberPpuWaitSignal();
++    resumed[arg]++;
++    return (int32_t)(0x40 + arg);
++}
++
++static CellFiberPpuScheduler* g_s;
++static uint32_t g_fiber[4];
++
++static void make_fiber(int i)
++{
++    const uint32_t stack = guest_alloc(0x4000, 16);
++    g_fiber[i] = guest_alloc(CELL_FIBER_PPU_SIZE, CELL_FIBER_PPU_ALIGN);
++    CHECK(cellFiberPpuCreateFiber(g_s, (CellFiberPpu*)(uintptr_t)g_fiber[i], register_entry(park_entry), (uint64_t)i, 1,
++                                  (void*)(uintptr_t)stack, 0x4000, NULL) == CELL_OK);
++}
++static void run(void) { CHECK(cellFiberPpuRunFibers(g_s) == CELL_OK); }
++static void signal_fiber(int i) { CHECK(cellFiberPpuSendSignal((CellFiberPpu*)(uintptr_t)g_fiber[i], NULL) == CELL_OK); }
++static int32_t join(int i)
++{
++    const uint32_t out = guest_alloc(4, 4);
++    CHECK(cellFiberPpuJoinFiber((CellFiberPpu*)(uintptr_t)g_fiber[i], (s32*)(uintptr_t)out) == CELL_OK);
++    return (int32_t)read_be32(out);
++}
++
++/* Host threads: one that runs the scheduler once and ends, one that runs it and then waits until told to end. */
++#ifdef _WIN32
++static HANDLE g_release;
++static DWORD WINAPI run_and_end(LPVOID p) { (void)p; run(); return 0; }
++static volatile LONG b_ran;
++static DWORD WINAPI run_and_stay(LPVOID p) { (void)p; run(); InterlockedExchange(&b_ran, 1); WaitForSingleObject(g_release, INFINITE); return 0; }
++static DWORD WINAPI do_nothing(LPVOID p) { (void)p; return 0; }
++typedef HANDLE thr;
++static thr start(LPTHREAD_START_ROUTINE fn) { return CreateThread(NULL, 0, fn, NULL, 0, NULL); }
++static void finish(thr t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }   /* signalled once the thread has fully ended */
++static void release_stayer(void) { SetEvent(g_release); }
++#else
++static pthread_mutex_t g_rm = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t  g_rc = PTHREAD_COND_INITIALIZER;
++static int g_rel;
++static volatile int b_ran;
++static void* run_and_end(void* p) { (void)p; run(); return NULL; }
++static void* run_and_stay(void* p)
++{
++    (void)p; run();
++    __atomic_store_n(&b_ran, 1, __ATOMIC_SEQ_CST);
++    pthread_mutex_lock(&g_rm); while (!g_rel) pthread_cond_wait(&g_rc, &g_rm); pthread_mutex_unlock(&g_rm);
++    return NULL;
++}
++static void* do_nothing(void* p) { (void)p; return NULL; }
++typedef pthread_t thr;
++static thr start(void* (*fn)(void*)) { pthread_t t; pthread_create(&t, NULL, fn, NULL); return t; }
++static void finish(thr t) { pthread_join(t, NULL); }   /* key destructors have run once join returns */
++static void release_stayer(void) { pthread_mutex_lock(&g_rm); g_rel = 1; pthread_cond_broadcast(&g_rc); pthread_mutex_unlock(&g_rm); }
++#endif
++
++int main(int argc, char** argv)
++{
++    const int off = argc > 1 && strcmp(argv[1], "off") == 0;
++#ifdef _WIN32
++    if (off) _putenv("PS3_FIBER_STALE_GUARD=0");
++    g_release = CreateEventA(NULL, TRUE, FALSE, NULL);
++#else
++    if (off) setenv("PS3_FIBER_STALE_GUARD", "0", 1);
++#endif
++    g_s = (CellFiberPpuScheduler*)(uintptr_t)guest_alloc(CELL_FIBER_PPU_SCHEDULER_SIZE, CELL_FIBER_PPU_SCHEDULER_ALIGN);
++    CHECK(cellFiberPpuInitializeScheduler(g_s, NULL) == CELL_OK);
++
++    /* 1. F (fiber 0) starts on thread A and parks; A ends. */
++    make_fiber(0);
++    finish(start(run_and_end));
++    CHECK(started[0] == 1 && resumed[0] == 0);
++
++    /* 2. G (fiber 1) starts on thread B, which stays alive. */
++    make_fiber(1);
++    thr b = start(run_and_stay);
++    while (!b_ran) {   /* B has left RunFibers: G parked there */
++#ifdef _WIN32
++        Sleep(1);
++#else
++        sched_yield();
++#endif
++    }
++    CHECK(started[1] == 1 && resumed[1] == 0);
++    signal_fiber(1);
++    run();
++    /* That run found F not signalled (it waits) and G signalled: G resumed here although it started on B. */
++    CHECK(resumed[1] == 1);
++    CHECK(join(1) == 0x41);
++    CHECK(ps3_fiber_stale_ended() == 0);
++
++    /* 1, continued: F is signalled and the main thread runs the scheduler. */
++    signal_fiber(0);
++    run();
++    if (!off) {
++        CHECK(resumed[0] == 0);              /* not resumed on the main thread: A's TLS is gone */
++        CHECK(ps3_fiber_stale_ended() == 1);
++        CHECK(join(0) == 0);                 /* ended with status 0 */
++    } else {
++        CHECK(resumed[0] == 1);              /* PS3_FIBER_STALE_GUARD=0: resumed as before */
++        CHECK(ps3_fiber_stale_ended() == 0);
++        CHECK(join(0) == 0x40);
++    }
++
++    /* 4 then 3: thread C runs no fibers and ends; H (fiber 2) starts on the main thread, parks, and is resumed here. */
++    finish(start(do_nothing));
++    make_fiber(2);
++    run();
++    CHECK(started[2] == 1 && resumed[2] == 0);
++    signal_fiber(2);
++    run();
++    CHECK(resumed[2] == 1);
++    CHECK(join(2) == 0x42);
++
++    /* 2, continued: B ends now; G has ended already, so nothing is left to end. */
++    release_stayer();
++    finish(b);
++    run();
++    CHECK(ps3_fiber_stale_ended() == (off ? 0 : 1));
++    CHECK(cellFiberPpuFinalizeScheduler(g_s) == CELL_OK);
++
++    printf("%s fiber_stale_thread (%s): %d failure(s)\n", g_fails ? "FAIL" : "PASS", off ? "guard off" : "guard on", g_fails);
++    return g_fails ? 1 : 0;
++}
