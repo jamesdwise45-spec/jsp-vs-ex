@@ -95,6 +95,8 @@ posix   | installer/tools/snapshot_ring_test.sh
 posix   | installer/tools/snapshot_hostthr_test.sh
 posix   | installer/tools/thread_audit_test.sh
 posix   | installer/tools/rb_guard_test.sh
+posix   | installer/tools/net_ranked_test.sh
+posix   | installer/tools/ui_skin_test.sh
 posix   | installer/tools/fs_idle_test.sh
 posix   | installer/tools/host_abort_test.sh
 posix   | installer/tools/net_debug_gate_test.sh
@@ -160,6 +162,8 @@ exclude | installer/tools/snapshot_ring_test.cpp | compiled and run by snapshot_
 exclude | installer/tools/snapshot_hostthr_test.cpp | compiled and run by snapshot_hostthr_test.sh
 exclude | installer/tools/thread_audit_test.cpp | compiled and run by thread_audit_test.sh
 exclude | installer/tools/rb_guard_test.cpp | compiled and run by rb_guard_test.sh
+exclude | installer/tools/net_ranked_test.cpp | compiled and run by net_ranked_test.sh
+exclude | installer/tools/ui_skin_test.cpp | compiled and run by ui_skin_test.sh
 exclude | installer/tools/fs_idle_test.cpp | compiled and run by fs_idle_test.sh
 exclude | installer/tools/host_abort_test.cpp | compiled and run by host_abort_test.sh
 exclude | installer/tools/net_debug_gate_test.cpp | compiled and run by net_debug_gate_test.sh
