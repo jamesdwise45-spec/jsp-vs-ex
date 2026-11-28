@@ -12,6 +12,10 @@
 #     conceal fewer gaps than 3009; single hitches never engage the quick slow pace).
 #   - patch 3011: the pitch-preserving stretch (a sine keeps its pitch at 0.6 / 1.0625 / 1.032, no click at the joins, a chirp too, rate 1 is the
 #     input; CPU per burst). AUDIO_LOCK_WAV_DIR=dir also writes before/after WAVs.
+#   - patch 3012: the fast pace (part 8).
+#   - patch 3015 (part 9): the concealment settings (AUDIO_LOCK_CONCEAL_LOOP_MS=15 AUDIO_LOCK_CONCEAL_DECAY_MS=50 is the pre-3015 concealment bit for
+#     bit; other settings and the 60 / 64 default are that algorithm with their loop and fade; the clamps; a lock's start with a short history),
+#     and the AUDIO_REC_MIX recorder's record format.
 # Needs a Windows C compiler and a way to run the .exe: MINGW_CC (e.g. llvm-mingw's x86_64-w64-mingw32-clang, also a Windows .exe called from WSL),
 # else x86_64-w64-mingw32-gcc or x86_64-w64-mingw32-clang on PATH. With none it says SKIP and passes, unless CI=1.
 #   bash installer/tools/audio_lock_test.sh TOOLKIT_DIR [SCRATCH_DIR] [SECONDS]      (TOOLKIT_DIR: installer/tools/export_toolkit.py --out DIR)
