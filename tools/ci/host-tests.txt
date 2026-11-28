@@ -16,11 +16,14 @@ all     | installer/tools/quote_arg_test.py
 all     | installer/tools/firewall_rule_test.py
 all     | installer/tools/support_bundle_test.py
 all     | installer/tools/unlock_option_test.py
+all     | installer/tools/repsn_app_bundle_test.py
+all     | installer/tools/launcher_repsn_app_test.py
 all     | installer/tools/menu_option_test.py
 all     | tools/test_features.py
 all     | tools/test_release.py
 all     | tools/test_contributors.py
 all     | tools/ci/test_host_tests.py
+all     | tools/ci/test_mod_verify.py
 # the fan site and the drawn art; Pillow is installed only in the Linux job
 posix   | tools/site/test_site.py
 # release.yml runs the tag step on ubuntu-latest, and this test fakes `gh` with an extension-less script that Windows' CreateProcess cannot start (not a product problem)
@@ -29,6 +32,7 @@ posix   | installer/tools/online_settings_test.sh
 posix   | installer/tools/port_menu_test.sh
 posix   | installer/tools/net_online_test.sh
 posix   | installer/tools/net_postgame_test.sh
+posix   | installer/tools/net_1v1_test.sh
 posix   | installer/tools/net_pick_test.sh
 posix   | installer/tools/net_pick_flow_test.sh
 posix   | installer/tools/net_pick_drive_test.sh
@@ -52,10 +56,20 @@ posix   | installer/tools/net_delay_rule_test.sh
 posix   | installer/tools/net_perf_test.sh
 posix   | installer/tools/hitch_test.sh
 posix   | installer/tools/discord_test.sh
+# online menus data (layout B): room list model, Join with Code, Recent opponents; header-only, not wired to a menu yet
+posix   | installer/tools/online_rooms_test.sh
+posix   | installer/tools/online_code_test.sh
+posix   | installer/tools/online_recent_test.sh
+posix   | installer/tools/online_roomdata_test.sh
+# toolkit patch 7943 (the room tag in the external data, the port's own room list, on_search's 32-byte entry bound): the real sceNpMatching2.c, psnr stubbed
+posix   | installer/tools/np_room_tag_test.sh {toolkit} {scratch}
 posix   | installer/tools/native_fight_test.sh
 posix   | installer/tools/fight_setup_rule_test.sh
 posix   | installer/tools/stall_rule_test.sh
 posix   | installer/tools/sharepad_wd_test.sh
+posix   | installer/tools/menu_lang_test.sh
+posix   | installer/tools/train_readout_test.sh
+posix   | installer/tools/feature_gate_test.sh
 posix   | installer/tools/settings_test.sh
 posix   | installer/tools/session_reader_effects_test.py
 posix   | installer/tools/session_startup_test.py
@@ -79,14 +93,24 @@ posix   | installer/tools/net_session_test.sh {scratch} 2/2
 posix   | installer/tools/net_session_driver_test.py
 posix   | installer/tools/stepper_test.sh
 posix   | installer/tools/snapshot_ring_test.sh
+posix   | installer/tools/snapshot_hostthr_test.sh
 posix   | installer/tools/thread_audit_test.sh
 posix   | installer/tools/rb_guard_test.sh
+posix   | installer/tools/net_ranked_test.sh
+posix   | installer/tools/ui_skin_test.sh
+posix   | installer/tools/online_menu_test.sh
+posix   | installer/tools/fs_idle_test.sh
+posix   | installer/tools/host_abort_test.sh
+posix   | installer/tools/net_debug_gate_test.sh
+posix   | installer/tools/net_team_rule_test.sh
 posix   | installer/tools/mods_overlay_test.sh {toolkit}
 posix   | installer/tools/sound_preload_test.sh {toolkit}
 windows | installer/tools/launcher_settings_test.py {launcher} {fake_tool} {scratch}
 windows | installer/tools/script_paths_test.py {fake_tool} {scratch}
 # toolkit patches 3005/3007: the tick-locked audio path is the WASAPI mix thread, so its race test is a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/audio_lock_test.sh {toolkit} {scratch}
+# toolkit patches 7950/7952: the lwcond signal counters and the WaitOnAddress wake, a Windows exe (MINGW_CC, llvm-mingw)
+windows | installer/tools/lwcond_track_test.sh {toolkit} {scratch}
 # toolkit patch 7928 on the game's own platform (Winsock): the same test_sys_net.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/sys_net_test.sh {toolkit} {scratch}
 # toolkit patch 7936 on Winsock: the same test_np_nat.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)
@@ -97,6 +121,7 @@ exclude | installer/tools/online_settings_test.cpp | compiled and run by online_
 exclude | installer/tools/port_menu_test.cpp | compiled and run by port_menu_test.sh
 exclude | installer/tools/net_online_test.cpp | compiled and run by net_online_test.sh
 exclude | installer/tools/net_postgame_test.cpp | compiled and run by net_postgame_test.sh
+exclude | installer/tools/net_1v1_test.cpp | compiled and run by net_1v1_test.sh
 exclude | installer/tools/net_pick_test.cpp | compiled and run by net_pick_test.sh
 exclude | installer/tools/net_pick_flow_test.cpp | compiled and run by net_pick_flow_test.sh
 exclude | installer/tools/net_pick_drive_test.cpp | compiled and run by net_pick_drive_test.sh
@@ -113,10 +138,18 @@ exclude | installer/tools/net_delay_rule_test.cpp | compiled and run by net_dela
 exclude | installer/tools/net_perf_test.cpp | compiled and run by net_perf_test.sh
 exclude | installer/tools/hitch_test.cpp | compiled and run by hitch_test.sh
 exclude | installer/tools/discord_test.cpp | compiled and run by discord_test.sh
+exclude | installer/tools/online_rooms_test.cpp | compiled and run by online_rooms_test.sh
+exclude | installer/tools/online_code_test.cpp | compiled and run by online_code_test.sh
+exclude | installer/tools/online_recent_test.cpp | compiled and run by online_recent_test.sh
+exclude | installer/tools/online_roomdata_test.cpp | compiled and run by online_roomdata_test.sh
+exclude | installer/tools/np_room_tag_test.c | compiled and run by np_room_tag_test.sh
 exclude | installer/tools/native_fight_test.cpp | compiled and run by native_fight_test.sh
 exclude | installer/tools/fight_setup_rule_test.cpp | compiled and run by fight_setup_rule_test.sh
 exclude | installer/tools/stall_rule_test.cpp | compiled and run by stall_rule_test.sh
 exclude | installer/tools/sharepad_wd_test.cpp | compiled and run by sharepad_wd_test.sh
+exclude | installer/tools/menu_lang_test.cpp | compiled and run by menu_lang_test.sh
+exclude | installer/tools/train_readout_test.cpp | compiled and run by train_readout_test.sh
+exclude | installer/tools/feature_gate_test.cpp | compiled and run by feature_gate_test.sh
 exclude | installer/tools/settings_test.cpp | compiled and run by settings_test.sh
 exclude | installer/tools/overlay_font_test.cpp | compiled and run by overlay_font_test.sh
 exclude | installer/tools/session_manifest_test.cpp | compiled and run by session_manifest_test.sh
@@ -129,8 +162,16 @@ exclude | installer/tools/replay_dump.cpp | compiled and run by net_session_test
 exclude | installer/tools/replay_inputs.py | the replay input reader; run by net_session_test.sh on a decoded stress recording
 exclude | installer/tools/stepper_test.cpp | compiled and run by stepper_test.sh
 exclude | installer/tools/snapshot_ring_test.cpp | compiled and run by snapshot_ring_test.sh
+exclude | installer/tools/snapshot_hostthr_test.cpp | compiled and run by snapshot_hostthr_test.sh
 exclude | installer/tools/thread_audit_test.cpp | compiled and run by thread_audit_test.sh
 exclude | installer/tools/rb_guard_test.cpp | compiled and run by rb_guard_test.sh
+exclude | installer/tools/net_ranked_test.cpp | compiled and run by net_ranked_test.sh
+exclude | installer/tools/ui_skin_test.cpp | compiled and run by ui_skin_test.sh
+exclude | installer/tools/online_menu_test.cpp | compiled and run by online_menu_test.sh
+exclude | installer/tools/fs_idle_test.cpp | compiled and run by fs_idle_test.sh
+exclude | installer/tools/host_abort_test.cpp | compiled and run by host_abort_test.sh
+exclude | installer/tools/net_debug_gate_test.cpp | compiled and run by net_debug_gate_test.sh
+exclude | installer/tools/net_team_rule_test.cpp | compiled and run by net_team_rule_test.sh
 exclude | installer/tools/mods_overlay_test.cpp | compiled and run by mods_overlay_test.sh
 exclude | installer/tools/sound_preload_test.cpp | compiled and run by sound_preload_test.sh
 exclude | docs/archive/jstars-notes/patches/* | archived notes of the earlier v0.15 port: standalone C harnesses for patches that are not in the build, no runner

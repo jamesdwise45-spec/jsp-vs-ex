@@ -37,11 +37,11 @@ server only for Online Battle), and Discord Rich Presence, which is off until a 
 | `installer/port/jsp/`, `installer/port/patches/` | The current port: the game glue (`CMakeLists.txt`, `main.cpp`, `stubs.cpp`, `jsp_*.cpp`) and the toolkit patches. Nothing from the game is in them; the PPU and SPU lift are made on the player's PC from the player's EBOOT |
 | `installer/port/test/` | Scripted pad routes for testing the installed current-tree game without a controller (see "Test routes" below) |
 | `installer/tools/installer_art.py` | Draws the wizard images and icons at build time in the site's menu look, with the helpers of `tools/site/repo_art.py` and the palette `data/theme.json` (needs Pillow, no font file); nothing generated is committed |
-| `installer/tools/ex_logo_art.py` | Draws `ex_logo_A.rgba`, the "EX" that toolkit patch 0006 puts in place of the "+" in the title logo, from polygons (our own art, needs Pillow and numpy); `assemble_payload.py` runs it and `firstrun.py` places the file next to `JStarsRecomp.exe`. `JSP_EX_LOGO=0` in the settings file keeps the "+" |
+| `installer/tools/ex_logo_art.py` | Draws `ex_logo_A.rgba`, the "EX" that toolkit patch 2013 puts in place of the "+" in the title logo, from polygons (our own art, needs Pillow and numpy); `assemble_payload.py` runs it and `firstrun.py` places the file next to `jsp.exe`. `JSP_EX_LOGO=0` in the settings file keeps the "+" |
 | `installer/tools/installer_music.py`, `installer/music/` | Renders the six opt-in music tracks (formulas, credits and sources in `tracks.tsv`) to WAV files at build time with plain Python; the wizard's "Enable Music?" box (bottom left, off by default, silent installs never play) loops one at random. Credits and licence in `NOTICE.md` |
 | `installer/tools/rpcs3_locate.py`, `installer/tools/test_rpcs3_locate.py` | A shared, read-only helper that finds the folders, game, update, fonts, saves and decrypted `EBOOT.elf` of an RPCS3 install, vendored unchanged (see `NOTICE.md`), with its own test |
 | `installer/tools/rpcs3_wizard.py`, `installer/tools/rpcs3_wizard_test.py` | The wizard's side of it: the page "Use your RPCS3 install?" pre-fills the disc folder, the dev_flash folder and an already decrypted `EBOOT.elf`, and offers the save import (see below). The test uses fake RPCS3 trees |
-| `installer/tools/support_bundle.py`, `support_bundle_test.py` | The Start-menu entry "Make a support bundle" (`support-bundle.cmd` in the payload, also in the portable zip) runs it with the bundled Python: one `jsp-support-<time>.zip` of the logs and settings on the Desktop. Host test: `python3 -I installer/tools/support_bundle_test.py` (a synthetic install folder, no game data) |
+| `installer/tools/support_bundle.py`, `support_bundle_test.py` | The Start-menu entry "Make a support bundle" (`support-bundle.cmd` in the payload, also in the portable zip) runs it with the bundled Python: one `jsp-support-<version>-<time>.zip` of the logs and settings on the Desktop. Host test: `python3 -I installer/tools/support_bundle_test.py` (a synthetic install folder, no game data) |
 | `installer/tools/firstrun_selftest.py` | Checks `firstrun.py` up to the compile against a real disc folder and EBOOT.elf; `--units` needs no game data (fingerprints, path refusals, moved folder, log rotation) |
 | `installer/tools/steam_shortcut.py`, `steam_shortcut_test.py` | The unchecked "Add to Steam" box on the last page: appends a non-Steam shortcut to each Steam account's `shortcuts.vdf` (stdlib Python, refuses while Steam runs or when the file does not parse, backup first, idempotent). Test on fixture files: `python3 -I installer/tools/steam_shortcut_test.py` |
 | `installer/tools/quote_arg_test.py` | Plain Python, no Windows: a model of the Windows argv rules checks that `ArgQ` in `jsp.iss` (used for every path in `build-again.cmd` and the RPCS3 helper calls) round-trips paths that end in a backslash or a drive root, and that the old `"PATH"` form does not. |
@@ -52,6 +52,7 @@ server only for Online Battle), and Discord Rich Presence, which is off until a 
 | `installer/tools/version_line_test.sh`, `version_line_test.cpp` | Host test (g++ only) of `installer/port/jsp/jsp_version_line.h`: which version the main-menu line shows (`release.txt` of a release build, or the test switch `JSP_PORT_VERSION`), the off switch and the text. `assemble_payload.py --release X.Y.Z` (passed by `release.yml`) writes `release.txt` after checking it equals `installer/VERSION` |
 | `installer/tools/assemble_portable.py` | Packs the same payload as `jsp-<version>-portable.zip` with `run.cmd` and a short readme |
 | `installer/tools/fetch_toolchain.py`, `toolchain.json` | Downloads llvm-mingw, CMake, Ninja, their licence texts and the FFmpeg source (its libavcodec/libavutil headers only go into the payload, for the opening-movie decoder) on the machine that builds the installer, checks the pinned SHA-256 of each, unpacks them into a cache. Nothing downloaded is committed |
+| `installer/tools/stage_repsn_app.py`, `repsn_app_bundle_test.py` | ENHANCEMENT: stages the optional re-psn desktop app (the `re-psn-app` entry of `toolchain.json`, fetched and hash-checked by `fetch_toolchain.py`) to `build/installer/re-psn-app/` for the unticked `repsnapp` task; refuses anything but the release's one folder with its six files, stages five (not the window program) plus a generated `THIRD-PARTY-LICENSES.txt`, and refuses any output inside the payload. The test needs no network. See [Optional: the re-psn desktop app](#optional-the-re-psn-desktop-app) |
 | `installer/tools/llvm-mingw.cmake` | CMake toolchain file for the bundled compiler |
 | `installer/licenses/LGPL-2.1.txt` | The one licence text kept in the tree (some MinGW-w64 headers are LGPL-2.1+); the others are fetched with pinned hashes |
 | `installer/tools/firstrun_selftest.py`, `portable_selftest.py`, `make_fixture.py` | Host checks of `firstrun.py` and the portable path, up to the compile; `make_fixture.py` writes a small fake disc folder (no game data) |
@@ -90,12 +91,14 @@ mkdir build\installer\fonts
 rem put FiraSans-HeavyItalic.ttf in build\installer\fonts
 rem unpack the embeddable Python into build\installer\toolchain-cache\python (python.exe directly inside)
 python installer\tools\fetch_toolchain.py
+python installer\tools\stage_repsn_app.py
 python installer\tools\installer_art.py
 python installer\tools\installer_music.py
 build\installer\toolchain-cache\trees\llvm-mingw\bin\x86_64-w64-mingw32-clang.exe -O2 -mwindows -s -o build\installer\jsp-launcher.exe installer\launcher\launcher.c
 python installer\tools\assemble_payload.py
 rem (--tree current is the default, today the v0.19.0 port in installer/port; the earlier v0.15 port is no longer built, see tag legacy-v15; --toolkit-repo and --no-fetch: see the script)
-ISCC.exe /DPayload=%CD%\build\installer\payload /O%CD%\build\installer\out %CD%\installer\jsp.iss
+ISCC.exe /DPayload=%CD%\build\installer\payload /DRepsnApp=%CD%\build\installer\re-psn-app /O%CD%\build\installer\out %CD%\installer\jsp.iss
+rem (leave out /DRepsnApp, and the stage step, for a setup without the optional re-psn desktop app task)
 python installer\tools\assemble_portable.py
 ```
 
@@ -130,9 +133,52 @@ and nothing else: the launcher's Cheats tab then has its box ticked, and "Save i
 happens only at Start Game, after a dated backup, and a normal save is asked about first. The test save is the folder `hdd0_gamedata_test` beside the normal `hdd0_gamedata`;
 the installed game data is shared. See [UNLOCK_ALL.md](../docs/notes/UNLOCK_ALL.md). The wizard and the launcher parts are not built or run on Linux; only the source checks run there.
 
+### Optional: the re-psn desktop app
+
+The unchecked task "re-psn desktop app (pre-release): play first, host if it works for you" (`/TASKS=repsnapp`) copies the
+[re-psn](https://github.com/undecuple/re-psn) desktop app into `{app}\re-psn-app-v0.9.0-windows-amd64\`: `re-psn-app.exe`,
+`re-psn-host.exe`, the app's `LICENSE`, `NOTICE.md` and `README.md`, and `THIRD-PARTY-LICENSES.txt` (the licence texts of the Go modules, added by this project), kept together. The release's `re-psn-window.exe` (the
+Rust/Tauri window program) is deliberately left out, because the licence texts of its crates are not in the v0.9.0 archive; the app
+opens your web browser instead, and a later pin adds the window back once re-psn ships a generated third-party licence file. The tasks page says,
+under the list:
+
+- pre-release, and the app is partial / in progress: play first, host if it works for you;
+- it is unsigned, so Windows SmartScreen may warn;
+- hosting from it on native Windows is not verified (re-psn tested it only under Wine);
+- there is no public server and no accounts: each host is a private server for friends;
+- the game connects without the app;
+- setup only copies it: nothing is started, nothing is added to [Run] or the Run key, and no firewall rule is added.
+
+How it gets into the setup: `toolchain.json` pins `re-psn-app-v0.9.0-windows-amd64.zip` from the public v0.9.0 release
+(`stage_only`, SHA-256 `6849472d54a7c5489625c0bfcf0a3bef63a47b702209dacae52588325aeb50c8`); `fetch_toolchain.py` downloads it at
+build time, checks that hash and the release's own `SHA256SUMS` (`sha256_list`), and unpacks it with its usual member checks.
+`python installer\tools\stage_repsn_app.py` then copies the one folder to `build\installer\re-psn-app\` only when the cache holds the
+manifest's hash and the folder holds exactly the release's six files (anything missing, extra or renamed is refused); it stages five of them, without `re-psn-window.exe`, and refuses an output
+inside the payload (and an existing output folder that is not one an earlier stage made: it is never deleted; a refused run removes only an earlier stage's folder, marked by `.jsp-stage-output`), so neither the payload nor the portable zip carries it. ISCC gets `/DRepsnApp=%CD%\build\installer\re-psn-app`;
+without it the task does not exist. The zip is never committed, and the player's install downloads nothing. Not in the portable zip.
+
+The tasks page's caveat label takes the task list's width, sizes its height from its own text (`AdjustHeight`) and is anchored
+left, right and bottom, so it stays whole and below the list when the wizard (resizable under `WizardStyle=modern`) is resized.
+
+Licences: the release archive carries no licence texts for the Go modules linked into the two Go programs (the only programs shipped), so
+`stage_repsn_app.py` adds `THIRD-PARTY-LICENSES.txt` to the staged folder. The table `installer/tools/repsn_app_licenses.json` has, for each of the
+17 modules linked into the Windows programs (taken from re-psn's `app/go.mod` and `go.sum` at the v0.9.0 tag and `go list -deps` for windows/amd64; test-only and Unix-only modules left out; the standard library at go1.27.4, which built the release exes), the version, licence, copyright line, the URL
+of its licence text at that exact version and the text's SHA-256. The texts are not committed: the stager downloads each into the toolchain cache at build
+time (the only download besides `fetch_toolchain.py`'s) and refuses and deletes any whose SHA-256 differs. For a later pin: update the table from that
+tag's `go.mod`, fetch each text at its version and set the SHA-256; `repsn_app_bundle_test.py` checks the module list against the expected one.
+`NOTICE.md` lists every module, version and copyright line.
+
+The settings window's Online tab then has an "Open the re-psn app" button (installed launcher only; it starts `re-psn-app.exe` with `ui
+--browser` and does not wait for it; host test `launcher_repsn_app_test.py`), see
+[docs/ONLINE.md](../docs/ONLINE.md#the-re-psn-desktop-app-optional).
+Known limit: v0.9.0 does not have the member-ID wrap fix (re-psn #248), which is on re-psn's main and not in a release yet.
+Host test: `installer/tools/repsn_app_bundle_test.py` (pin, hash and list checks with fixture zips, the staging rules, and source
+checks of `jsp.iss`, the workflow and the licence lines). Not run: ISCC with `/DRepsnApp`, the tasks page on screen (at the default
+size and resized), the app itself.
+
 ## Support bundle
 
-If a first run fails, the game shows a black screen or setup stops, click **Make a support bundle (JSP Fan Revival)** in the Start menu (portable zip: double-click `support-bundle.cmd`). It makes `jsp-support-<time>.zip` on the Desktop (in the install folder if there is no Desktop), selects it in Explorer, and sends nothing anywhere: you attach the file to an issue yourself.
+If a first run fails, the game shows a black screen or setup stops, click **Make a support bundle (JSP Fan Revival)** in the Start menu (portable zip: double-click `support-bundle.cmd`). It makes `jsp-support-<version>-<time>.zip` on the Desktop (in the install folder if there is no Desktop), selects it in Explorer, and sends nothing anywhere: you attach the file to an issue yourself.
 
 In the zip, as text with your user profile folder replaced by `%USERPROFILE%`: the `logs` and `build` step logs, `game\run` logs (`launcher_log.txt`, `play_stdout.txt`, `play_stderr.txt`, `play_stderr.prev.txt` from the launch before, `boost-restore.txt`), `play_settings.txt` (install folder or the settings folder in AppData), `jsp-install.ini`, `build-again.cmd`, `paths.txt`, `VERSION.txt` and `tree.txt` when present, the newest two Inno Setup logs from the temp folder that mention this app, and a `facts.txt` (port version, Windows version, CPU count, RAM, free space on the install drive, Python version, whether `game\jsp.exe` exists with size and date, which first-run steps finished, the GPU name if a log has it, the CPU model, whether it has AVX2, each display adapter's driver version, each display with its monitor name, size and refresh rate, the display the game window is on when the game is running, how the game presents frames (the `[D3D12] present:` line of its start-up log), the netcode (the mode the settings choose: Off, Delay, or Rollback direct or over re-psn, host or join, relay allowed or not; and for each of the last two launches whether rollback started or was refused and why, the path, whether the session synchronized, the rollback and desync counts and the key `[net]` lines, read before the size cap shortens any log), and what was shortened or refused). The re-psn server address, the rollback join address, online names and IP addresses (other than loopback) are replaced by placeholders in every file, and `facts.txt` says only whether they are set. Open the zip and look before you attach it.
 
@@ -285,8 +331,8 @@ What has been tested, and what has not (the settings reader has a host test, 21 
 reached a Friendly Match room together, started the battle and played into the fight with data going both ways; first
 with psnr, then with the re-psn v0.3.0 Linux release (same result). Both runs used a build of the port on ps3recomp
 v0.18.0; the tree on v0.19.0 has not been re-checked online yet. Not run: the re-psn Windows build.
-Not yet: Windows, two PCs, a fight to its end, Rank Match. Rollback netcode is planned (see `docs/ROADMAP.md`); until
-then the game's own netcode runs the match.
+Not yet: Windows, two PCs, a fight to its end, Rank Match. Online Battle runs the match on the game's own netcode; rollback
+netcode is in the build as a separate experimental opt-in for Free Battle (see `docs/ROLLBACK.md`), and with both on, neither starts: the game runs offline and the main menu says why.
 
 ## Checks before the build
 

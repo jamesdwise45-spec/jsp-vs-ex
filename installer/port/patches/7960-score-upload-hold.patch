@@ -1,0 +1,50 @@
+Patch 7960 (port, online): a switch that refuses score uploads, so a rollback fight in Ranked Match can never report a result from a predicted frame.
+
+test14 lane J (rollback in the game's own Ranked Match). The game sends its ranked result with sceNpScoreRecordScoreAsync (re-psn
+leaderboards; EBOOT stub 0x007325D0, called from the net task 0x004708E4 that the score send 0x00452CE8 schedules). While a rollback
+session runs, the frames the game simulates may be predicted, and a rollback re-runs them: a call made there would reach the server
+and could not be taken back. The port ends its session at the first CONFIRMED tick with a winner, before the game's own result scene,
+so in a normal fight no upload is expected inside the session; this switch makes sure none leaves from there.
+libs/network/sceNpScore.c:
+- ps3_np_score_hold(on): while on, RecordScore / RecordScoreAsync send nothing; the request is DROPPED (not queued, never sent later)
+  and the transaction finishes at once with the community server's "unavailable" error, the same answer the title gets offline. A
+  "[sceNpScore] RecordScore(...) HELD" line is logged; ps3_np_score_held() counts the refused requests. Off (the default, and every
+  title that never calls it): nothing changes. One int, written by the port's main thread.
+The port turns it on only while the session of a RANKED rollback link runs (JSP_ROLLBACK_RANKED_DETECT=1 and JSP_ROLLBACK_RANKED=1;
+jsp_net_game.cpp rk_hold; JSP_ROLLBACK_SCORE_GATE=0 never turns it on): Friendly Match sessions never refuse. The port logs the count
+at every session end. sceNpTus (the other upload the game imports, SetDataAsync) is local only in this runtime: no switch needed.
+Not tested in a game run.
+
+diff --git a/libs/network/sceNpScore.c b/libs/network/sceNpScore.c
+index f9c3c50..9fad7b4 100644
+--- a/libs/network/sceNpScore.c
++++ b/libs/network/sceNpScore.c
+@@ -67,6 +67,16 @@ static score_trans s_trans[TRANS_MAX + 1];
+ 
+ extern const char* np_psnr_online_id(void);
+ 
++/* J-Stars patch 7960 (port, rollback in Ranked Match): while the port holds score uploads (a rollback
++ * session runs: its frames may be predicted, and a rollback re-runs them), RecordScore sends nothing and
++ * finishes the transaction as "server unavailable", so a predicted frame can never report a result and a
++ * re-run never reports it twice. 0 (the default, and every title without the port) changes nothing. Any
++ * thread: one int, written by the port's main thread, read by the caller of RecordScore. */
++static volatile int s_hold;
++static unsigned s_held;
++void ps3_np_score_hold(int on) { s_hold = on ? 1 : 0; }
++unsigned ps3_np_score_held(void) { return s_held; }
++
+ /* ---------------------------------------------------------------------------
+  * Contexts
+  * -----------------------------------------------------------------------*/
+@@ -192,6 +202,11 @@ static s32 record(s32 transId, u32 boardId, s64 score, u32 comment, u32 tmpRank)
+     if (!t) return (s32)SCORE_ERROR_INVALID_ID;
+     t->state = T_PENDING;
+     t->tmp_rank_ea = tmpRank;
++    if (s_hold) {   /* patch 7960 */
++        s_held++;
++        printf("[sceNpScore] RecordScore(board %u, %lld) HELD: a rollback session runs (patch 7960): not sent\n", boardId, (long long)score);
++        return fail_now(t, (s32)SCORE_ERROR_NO_SERVER);
++    }
+     if (!np_psnr_connected()) return fail_now(t, (s32)SCORE_ERROR_NO_SERVER);
+ 
+     u8* p = psnr_put32(body, boardId);

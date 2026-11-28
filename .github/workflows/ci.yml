@@ -70,6 +70,9 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 tools/ci/repo_checks.py --commits "$BASE..$HEAD"
 
+      - name: Tested mods list is valid (mods/tested.json)
+        run: python3 tools/ci/check_tested_mods.py
+
       - name: Features page matches docs/features.tsv and ROADMAP.md (generator)
         run: python3 tools/features.py --check
 
@@ -325,7 +328,7 @@ jobs:
           "$cc" -O2 -mwindows -s -o "$RUNNER_TEMP/exes/jsp-launcher.exe" installer/launcher/launcher.c
           "$cc" -O2 -municode -o "$RUNNER_TEMP/exes/fake_tool.exe" installer/tools/fake_tool.c   # wmain entry point
 
-      - name: Patched ps3recomp folder (audio_lock_test builds the toolkit's own Windows test from it)
+      - name: Patched ps3recomp folder (audio_lock_test and sys_net_test build the toolkit's own Windows tests from it)
         run: python installer/tools/export_toolkit.py --out "$RUNNER_TEMP/ps3recomp"
 
       - name: Host tests on Windows (one result per test)

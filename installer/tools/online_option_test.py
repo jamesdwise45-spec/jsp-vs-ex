@@ -115,8 +115,11 @@ def run_checks(rel):
     check("offer: the button says Use <service name>, and (TEST BUILD) for a test build",
           'string ServiceButtonText() { return "Use " + serviceLabel + (serviceTest ? " (TEST BUILD)" : ""); }' in cs
           and 'serviceTest = si.Get("service", "test_build") == "1";' in svc)
+    # the Click handler is a block since 15f6d3c (one click at a time): the one call must sit inside it, guarded by Enabled
+    click = re.search(r"serviceUseBtn\.Click \+= delegate \{(.*?)\n            \};", tab, re.S)
     check("offer: applying is click-only (UseService is called by the button's Click and nowhere else)",
-          "serviceUseBtn.Click += delegate { UseService(); };" in tab and cs.count("UseService()") == 2)
+          click is not None and "UseService();" in click.group(1) and cs.count("UseService()") == 2
+          and re.search(r"if \(!serviceUseBtn\.Enabled\) return;\s*serviceUseBtn\.Enabled = false;\s*try \{ UseService\(\); \}", click.group(1)) is not None)
     check("offer: nothing is written at load (LoadOnline, LoadService and ShowOnlineState write nothing and do not apply the service)",
           not any(w in load + svc + state for w in ("UseService", "OtherSet(", ".Save()", "SaveSettings(", "File.Write", "File.Append"))
           and "onlineDirty = false;" in load and "onlineDirty = true" not in load)

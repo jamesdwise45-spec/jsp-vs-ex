@@ -1,4 +1,4 @@
-# Rollback netcode: how it works and how this port will do it
+# Rollback netcode: how it works and how this port does it
 
 Status: **experimental.** A new install turns it on for Online Battle: the players meet in the game's own Friendly Match room
 over a [re-psn](https://github.com/undecuple/re-psn) server and rollback runs the fight (US 1.00 disc only; [ONLINE.md](ONLINE.md),
@@ -468,7 +468,20 @@ write watchpoint on the word or camera that split) and fixed in turn; the first 
 4. *The sound library's server thread* ("CRI Server Manager", `JSP_NET_CRI_LOCK`): the only other thread reading the clock; its sleep (usleep from
    0x004D4F2C) waits for the game (patch 3006 `g_ps3_usleep_hook`) and runs one cycle per tick at the tick's time. About 1 ms per tick.
 5. *Background work finishes before the next tick*: the sound library's file threads ("CRI FS ...", idle at lr 0x004D3D4C) and SPU jobs
-   (`jsp_snapshot_spu_busy`) are idle at every boundary, before and after the server's cycle.
+   (`jsp_snapshot_spu_busy`) are idle at every boundary, before and after the server's cycle. Since test14 the idle test is exact
+   (`JSP_NET_FS_EXACT`, `jsp_fs_idle.h`): the CRI event set signals its lwcond (`sys_lwcond_signal_all` at 0x004D3EBC) before it sets the event
+   flag (+0x14), toolkit patch 7950 counts those signals per lwcond and records the count each `sys_lwcond_wait` went in with, and patch 7951
+   counts SPU job starts. A file thread in its wait is posted when its event's flag word is set, or when a signal arrived since its entry and no
+   other file thread on the same lwcond entered its wait after that signal (a shared event: one thread takes the request); two looks in a row
+   also need no SPU job start and no new signal between them. The old test ("in the wait") passed for a thread whose read had been posted
+   during its 1 ms poll sleep. A restore can bring a flag back set with no signal (the save is taken before the boundary's first file wait):
+   the flag word sees it, and after every restore the port bumps each file thread's lwcond (`ps3_lwcond_bump`), so each counts as posted until
+   it checked its flag again. With 2 server cycles per tick the file wait right after cycle 1 is skipped under the exact test
+   (`JSP_NET_FS_MID`): between it and the next one only the host audio target and the audio wait run, and the wait before cycle 2 runs the
+   full test. The 500 ms bound of every wait stays. The switches, with `PS3_LWCOND_WAKE` and `JSP_NET_CRI_PER_TICK`, are folded into the
+   rollback build word, so PCs that differ are refused. The end of a match logs what held the waits (SPU part, or which file thread and where),
+   the time each file thread held them as posted, passes that found a request already posted (0 with the exact test, restores included), late
+   pickups (signalled wakes within 2 ms after a pass), the restores and which file threads share an lwcond.
 6. *Registers of parked threads* (patch 7923 `ps3_ppu_thread_ctx`, `JSP_NET_THREAD_REGS`): saved at every commit and written back at a rollback for the
    sound library's threads parked in the same wait (a loop keeps values in registers, which the memory snapshot does not cover).
 
@@ -511,8 +524,9 @@ Each is a `play_settings.txt` line (or an environment variable). Test-only switc
 | `JSP_PICK_NATIVE_SELECT`, `JSP_PICK_PAGE_TG` | with `JSP_ROLLBACK_PICK=1`: `1` makes Select character open the room's own Battle settings page (the game's character select with portraits and Support) on EVERY PC instead of the port's list picker; the pick is read from the PC's own pick block, which the game writes only when the player finishes the page with Start (Circle cancels it; the port then shows that the pick was not saved, and Square opens the page again), locked when the player is back in the room, and the host's start waits for every page to close; if the page never opens, the port's picker takes over (off by default in this source tree; the fork's test builds (test8 and later) set `1`; it replaces `JSP_PICK_NATIVE_PAGE`; host-tested by `net_pick_page_test` and `net_pick_drive_test`, and run in the game with two copies on one PC on the test8d build. The stage was the same on both PCs in those runs, but the port does not write the stage. Known limit: with "You got a new title." over the room the page does not open and that round uses the port's picker). `JSP_PICK_PAGE_TG`: the page's update targets, hex, comma-separated (default 2B8388,2C2CEC,2BCDB8) | yes |
 | `JSP_ROLLBACK_RECORD`, `JSP_ROLLBACK_RECORD_DIR` | save each match's confirmed inputs as a replay (off by default) | no |
 | `JSP_NET_REPORT_DIR` | folder of the match reports (default `reports`) | no |
-| `JSP_AUDIO_TICKLOCK`, `JSP_NET_GUEST_CLOCK`, `JSP_NET_CRI_LOCK`, `JSP_NET_THREAD_REGS` | the determinism fixes above; on in a match, `0` turns each off | A/B only |
+| `JSP_AUDIO_TICKLOCK`, `JSP_NET_GUEST_CLOCK`, `JSP_NET_CRI_LOCK`, `JSP_NET_THREAD_REGS` | the determinism fixes above; on in a match, `0` turns each off, only together with `JSP_ROLLBACK_ALLOW_DEBUG=1` (`jsp_net_debug_gate.h`; without it the line is ignored and logged) | A/B only |
 | `JSP_SNAPSHOT_SITE_REFUSE_MS` (1500), `JSP_SNAPSHOT_SITE_SAFE` (`CRI`), `JSP_NET_NULLCALL_GUARD` | the test13 guards above: refuse an unsafe restore (the fight ends, the room stays), end a NULL-call loop at once; `0` turns the first and third off | A/B only |
+| `JSP_NET_FS_EXACT`, `JSP_NET_FS_MID`, `PS3_LWCOND_WAKE` | test14, the sound barrier: `JSP_NET_FS_EXACT` (default `1`) the exact idle test above, `0` the old one; `JSP_NET_FS_MID` the file wait after the first of 2 server cycles, `0` skipped (the default with the exact test), `1` kept (the default with the old test); `PS3_LWCOND_WAKE=1` (toolkit patch 7952, default `0`) makes `sys_lwcond_wait` wake on a signal instead of a fixed 1 ms sleep, 1 ms timeout kept, a timing change for every lwcond user (only the CRI events in this game). A/B: same harness, `PS3_LWCOND_WAKE=0` vs `1` on all copies, compare the per-tick barrier (file and server waits from the end lines), the posted time per file thread, the sound-barrier hitches per minute, max wait and 500 ms timeouts, fight hashes with forced rollbacks; and an offline smoke run. These three and `JSP_NET_CRI_PER_TICK` are folded into the rollback build word (`jfi::fold_build`; the defaults leave it unchanged): PCs that differ are refused with the version message, and the match report lists the values | yes |
 | `JSP_NET_REGS_SKIP_FAIL`, `JSP_NET_LOADER_WAIT` | test13, off by default: `1` ends the fight on a skipped helper-register write-back; `1` waits for the file loader at its idle site at each boundary | yes |
 | `JSP_ROLLBACK_SKIP_FINAL`, `JSP_SNAPSHOT_COPY_THREADS` (3), `JSP_SNAPSHOT_PRECHECK_US` (20000), `JSP_SNAPSHOT_AUDIT_EXEMPT`, `JSP_SNAPSHOT_LWM_CACHE`, `JSP_SNAPSHOT_LAYOUT_GEN`, `JSP_SNAPSHOT_QUICK`, `JSP_SNAPSHOT_QUICK_WAIT_US`, `JSP_SNAPSHOT_FROZEN_WALK_EVERY`, `JSP_SNAPSHOT_AUDIT_ASYNC`, `JSP_SNAPSHOT_SITE`, `JSP_SNAPSHOT_SITE_MS` | snapshot speed-ups, set by default in rollback; `0` turns each off | A/B only |
 | `PSO_ASYNC` | pipelines built on worker threads, on as offline (rollback no longer sets `0`: the bench crash was the blob count race toolkit patch 2072 fixed); `0` builds them on the drawing thread | no |
@@ -525,7 +539,7 @@ Each is a `play_settings.txt` line (or an environment variable). Test-only switc
 | `JSP_NET_LINK` | simulated delay, jitter and loss on this copy's sends | yes |
 | `JSP_ROLLBACK_NATIVE_COMM` | `same` keeps the title's communication id for the rollback rooms | yes |
 | `JSP_ROLLBACK_ROOM` | join that rollback room id, not the oldest (set by a Discord Join) | internal |
-| `JSP_ROLLBACK_ALLOW_DEBUG` | turns off the handshake's debug-switch refusal and allows the test knobs below | yes |
+| `JSP_ROLLBACK_ALLOW_DEBUG` | turns off the handshake's debug-switch refusal and allows the test knobs below; without it the gated switches (`jsp_net_debug_gate.h`: `JSP_NET_LINK`, `JSP_AUDIO_TICKLOCK`, `JSP_NET_CRI_LOCK`, `JSP_NET_GUEST_CLOCK`, `JSP_NET_THREAD_REGS`, `JSP_ROLLBACK_LIMITED_SAVING`, `JSP_ROLLBACK_START`, `JSP_ROLLBACK_INPUTS(_SKIP)` and the `JSP_FIGHT_HASH_*` A/B keys) are ignored and logged | yes |
 | `JSP_ROLLBACK_FORCE_RELAY` | skip the direct try and use the relay at once (only with `JSP_ROLLBACK_ALLOW_DEBUG=1`) | yes |
 | `JSP_ONLINE_VERSUS_DEFAULT` | `1`: with two humans in a Friendly Match, put them on opposite teams (swaps one with a COM when both pick one colour). Off by default since test13: the team colours the players pick in the room stand. A debug-only switch for rollback: with `1` set the rollback handshake refuses (`Reason::DebugSwitch`), because it changes only this PC's room data | no |
 | `JSP_PICK_ROOM_TEAMS` | with `JSP_ROLLBACK_PICK=1`: after Select character / Fight again the roster write keeps the room's own teams when they are a valid 2 + 2 (else the nearest valid layout, the humans' choices first). `0`: the old rebuild (Versus, or Together from the port picker). With it on, the port picker's host Teams row starts on "As chosen in the room" every round; Versus or Together counts only for the round the host picks it (`JSP_ONLINE_TEAMS` is ignored there). Unset: on, unless `JSP_ONLINE_VERSUS_DEFAULT=1`. Only the host's value counts (it rides in its pick message), so every PC applies the same teams. Host-tested by `net_pick_test`, `net_pick_flow_test`, `net_pick_drive_test`; not run in the game yet | no |

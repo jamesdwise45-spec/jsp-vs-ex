@@ -237,6 +237,46 @@ int main(int argc, char** argv)
         v = rb_values(); v.v[(size_t)Id::UnlockAll] = 1; CHECK(r.p[0].host->propose(v, 0) == Reason::OutOfRange);
         CHECK(r.p[0].host->state() == State::Open && r.p[0].host->revision() == 0 && all_clean(r));
     }
+    {   // a host whose own graphics preferences are not the defaults proposes the shared profile and the match starts
+        // jpss::conservative() is the registry's default for every shared field, the only value Caps accepts for each
+        const jpss::Profile c = jpss::conservative();
+        for (size_t i = (size_t)Id::ModelDetail; i <= (size_t)Id::Render60; ++i) {
+            jpss::Key k; CHECK(shares_jpss((Id)i, &k)); CHECK(kRules[i].def == c.choices[(size_t)k]);
+            CHECK(Caps().supports((Id)i, c.choices[(size_t)k]));
+        }
+        Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[0].host->begin(77, 0x03, 1, 0); r.join_all();
+        EffectiveValues& hev = r.p[0].ev;
+        hev.set_local(Id::Rollback, 1); hev.set_local(Id::KoTarget, 3); hev.set_local(Id::InputDelay, 3);
+        hev.set_local(Id::ModelDetail, 2); hev.set_local(Id::ObjectDistance, 2); hev.set_local(Id::ShadowRange, 1);
+        const Values local = hev.local_values();
+        CHECK(r.p[0].host->propose(local, 0) == Reason::Unsupported && r.p[0].host->bad_id() == Id::ModelDetail);   // the old proposal: refused
+        const Values hp = host_proposal(local, r.p[0].rd);
+        CHECK(hp.v[(size_t)Id::ModelDetail] == 0 && hp.v[(size_t)Id::ObjectDistance] == 1 && hp.v[(size_t)Id::ShadowRange] == 0);
+        CHECK(hp.v[(size_t)Id::InputDelay] == 3 && hp.v[(size_t)Id::KoTarget] == 3 && hp.v[(size_t)Id::Rollback] == 1);   // match rules stay the host's
+        CHECK(host_proposal(local) .v[(size_t)Id::Pipe] == local.v[(size_t)Id::Pipe]);   // the pure helper leaves the startup fields alone
+        CHECK(r.p[0].host->propose(hp, 0) == Reason::None); r.pump();
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->acks() == 0x03 && r.p[1].cl->applied());
+        CHECK(r.p[0].host->start(500) == Reason::None); r.pump();
+        CHECK(r.p[0].host->state() == State::Started && r.p[1].cl->state() == State::Started);
+        for (int q = 0; q < 2; ++q)
+            for (size_t i = (size_t)Id::ModelDetail; i <= (size_t)Id::Render60; ++i) { jpss::Key k; shares_jpss((Id)i, &k);
+                CHECK(r.p[q].ev.get((Id)i).value == c.choices[(size_t)k] && r.p[q].ev.controlled_by_host((Id)i)); }
+        r.p[0].host->end_match(); r.p[1].cl->match_ended(); r.pump();
+        CHECK(!hev.active() && hev.get(Id::ModelDetail).value == 2 && hev.get(Id::ObjectDistance).value == 2 && hev.get(Id::ShadowRange).value == 1);
+        CHECK(r.p[0].rd.live.v[(size_t)Id::ModelDetail] == 2 && r.p[0].rd.live.v[(size_t)Id::ShadowRange] == 1);   // the reader shows the preference again
+    }
+    {   // a host started with PIPE off: host_proposal takes the startup value (never its configuration); Caps refuses PIPE=0 before install
+        Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[0].host->begin(77, 0x03, 1, 0); r.join_all();
+        r.p[0].rd.startup[(size_t)Id::Pipe] = 0;
+        EffectiveValues& hev = r.p[0].ev; hev.set_local(Id::Rollback, 1); hev.set_local(Id::KoTarget, 3);   // configuration says PIPE on (default 1)
+        const Values hp = host_proposal(hev.local_values(), r.p[0].rd);
+        CHECK(hev.local_values().v[(size_t)Id::Pipe] == 1 && hp.v[(size_t)Id::Pipe] == 0);
+        CHECK(r.p[0].host->propose(hp, 0) == Reason::Unsupported && r.p[0].host->bad_id() == Id::Pipe && all_clean(r));
+        // with the configuration value instead, the same host gets RestartRequired at its own install (the field is named either way)
+        CHECK(r.p[0].host->propose(hev.local_values(), 0) == Reason::RestartRequired && r.p[0].host->bad_id() == Id::Pipe && all_clean(r));
+        r.p[0].rd.have_startup[(size_t)Id::Pipe] = false;   // no evidence: the local value stays in the proposal
+        CHECK(host_proposal(hev.local_values(), r.p[0].rd).v[(size_t)Id::Pipe] == 1);
+    }
     {   // client-side limits narrower than the host's (a client without a wide delay range)
         Room r(0x03); Caps narrow = r.caps; narrow.build = 0xB001; narrow.hi[(size_t)Id::InputDelay] = 1; r.make_host(); r.make_client(1, narrow);
         r.p[0].host->begin(77, 0x03, 1, 0); r.join_all();
@@ -893,6 +933,36 @@ int main(int argc, char** argv)
         // the same old Hello a second time after the host Ready: still ignored (it is a known old epoch), not a rejoin
         r.p[0].host->on_message(1, old_hello.data(), old_hello.size(), 4);
         CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->acks() == 0x03);
+    }
+    // --- ENHANCEMENT (test14, Ranked Match): the Ack's optional flags byte (Client::set_ack_flags -> Host::ack_flags) ---
+    {   // no flags: the Ack is byte for byte the old one (69 bytes of payload) and the host sees 0
+        std::unique_ptr<Room> hold; Room& r = *happy(0x07, hold);
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->ack_flags() == 0);
+    }
+    {   // client 2 reports a drawn fight: the host sees it (OR over the clients); the ranked host's decision is a Cancel to every client: nobody starts
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x07); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps); r.make_client(2, r.caps);
+        r.p[2].cl->set_ack_flags(kAckFightDrawn);
+        r.p[0].host->begin(77, 0x07, 0x1234, r.now); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->acks() == 0x07);
+        CHECK((r.p[0].host->ack_flags() & kAckFightDrawn) != 0);
+        r.p[0].host->cancel(Reason::SessionRefused); r.pump();
+        CHECK(r.p[1].cl->state() != State::Started && r.p[2].cl->state() != State::Started && terminal(r.p[1].cl->state()) && terminal(r.p[2].cl->state()));
+    }
+    {   // a hand-made Ack with a flags byte (payload 70) is accepted; 71 bytes is dropped
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x03); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps);
+        r.p[1].net.hold = (int)Msg::Ack;   // capture the client's real Ack instead of delivering it
+        r.p[0].host->begin(77, 0x03, 0x1234, r.now); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        const std::vector<uint8_t> a = r.p[1].net.held;
+        CHECK(!a.empty() && r.p[0].host->state() == State::Proposed);
+        std::vector<uint8_t> two = a; two.push_back(kAckFightDrawn); two.push_back(0);
+        r.p[0].host->on_message(1, two.data(), two.size(), r.now); CHECK(r.p[0].host->state() == State::Proposed);
+        std::vector<uint8_t> one = a; one.push_back(kAckFightDrawn);
+        r.p[0].host->on_message(1, one.data(), one.size(), r.now);
+        CHECK(r.p[0].host->state() == State::Ready && (r.p[0].host->ack_flags() & kAckFightDrawn) != 0);
     }
     std::printf("session settings test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

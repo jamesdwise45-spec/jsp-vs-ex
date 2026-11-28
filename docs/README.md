@@ -14,6 +14,7 @@ Where things are, by who needs them. All paths are relative to this folder.
 | [ONLINE.md](ONLINE.md) | Online Battle quick start (experimental; off until you choose a server) |
 | [TESTING_ONLINE.md](TESTING_ONLINE.md) | One page for testers: host or join Online Battle with rollback, what to report, where the logs are |
 | [ROLLBACK.md](ROLLBACK.md) | How rollback netcode works, and how this port plans to add it (with diagrams) |
+| [MODS.md](MODS.md) | How a mod is laid out, getting a mod verified, the tested list and the canonical mod hash |
 | [ROADMAP.md](ROADMAP.md) | What is planned |
 | [SCRIPTS.md](SCRIPTS.md) | The launcher, the `.cmd` scripts and the boost helper, and what they change on your PC |
 
@@ -24,6 +25,7 @@ Where things are, by who needs them. All paths are relative to this folder.
 | [../CONTRIBUTING.md](../CONTRIBUTING.md), [../AGENTS.md](../AGENTS.md) | How to send a change |
 | [LAYOUT.md](LAYOUT.md) | What every folder is |
 | [BUILDING.md](BUILDING.md) | Building the port: requirements, the first-run steps by hand, the toolkit |
+| [code-map/](code-map/README.md) | Code map for maintainers: layers and entry points, netcode, toolkit patches to glue, build and CI |
 
 ## Research notes
 
