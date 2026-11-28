@@ -16,11 +16,14 @@ all     | installer/tools/quote_arg_test.py
 all     | installer/tools/firewall_rule_test.py
 all     | installer/tools/support_bundle_test.py
 all     | installer/tools/unlock_option_test.py
+all     | installer/tools/repsn_app_bundle_test.py
+all     | installer/tools/launcher_repsn_app_test.py
 all     | installer/tools/menu_option_test.py
 all     | tools/test_features.py
 all     | tools/test_release.py
 all     | tools/test_contributors.py
 all     | tools/ci/test_host_tests.py
+all     | tools/ci/test_mod_verify.py
 # the fan site and the drawn art; Pillow is installed only in the Linux job
 posix   | tools/site/test_site.py
 # release.yml runs the tag step on ubuntu-latest, and this test fakes `gh` with an extension-less script that Windows' CreateProcess cannot start (not a product problem)
@@ -56,6 +59,8 @@ posix   | installer/tools/native_fight_test.sh
 posix   | installer/tools/fight_setup_rule_test.sh
 posix   | installer/tools/stall_rule_test.sh
 posix   | installer/tools/sharepad_wd_test.sh
+posix   | installer/tools/menu_lang_test.sh
+posix   | installer/tools/train_readout_test.sh
 posix   | installer/tools/settings_test.sh
 posix   | installer/tools/session_reader_effects_test.py
 posix   | installer/tools/session_startup_test.py
@@ -79,8 +84,12 @@ posix   | installer/tools/net_session_test.sh {scratch} 2/2
 posix   | installer/tools/net_session_driver_test.py
 posix   | installer/tools/stepper_test.sh
 posix   | installer/tools/snapshot_ring_test.sh
+posix   | installer/tools/snapshot_hostthr_test.sh
 posix   | installer/tools/thread_audit_test.sh
 posix   | installer/tools/rb_guard_test.sh
+posix   | installer/tools/host_abort_test.sh
+posix   | installer/tools/net_debug_gate_test.sh
+posix   | installer/tools/net_team_rule_test.sh
 posix   | installer/tools/mods_overlay_test.sh {toolkit}
 posix   | installer/tools/sound_preload_test.sh {toolkit}
 windows | installer/tools/launcher_settings_test.py {launcher} {fake_tool} {scratch}
@@ -117,6 +126,8 @@ exclude | installer/tools/native_fight_test.cpp | compiled and run by native_fig
 exclude | installer/tools/fight_setup_rule_test.cpp | compiled and run by fight_setup_rule_test.sh
 exclude | installer/tools/stall_rule_test.cpp | compiled and run by stall_rule_test.sh
 exclude | installer/tools/sharepad_wd_test.cpp | compiled and run by sharepad_wd_test.sh
+exclude | installer/tools/menu_lang_test.cpp | compiled and run by menu_lang_test.sh
+exclude | installer/tools/train_readout_test.cpp | compiled and run by train_readout_test.sh
 exclude | installer/tools/settings_test.cpp | compiled and run by settings_test.sh
 exclude | installer/tools/overlay_font_test.cpp | compiled and run by overlay_font_test.sh
 exclude | installer/tools/session_manifest_test.cpp | compiled and run by session_manifest_test.sh
@@ -129,8 +140,12 @@ exclude | installer/tools/replay_dump.cpp | compiled and run by net_session_test
 exclude | installer/tools/replay_inputs.py | the replay input reader; run by net_session_test.sh on a decoded stress recording
 exclude | installer/tools/stepper_test.cpp | compiled and run by stepper_test.sh
 exclude | installer/tools/snapshot_ring_test.cpp | compiled and run by snapshot_ring_test.sh
+exclude | installer/tools/snapshot_hostthr_test.cpp | compiled and run by snapshot_hostthr_test.sh
 exclude | installer/tools/thread_audit_test.cpp | compiled and run by thread_audit_test.sh
 exclude | installer/tools/rb_guard_test.cpp | compiled and run by rb_guard_test.sh
+exclude | installer/tools/host_abort_test.cpp | compiled and run by host_abort_test.sh
+exclude | installer/tools/net_debug_gate_test.cpp | compiled and run by net_debug_gate_test.sh
+exclude | installer/tools/net_team_rule_test.cpp | compiled and run by net_team_rule_test.sh
 exclude | installer/tools/mods_overlay_test.cpp | compiled and run by mods_overlay_test.sh
 exclude | installer/tools/sound_preload_test.cpp | compiled and run by sound_preload_test.sh
 exclude | docs/archive/jstars-notes/patches/* | archived notes of the earlier v0.15 port: standalone C harnesses for patches that are not in the build, no runner

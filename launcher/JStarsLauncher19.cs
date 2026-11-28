@@ -376,6 +376,38 @@ namespace JStarsLauncher
 
     class Preset { public string Label, Address, Name; }
 
+    // ENHANCEMENT: the optional re-psn desktop app (the installer's unticked task "repsnapp"; installer/tools/stage_repsn_app.py): the
+    // release's folder beside the launcher, kept as it is. The Online tab of an installed launcher opens re-psn-app.exe with the arguments "ui --browser": v0.9.0's run() (cmd/re-psn-app/main.go) takes flags only after the ui
+    // subcommand (ui.go), a bare --browser is an unknown command (exit 2), and without --browser it hands the start to a re-psn-window.exe beside
+    // it (window.go findWindowProgram), so with it the app always opens the player's web browser. The launcher does not wait for it and adds no
+    // firewall rule. re-psn-app.exe needs re-psn-host.exe beside it; re-psn-window.exe is not shipped (the app opens the browser) and is ignored if present. Host test: launcher_repsn_app_test.py.
+    enum RepsnAppState { Missing, Incomplete, Ready }
+
+    static class RepsnApp
+    {
+        public const string Folder = "re-psn-app-v0.9.0-windows-amd64";   // the re-psn-app entry of installer/tools/toolchain.json
+        public const string AppExe = "re-psn-app.exe";
+        static readonly string[] Exes = { AppExe, "re-psn-host.exe" };
+
+        public static string Dir(string root) { return Path.Combine(root, Folder); }
+
+        // Missing: no app folder (the box was not ticked). Incomplete: the folder without both exes. Ready: re-psn-app.exe and re-psn-host.exe.
+        public static RepsnAppState Find(string root)
+        {
+            string d = Dir(root);
+            if (!Directory.Exists(d)) return RepsnAppState.Missing;
+            foreach (string e in Exes)
+                if (!File.Exists(Path.Combine(d, e))) return RepsnAppState.Incomplete;
+            return RepsnAppState.Ready;
+        }
+
+        public static ProcessStartInfo StartInfo(string root)
+        {
+            string d = Dir(root);
+            return new ProcessStartInfo { FileName = Path.Combine(d, AppExe), Arguments = "ui --browser", WorkingDirectory = d, UseShellExecute = false };
+        }
+    }
+
     class LauncherForm : Form, IMessageFilter
     {
         // ---- paths (the launcher sits in the PS3Recomp folder) ----
@@ -688,7 +720,7 @@ namespace JStarsLauncher
             p.Controls.Add(shadowRangeBox);
             y += 28;
             p.Controls.Add(new Label {
-                Text = "Far keeps buildings', plants' and other fighters' shadows sharp further away.",
+                Text = "Far keeps buildings', plants' and other fighters' shadows sharp further away. US disc only for now.",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             y += 30;
             // MODEL_DETAIL / OBJECT_DISTANCE for the game: the map models' detail switch distances and how far map
@@ -700,7 +732,11 @@ namespace JStarsLauncher
             modelDetailBox.SelectedIndex = 0;
             modelDetailBox.SelectedIndexChanged += delegate { SaveIfReady(); };
             p.Controls.Add(modelDetailBox);
-            y += 36;
+            y += 28;
+            p.Controls.Add(new Label {
+                Text = "Characters and stage models keep their detailed version further from the camera. US disc only for now.",
+                Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
+            y += 30;
             p.Controls.Add(new Label { Text = "Object draw distance", Location = P(16, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
             y += 22;
             objectDistBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = P(16, y), Width = S(360) };
@@ -710,7 +746,7 @@ namespace JStarsLauncher
             p.Controls.Add(objectDistBox);
             y += 28;
             p.Controls.Add(new Label {
-                Text = "Map objects (plants, props) that the game hides when the camera is far from them.",
+                Text = "Map objects (plants, props) that the game hides when the camera is far from them. US disc only for now.",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             y += 30;
 
@@ -724,7 +760,7 @@ namespace JStarsLauncher
             p.Controls.Add(hudBar); p.Controls.Add(hudLabel);
             y += 46;
             p.Controls.Add(new Label {
-                Text = "Shrinks the health bars and other fight HUD, from 50% to 100% (the original size).",
+                Text = "Shrinks the health bars and other fight HUD, from 50% to 100% (the original size). US disc only for now.",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             y += 30;
 
@@ -741,11 +777,11 @@ namespace JStarsLauncher
             p.Controls.Add(fxFullBox);
             y += 30;
             p.Controls.Add(new Label {
-                Text = "In fights only. The HUD, text and menus stay sharp.",
+                Text = "In fights only. The HUD, text and menus stay sharp. US disc only for now (not on the EU disc yet).",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             y += 30;
             // FPS_COUNTER for the game: frames per second, small, in the bottom-left corner.
-            fpsBox = new CheckBox { Text = "FPS counter (bottom left)", Location = P(16, y), AutoSize = true, Checked = false };
+            fpsBox = new CheckBox { Text = "FPS counter (bottom left, US disc)", Location = P(16, y), AutoSize = true, Checked = false };
             fpsBox.CheckedChanged += delegate { SaveIfReady(); };
             p.Controls.Add(fpsBox);
             // v19: the fight HUD size, edge smoothing, full-size effects and FPS counter live in the J-Stars game code,

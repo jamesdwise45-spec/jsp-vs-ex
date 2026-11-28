@@ -1,4 +1,4 @@
-Patch 7929 (rollback netcode, online stalls): the game window and its message pump run on their own thread; HITCH also times the pipe wait and Present.
+Patch 7937 (rollback netcode, online stalls): the game window and its message pump run on their own thread; HITCH also times the pipe wait and Present.
 
 Why. The window belonged to the port's frame clock thread, the thread that drains the FIFO and gives the guest its vblanks. Its pump
 called DispatchMessage, and DefWindowProc runs its modal loops in place: holding the title bar or a frame edge (move / size), the window
@@ -41,14 +41,14 @@ index 2f5ed2b..491cc30 100644
 - * wait deadlocked at the first frames in another title's port). Posted messages stay queued for the normal pump. */
 +/* FIFO thread: wait until the submit half has finished the batch in flight. With WINDOW_THREAD=0 the window belongs to this
 + * thread, and Present / SetWindowText on the submit thread can SendMessage to it, so sent messages keep being delivered while
-+ * waiting (a plain wait deadlocked at the first frames in another title's port). With the window thread (7929, default) its own
++ * waiting (a plain wait deadlocked at the first frames in another title's port). With the window thread (7937, default) its own
 + * thread answers them and this wait only sees the event. Posted messages stay queued for the normal pump. */
-+static int hz_ms(void); static double hz_now(void); static double s_hz_t[8]; static u32 s_hz_n[8];   /* 7929: HITCH probe (2905), defined below */
++static int hz_ms(void); static double hz_now(void); static double s_hz_t[8]; static u32 s_hz_n[8];   /* 7937: HITCH probe (2905), defined below */
  static void pipe_wait(void)
  {
      if (!s_pipe.busy) return;
      LARGE_INTEGER q0, q1, fq; QueryPerformanceCounter(&q0);
-+    const double hz_pw0 = hz_ms() ? hz_now() : 0;   /* 7929 (HITCH): the frame clock waiting for the submit thread (plain doubles shared with the submit thread: approximate) */
++    const double hz_pw0 = hz_ms() ? hz_now() : 0;   /* 7937 (HITCH): the frame clock waiting for the submit thread (plain doubles shared with the submit thread: approximate) */
      for (;;) {
          const DWORD r = MsgWaitForMultipleObjects(1, &s_pipe.done, FALSE, INFINITE, QS_SENDMESSAGE);
          if (r == WAIT_OBJECT_0) break;
@@ -64,12 +64,12 @@ index 2f5ed2b..491cc30 100644
  extern int      cellOskDialog_overlay_mode(void);   /* 1 = Yes/No confirmation, 2 = choice */
  extern const wchar_t* cellOskDialog_choice_label(int b);
  
-+/* 7929: the window thread's state, used by the window procedure. s_win_thread is set before that thread starts (and cleared if it
++/* 7937: the window thread's state, used by the window procedure. s_win_thread is set before that thread starts (and cleared if it
 + * could not be created), so a close that comes in while the window is being created already takes the threaded path. */
 +static volatile LONG s_win_thread = 0;   /* 1: the window belongs to win_thread_main */
 +static volatile LONG s_init_failed = 0;  /* 1: rsx_d3d12_backend_init failed after the window was made: nobody polls the closed flag */
 +#define WM_JSP_DESTROY (WM_APP + 0x29)  /* shutdown: the only DestroyWindow in threaded mode, on the owner thread */
-+/* Esc, the close button and rsx_d3d12_request_close. Threaded (7929): set the flag the frame clock's pump reports and hide the window,
++/* Esc, the close button and rsx_d3d12_request_close. Threaded (7937): set the flag the frame clock's pump reports and hide the window,
 + * but do not destroy it: the submit thread may be inside Present or SetWindowTextA for it right now. It is destroyed at shutdown
 + * (WM_JSP_DESTROY) or with the process. When the backend never came up, nothing reads the flag (main.cpp stops pumping on a failed
 + * init), so the process ends here, as "End task" on the unanswered window did before. WINDOW_THREAD=0: destroy at once, as before. */
@@ -93,9 +93,9 @@ index 2f5ed2b..491cc30 100644
      }
      case WM_CLOSE:
 -        s_d3d.window_closed = 1;
-+        win_close(hwnd);   /* 7929 */
++        win_close(hwnd);   /* 7937 */
 +        return 0;
-+    case WM_JSP_DESTROY:   /* 7929: shutdown, threaded mode */
++    case WM_JSP_DESTROY:   /* 7937: shutdown, threaded mode */
          DestroyWindow(hwnd);
          return 0;
      case WM_DESTROY:
@@ -108,7 +108,7 @@ index 2f5ed2b..491cc30 100644
 -            DestroyWindow(hwnd);
 -        }
 +        if (wp == VK_ESCAPE && !(lp & 0x40000000))
-+            win_close(hwnd);   /* 7929 */
++            win_close(hwnd);   /* 7937 */
          if (wp == VK_F11 && !(lp & 0x40000000)) win_set_fullscreen(hwnd, !s_win_full);
          return 0;
      case WM_SIZING: {   /* 2500: keep the game's aspect ratio while the frame is dragged */
@@ -116,7 +116,7 @@ index 2f5ed2b..491cc30 100644
      return h;
  }
  
-+/* 7929: the window lives on its own thread, which does nothing but pump its messages (WINDOW_THREAD=0: on the calling thread, the
++/* 7937: the window lives on its own thread, which does nothing but pump its messages (WINDOW_THREAD=0: on the calling thread, the
 + * old way). Before, the window belonged to the thread that also drains the FIFO and gives the guest its vblanks (the port's frame
 + * clock), and DispatchMessage runs DefWindowProc's modal loops in place: holding the title bar or a frame edge (move / size), the
 + * window menu (Alt, Alt+Space, a click on the icon) and any slow message sent by another process (overlays, hooks) stopped the
@@ -180,7 +180,7 @@ index 2f5ed2b..491cc30 100644
       * offscreen-only batch. */
      if (f->present) {
          const int pm = d3d12_present_mode();   /* 2915: 0 no wait (default), 1 on the vblank, 2 no wait with tearing */
-+        const double hz_p0 = hz_ms() ? hz_now() : 0;   /* 7929 (HITCH): the Present call itself (on the submit thread with PIPE=1) */
++        const double hz_p0 = hz_ms() ? hz_now() : 0;   /* 7937 (HITCH): the Present call itself (on the submit thread with PIPE=1) */
          if (pm == 1)
              s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 1, 0);
          else
@@ -199,7 +199,7 @@ index 2f5ed2b..491cc30 100644
                      ++n_hitch, (unsigned long long)s_d3d.frame_count, dt, gap, s_hz_t[0], s_hz_n[0], s_hz_t[1], s_hz_n[1],
 -                    s_hz_t[2], s_hz_n[2], s_hz_t[3], s_hz_n[3], s_hz_t[4], s_hz_n[4], s_hz_t[5], s_dbg_last_draws, 10);
 +                    s_hz_t[2], s_hz_n[2], s_hz_t[3], s_hz_n[3], s_hz_t[4], s_hz_n[4], s_hz_t[5], s_dbg_last_draws,
-+                    s_hz_t[6], s_hz_n[6], s_hz_t[7], s_hz_n[7], 10);   /* 7929: pipe wait = the frame clock waiting for the submit thread */
++                    s_hz_t[6], s_hz_n[6], s_hz_t[7], s_hz_n[7], 10);   /* 7937: pipe wait = the frame clock waiting for the submit thread */
          for (int k = 0; k < 8; k++) { s_hz_t[k] = 0; s_hz_n[k] = 0; }
          last_end = t1;
      }
@@ -208,7 +208,7 @@ index 2f5ed2b..491cc30 100644
                   title ? title : "ps3recomp");
      }
 -    s_d3d.hwnd = create_window(width, height, title);
-+    s_d3d.hwnd = create_window_threaded(width, height, title);   /* 7929 */
++    s_d3d.hwnd = create_window_threaded(width, height, title);   /* 7937 */
      if (!s_d3d.hwnd) {
          pipe_effective_close();
          printf("[D3D12] ERROR: Window creation failed\n");
@@ -216,7 +216,7 @@ index 2f5ed2b..491cc30 100644
      if (init_d3d12(s_d3d.bb_w, s_d3d.bb_h) != 0) {   /* the swap chain: guest size x RES_SCALE */
          pipe_effective_close();
          printf("[D3D12] ERROR: D3D12 initialization failed\n");
-+        if (s_win_thread) {   /* 7929: the window thread keeps the window answering; a close now ends the process (win_close) */
++        if (s_win_thread) {   /* 7937: the window thread keeps the window answering; a close now ends the process (win_close) */
 +            InterlockedExchange(&s_init_failed, 1);
 +            if (*(volatile int*)&s_d3d.window_closed) { fflush(stdout); fflush(stderr); ExitProcess(1); }   /* it was closed already */
 +        }
@@ -228,7 +228,7 @@ index 2f5ed2b..491cc30 100644
      if (s_d3d.device) s_d3d.device->lpVtbl->Release(s_d3d.device);
  
 -    if (s_d3d.hwnd) DestroyWindow(s_d3d.hwnd);
-+    if (s_d3d.hwnd) {   /* 7929: only the owner thread can destroy it */
++    if (s_d3d.hwnd) {   /* 7937: only the owner thread can destroy it */
 +        if (s_win_thread) PostMessageA(s_d3d.hwnd, WM_JSP_DESTROY, 0, 0);
 +        else DestroyWindow(s_d3d.hwnd);
 +    }
@@ -240,7 +240,7 @@ index 2f5ed2b..491cc30 100644
          DispatchMessageA(&msg);
      }
 -    return s_d3d.window_closed ? -1 : 0;
-+    return *(volatile int*)&s_d3d.window_closed ? -1 : 0;   /* 7929: set by the window thread */
++    return *(volatile int*)&s_d3d.window_closed ? -1 : 0;   /* 7937: set by the window thread */
  }
  
  static void rsx_d3d12_backend_present_hz_impl(void)
@@ -253,7 +253,7 @@ index 2f5ed2b..491cc30 100644
                      ++n_hitch, (unsigned long long)s_d3d.frame_count, dt, gap, s_hz_t[0], s_hz_n[0], s_hz_t[1], s_hz_n[1],
 -                    s_hz_t[2], s_hz_n[2], s_hz_t[3], s_hz_n[3], s_hz_t[4], s_hz_n[4], s_hz_t[5], s_dbg_last_draws, 10);
 +                    s_hz_t[2], s_hz_n[2], s_hz_t[3], s_hz_n[3], s_hz_t[4], s_hz_n[4], s_hz_t[5], s_dbg_last_draws,
-+                    s_hz_t[6], s_hz_n[6], s_hz_t[7], s_hz_n[7], 10);   /* 7929: pipe wait = the frame clock waiting for the submit thread */
++                    s_hz_t[6], s_hz_n[6], s_hz_t[7], s_hz_n[7], 10);   /* 7937: pipe wait = the frame clock waiting for the submit thread */
          for (int k = 0; k < 8; k++) { s_hz_t[k] = 0; s_hz_n[k] = 0; }
          last_end = t1;
      }

@@ -33,6 +33,9 @@
 !/docs/character-details/
 /docs/character-details/*
 !/docs/character-details/*.md
+!/docs/code-map/
+/docs/code-map/*
+!/docs/code-map/*.md
 
 # Notes: text, patches and scripts only
 !/docs/archive/jstars-notes/
@@ -120,6 +123,11 @@ __pycache__/
 # CI workflows
 !/.github/
 
+# The list of mods a maintainer has played (docs/MODS.md)
+!/mods/
+/mods/*
+!/mods/tested.json
+
 # Our own art (generated, nothing from the game); after the never-list so these exact files are kept
 !/assets/
 /assets/*
@@ -190,6 +198,10 @@ __pycache__/
 !/installer/tools/native_fight_test.sh
 !/installer/tools/discord_test.cpp
 !/installer/tools/discord_test.sh
+!/installer/tools/menu_lang_test.cpp
+!/installer/tools/menu_lang_test.sh
+!/installer/tools/train_readout_test.cpp
+!/installer/tools/train_readout_test.sh
 !/installer/tools/settings_test.cpp
 !/installer/tools/settings_test.sh
 !/installer/tools/port_overlay_test.c
@@ -206,6 +218,12 @@ __pycache__/
 !/installer/tools/net_session_test.sh
 !/installer/tools/net_replay_test.cpp
 !/installer/tools/replay_dump.cpp
+!/installer/tools/host_abort_test.cpp
+!/installer/tools/host_abort_test.sh
+!/installer/tools/net_debug_gate_test.cpp
+!/installer/tools/net_debug_gate_test.sh
+!/installer/tools/net_team_rule_test.cpp
+!/installer/tools/net_team_rule_test.sh
 !/installer/tools/net_online_test.cpp
 !/installer/tools/net_online_test.sh
 !/installer/tools/net_postgame_test.cpp
@@ -246,12 +264,12 @@ __pycache__/
 !/installer/tools/stall_rule_test.sh
 !/installer/tools/sharepad_wd_test.cpp
 !/installer/tools/sharepad_wd_test.sh
+!/installer/tools/sys_net_test.sh
 !/installer/tools/thread_audit_test.cpp
 !/installer/tools/thread_audit_test.sh
 !/installer/tools/fight_setup_rule_test.cpp
 !/installer/tools/fight_setup_rule_test.sh
 !/installer/tools/audio_lock_test.sh
-!/installer/tools/sys_net_test.sh
 !/installer/tools/np_nat_test.sh
 !/installer/patches/
 /installer/patches/*

@@ -89,7 +89,8 @@ void     ppu_sysprx_register(void);           /* boot-critical CRT (sys_initiali
 void     ppu_fs_register(void);               /* cellFs over the real game directory */
 void     lv2_init_syscalls(void);             /* the lv2 syscall table */
 void     cellGame_init_from_paramsfo(const char* sfo_path);   /* libs/system/cellGame.c */
-const char* cellGame_get_title_id(void);                      /* libs/system/cellGame.c: PARAM.SFO's TITLE_ID */
+extern "C" void jsp_mp_init(const char* title_id);                /* feat_menu_pages.cpp: the disc's title id gates the two-page Main Menu */
+const char* cellGame_get_title_id(void);                     /* libs/system/cellGame.c: PARAM.SFO's TITLE_ID */
 extern "C" void jsp_discord_start(void);   /* jsp_discord.cpp (ENHANCEMENT, Discord Rich Presence) */
 void     jsp_mods_init(const char* vfs_root, const char* eboot, const char* title_id);   /* jsp_mods.cpp (ENHANCEMENT, the mods folder) */
 void     cellfs_add_path_mapping(const char* ps3_prefix, const char* host_path);   /* libs/filesystem/cellFs.c */
@@ -842,6 +843,7 @@ int main(int argc, char** argv)
      * virtual-file hook; with no list or JSP_MODS=0 it registers nothing. Before the PPU table and jsp_rollback_after_table: the rollback
      * build word folds in the mod set, and a gameplay set switches the game's own online off before the guest can start it. */
     jsp_mods_init(ppu_vfs_root, argv[1], cellGame_get_title_id());
+    jsp_mp_init(cellGame_get_title_id());   /* ENHANCEMENT (feat_menu_pages.cpp): the disc decides whether the two-page Main Menu runs, before the menu is set up */
     jsp_discord_start();   /* ENHANCEMENT (Discord Rich Presence, jsp_discord.cpp): JSP_DISCORD=0 turns it off */
 
     ppu_recomp_register();   /* lifted function table -> address map */

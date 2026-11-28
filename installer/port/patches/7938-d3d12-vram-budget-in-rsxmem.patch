@@ -1,4 +1,4 @@
-Patch 7930 (diagnostic, rollback netcode stalls): the [RSXMEM] line also shows video memory usage and budget.
+Patch 7938 (diagnostic, rollback netcode stalls): the [RSXMEM] line also shows video memory usage and budget.
 
 Why. test11 research (RESEARCH-TEST12.md) placed the desktop's 66-83 ms "present" runs inside render_frame_prepare's full GPU wait, so
 the GPU itself was slow for whole runs of frames. One suspect is video memory over-commit: when a process's GPU memory use goes over
@@ -19,7 +19,7 @@ index 491cc30..0f69826 100644
  }
  static int d3d12_vsync_off(void) { return d3d12_present_mode() == 2; }   /* the swap chain asks for tearing only then */
  
-+/* 7930: the adapter the device runs on, for the video memory figures of the [RSXMEM] line (NULL: not available). */
++/* 7938: the adapter the device runs on, for the video memory figures of the [RSXMEM] line (NULL: not available). */
 +static IDXGIAdapter3* s_vram_ad = NULL;
 +
  static int init_d3d12(u32 width, u32 height)
@@ -29,7 +29,7 @@ index 491cc30..0f69826 100644
          factory->lpVtbl->Release(factory);
          return -1;
      }
-+    {   /* 7930: keep the device's adapter as IDXGIAdapter3 for QueryVideoMemoryInfo (Windows 10+; NULL when it is not there) */
++    {   /* 7938: keep the device's adapter as IDXGIAdapter3 for QueryVideoMemoryInfo (Windows 10+; NULL when it is not there) */
 +        LUID luid = {0, 0};
 +        s_d3d.device->lpVtbl->GetAdapterLuid(s_d3d.device, &luid);
 +        if (FAILED(factory->lpVtbl->EnumAdapterByLuid(factory, luid, &IID_IDXGIAdapter3, (void**)&s_vram_ad))) s_vram_ad = NULL;
@@ -42,7 +42,7 @@ index 491cc30..0f69826 100644
              PROCESS_MEMORY_COUNTERS pmc; memset(&pmc, 0, sizeof pmc); pmc.cb = sizeof pmc;
              K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc);
 -            fprintf(stderr, "[RSXMEM] t=%llus frame=%u ws=%lluMB pagefile=%lluMB pipelines=%d removed=0x%08lX\n",
-+            /* 7930: video memory, local (VRAM) and non-local (shared system memory): usage / the budget the OS gives this process, in MB.
++            /* 7938: video memory, local (VRAM) and non-local (shared system memory): usage / the budget the OS gives this process, in MB.
 +             * Queried here only, once per line (every 30 s); " vram=?" when the adapter has no IDXGIAdapter3. Appended at the end so
 +             * readers of the older fields keep working. Usage over budget means the OS is paging this process's GPU memory. */
 +            char vb[128] = " vram=?";
@@ -66,7 +66,7 @@ index 491cc30..0f69826 100644
      if (s_d3d.rtv_heap) s_d3d.rtv_heap->lpVtbl->Release(s_d3d.rtv_heap);
      if (s_d3d.swap_chain) s_d3d.swap_chain->lpVtbl->Release(s_d3d.swap_chain);
      if (s_d3d.cmd_queue) s_d3d.cmd_queue->lpVtbl->Release(s_d3d.cmd_queue);
-+    if (s_vram_ad) { s_vram_ad->lpVtbl->Release(s_vram_ad); s_vram_ad = NULL; }   /* 7930 */
++    if (s_vram_ad) { s_vram_ad->lpVtbl->Release(s_vram_ad); s_vram_ad = NULL; }   /* 7938 */
      if (s_d3d.device) s_d3d.device->lpVtbl->Release(s_d3d.device);
  
-     if (s_d3d.hwnd) {   /* 7929: only the owner thread can destroy it */
+     if (s_d3d.hwnd) {   /* 7937: only the owner thread can destroy it */

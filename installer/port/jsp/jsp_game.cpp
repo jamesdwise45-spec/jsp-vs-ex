@@ -58,8 +58,11 @@
 
 #include "ps3emu/error_codes.h"
 #include "ppu_recomp.h"     /* ppu_context, vm_base */
+#include "jsp_region.h"
 #include "jsp_lod_lifetime.h"
 #include "jsp_discord.h"   /* ENHANCEMENT (Discord Rich Presence): jsp_game_presence */
+#include "jsp_overlay_api.h"   /* the port overlay (toolkit patch 2517): the Training readout */
+#include "jsp_train_readout.h"
 
 extern "C" void ps3_hle_register_ctx(uint32_t nid, const char* name,
                                      void (*fn)(ppu_context*));
@@ -68,6 +71,10 @@ extern "C" int32_t cellGameDataCheck(uint32_t type, const char* dirName, void* s
 extern "C" int32_t cellGameContentPermit(char* contentInfoPath, char* usrdirPath);
 extern "C" int32_t cellGameCreateGameData(void* init, char* tmp_contentInfoPath, char* tmp_usrdirPath);
 extern "C" volatile unsigned long long g_ppu_fs_last_read_ms;   /* ppu_fs.cpp: last cellFsRead */
+extern "C" int jsp_port_menu_overlay_held(void);   /* jsp_port_menu.cpp: 1 while its page, version line or join prompt holds the overlay */
+extern "C" int jsp_net_overlay_held(void);         /* jsp_net_game.cpp: 1 while the rollback message line or a status badge holds the overlay */
+extern "C" int jsp_net_boot_lobby(void);           /* jsp_net_game.cpp: 1 = the lobby start (JSP_ROLLBACK=1 with no role key: native rooms pair the players) */
+extern "C" int jsp_stepper_in_replay(void);        /* jsp_stepper.cpp: 1 while the rollback core runs ticks again after a rollback */
 extern "C" void (*g_spu_put_hook_img)(int image_id, uint32_t ea, uint32_t size);   /* spu_channels.c */
 extern "C" void (*g_cellpad_filter)(uint32_t port_no, uint16_t* buttons, uint16_t* lx, uint16_t* ly);   /* cellPad.c */
 extern "C" void (*g_cellpad_rstick_filter)(uint32_t port_no, uint16_t* rx, uint16_t* ry);   /* cellPad.c */
@@ -87,6 +94,12 @@ extern "C" int  cellOskDialog_overlay_key(unsigned vk);
 extern "C" int  cellOskDialog_confirm_open(const wchar_t* prompt);
 extern "C" int  cellOskDialog_confirm_poll(void);
 extern "C" int  cellOskDialog_choice_open(const wchar_t* prompt, const wchar_t* left, const wchar_t* right);
+#include "jsp_menu_lang.h"   // the pop-up texts per language (the game's own words), see feat_menu_pages.cpp
+extern "C" const char* jsp_mp_lang(void);
+/* the text of a pop-up window; one language per window: dlg is the language of the whole window (mpl: the shown language when every cell of the window is
+ * ASCII, else English, the overlay font being ASCII only); the buffers stay valid (the dialog may keep the pointer); slots 0-2 and 3-5 are the two windows */
+static const char* mpl(jml::Id a, jml::Id b, jml::Id c) { const jml::Id ids[3] = { a, b, c }; return jml::dialog_lang(ids, 3, jsp_mp_lang()) == jsp_mp_lang() ? jsp_mp_lang() : "en"; }   /* both pointers are stable */
+static const wchar_t* mpw(int slot, jml::Id id, const char* dlg) { static std::wstring b[6]; const std::u16string u = jml::text_overlay(id, dlg); b[slot].assign(u.begin(), u.end()); return b[slot].c_str(); }
 extern "C" void rsx_d3d12_request_close(void);                   /* rsx_d3d12_backend.c */
 extern "C" int (*g_rsx_copy_rects)(short (*rects)[6], int max);   /* rsx_d3d12_backend.c */
 extern "C" const uint32_t* (*g_rsx_stamp)(short* x, short* y, short* w, short* h, short* show_w, short* show_h);   /* rsx_d3d12_backend.c */
@@ -108,6 +121,27 @@ __attribute__((weak)) void six_pad_watch(uint32_t port, uint16_t* b);
 __attribute__((weak)) void six_ask_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void six_icall(uint32_t target, uint64_t* gpr);
 __attribute__((weak)) float six_ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay);
+/* feat_training_opts.cpp (more Training options: CPU Level and Behavior, position resets and saved positions, Support cooldown,
+ * Infinite Victory Burst, the key line); weak: absent = the Training settings as before */
+__attribute__((weak)) int train_opt_count(void);                 /* how many rows for the old Training settings menu */
+__attribute__((weak)) const char* train_opt_line(int i);         /* a row's text, e.g. "CPU: Guard" */
+__attribute__((weak)) void train_opt_press(int i);               /* Cross on a row */
+__attribute__((weak)) int train_opt_dummy_ai(void);              /* 1: the training dummy is driven through its AI unit (its pad getters answer as usual) */
+__attribute__((weak)) void train_opt_icall(uint32_t target, uint64_t* gpr);
+__attribute__((weak)) void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
+__attribute__((weak)) int train_opt_layer(int redraw);           /* 1: its key line or message is on the overlay and carries the Training readout (readout_tick) */
+/* feat_training_menu.cpp (the two-window Training pause menu); weak: absent = the pause menu's Training settings row */
+__attribute__((weak)) int train_menu_on(void);                   /* 1: the new menu replaces the pause menu's Training settings row */
+__attribute__((weak)) int train_menu_hide(const float* box);     /* 1: this HUD draw is the game's own pause panel, under our windows: not drawn */
+__attribute__((weak)) int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);   /* 1: the menu took the pad read */
+extern "C" __attribute__((weak)) int jsp_ps_active(void);        /* feat_port_settings.cpp (may be absent): its screen is up */
+/* feat_model_preview.cpp (the Model Viewer in place of the grid on the 1 Player Character Select); weak: absent = the grid as before */
+__attribute__((weak)) void model_preview_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
+__attribute__((weak)) void model_preview_icall(uint32_t target, uint64_t* gpr);
+/* feat_arcade_coop.cpp (Arcade for 2 Players: a 1 Player / 2 Players window, Player 2 plays the partner in split screen); weak: absent = Arcade as before */
+__attribute__((weak)) void arc_coop_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
+__attribute__((weak)) void arc_coop_icall(uint32_t target, uint64_t* gpr);   /* a test switch of that file */
+int mp_page_now();   /* feat_menu_pages.cpp: 0 the top page, 1 Battle Modes */
 
 namespace {
 
@@ -375,7 +409,7 @@ void pc_text_put(int image_id, uint32_t ea, uint32_t size)
     if (lo < base) lo = ea;
     const uint32_t hi = ea + size;
     static int exit_text = -1;
-    if (exit_text < 0) { const char* e = std::getenv("EXIT_OPTION"); exit_text = (e && e[0] == '0') ? 0 : 1; }
+    if (exit_text < 0) { const char* e = std::getenv("EXIT_OPTION"); exit_text = (!jsp_game_is_us() || (e && e[0] == '0')) ? 0 : 1; }   /* Exit Game is US only (below) */
     for (uint32_t a = lo; a + 2 <= hi; a++) {
         const uint8_t* p = vm_base + a;
         if ((p[0] != 'P' && p[0] != 'U' && p[0] != 'o') || p[1] != 0) continue;
@@ -604,6 +638,7 @@ volatile int g_presence_stage = -1;   // ENHANCEMENT (Discord presence): the cho
  * called in the last moment and the object still has that vtable. */
 struct SeenScreen { volatile uint32_t obj; volatile unsigned long long ms; };
 SeenScreen g_seen_main, g_seen_charsel, g_seen_panel, g_seen_stage, g_seen_stage_time;
+volatile uint32_t g_panel_objs[2] = { 0, 0 }; volatile unsigned long long g_panel_ms[2] = { 0, 0 };   /* the settings panels seen (two on the 2 Players Character Select) */
 
 bool screen_up(const SeenScreen& sc, uint32_t vtable)
 {
@@ -620,6 +655,13 @@ void screens_note(uint32_t target, uint32_t r3)
     case 0x0019AA74u: sc = &g_seen_charsel; break;     /* character select, vtable 0x0087C3D0 */
     case 0x0019E2E8u:                                  /* its panels: the settings panel, vtable 0x0087C4A0 */
         if (vm_read32(r3) != 0x0087C4A0u) return;
+        {   /* the 2 Players screen has a panel for each player: both are remembered, and the one that is open (+0x2C = 2) is "the" panel */
+            const unsigned long long now = GetTickCount64();
+            int at = g_panel_objs[0] == r3 ? 0 : g_panel_objs[1] == r3 ? 1 : (g_panel_ms[0] <= g_panel_ms[1] ? 0 : 1);
+            g_panel_objs[at] = r3; g_panel_ms[at] = now;
+            const uint32_t cur = g_seen_panel.obj;
+            if (cur && cur != r3 && now - g_seen_panel.ms < 300 && vm_read32(cur) == 0x0087C4A0u && vm_read32(cur + 0x2C) == 2u && vm_read32(r3 + 0x2C) != 2u) return;
+        }
         sc = &g_seen_panel; break;
     case 0x0026EF94u: sc = &g_seen_stage; break;       /* stage select, vtable 0x0087FCF8 */
     case 0x00279F0Cu: sc = &g_seen_stage_time; break;  /* its time limit box, vtable 0x00880018 */
@@ -702,6 +744,7 @@ bool hud_target(uint32_t rt_off)
 float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
 {
     if (six_ui_scale) { const float cs = six_ui_scale(rt_off, box, ax, ay); if (cs != 1.0f) return cs; }   /* feat_3v3.cpp: 3v3 Character Select layout */
+    if (train_menu_hide && hud_target(rt_off) && train_menu_hide(box)) { *ax = 8.0f; *ay = 8.0f; return 0.0001f; }   /* the game's pause panel under the Training menu's windows */
     static float s = -1.0f;
     static int sgen = -1;
     if (s < 0.0f || sgen != jsp_setting_gen()) {   /* live: the in-game Graphics page changes it */
@@ -770,6 +813,10 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
       { if (!banner_cur) { s_bbox[0] = box[0]; s_bbox[1] = box[1]; s_bbox[2] = box[2]; s_bbox[3] = box[3]; } banner_cur = true; } }
     const float cx = (box[0] + box[2]) * 0.5f, cy = (box[1] + box[3]) * 0.5f;
     if (cy > 0.65f) { *ax = 0.0f; *ay = 1.0f; return s; }                  /* top: y < 126 px (bars, emblem, its pointer) */
+    /* 3v3: a third fighter's face icon in the player block sits just above the partner icon, centre y -0.44 / -0.39 (boxes
+     * -0.714,-0.501..-0.629,-0.387 and -0.724,-0.502..-0.628,-0.269 measured at 50 %), above the bottom line below, so it
+     * kept its full size at a smaller HUD size. Small pieces left of x -0.6 down to y -0.3 go with the bottom-left block. */
+    if (cx < -0.6f && cy < -0.3f && cy >= -0.45f && box[2] - box[0] < 0.15f && box[3] - box[1] < 0.3f && !banner_prev && !banner_cur) { *ax = -1.0f; *ay = -1.0f; return s; }
     if (cy < -0.45f && !banner_prev && !banner_cur) {                      /* bottom: y > 522 px */
         if (cx < 0.2f)  { *ax = -1.0f; *ay = -1.0f; return s; }            /* x < 768 px */
         if (cx > 0.45f) { *ax = 1.0f;  *ay = -1.0f; return s; }            /* x > 928 px */
@@ -778,7 +825,8 @@ float ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay)
 }
 
 /* AA_MODE=off|fxaa|fxaa2|smaa (launcher): edge smoothing, in fights only, on the scene as it is
- * copied into the HUD's target: menus and the HUD are left alone. Same fight test as ui_scale. */
+ * copied into the HUD's target: menus and the HUD are left alone. Same fight test as ui_scale.
+ * SHARPEN adds the sharpen pass on the same copy (below). */
 int aa_mode(uint32_t rt_off)
 {
     static int m = -1;
@@ -789,9 +837,13 @@ int aa_mode(uint32_t rt_off)
         const bool set = jsp_setting_get("AA_MODE", e, sizeof e) != 0;
         m = !set ? 0 : !std::strcmp(e, "fxaa") ? 1 : !std::strcmp(e, "fxaa2") ? 2 : !std::strcmp(e, "smaa") ? 3 : 0;
     }
-    if (!m || !hud_target(rt_off)) return 0;
+    /* ENHANCEMENT: SHARPEN=<1..100> (settings: Sharpening): toolkit 2519 sharpens the same scene copy after the smoothing; asked for
+     * with +16 on the answer. Read once: the pass keeps the strength it was first built with (a change applies at the next start). */
+    static int sh = -1;
+    if (sh < 0) { const char* e = std::getenv("SHARPEN"); sh = (e && std::atoi(e) > 0) ? 16 : 0; }
+    if ((!m && !sh) || !hud_target(rt_off)) return 0;
     const uint32_t st = vm_read32(0x0094DEC4u);
-    return st == 0x13 || st == 0x14 || fight_hud_up() ? m : 0;
+    return st == 0x13 || st == 0x14 || fight_hud_up() ? (m | sh) : 0;
 }
 
 /* Point-and-click: move the main menu's cursor straight to the entry next to
@@ -1070,6 +1122,20 @@ int training_find(uint32_t obj)
 FILE* g_bal = nullptr;
 uint32_t g_bal_obj[8];
 int g_bal_nobj = 0;
+
+/* ENHANCEMENT (display only, on by default in Training, TRAINING_READOUT=0 off): the Training readout (jsp_train_readout.h), the last
+ * hit's damage, the combo's hits and total, both fighters' health and Stamina, top right. Fed from the damage call @0x00085B84 (on the
+ * game's thread) and from training_tick (the pad poll), so its state is behind a lock; drawn by readout_tick. It writes nothing to the game. */
+jptr::Readout g_readout;
+std::mutex g_readout_mu;
+bool g_readout_drawn = false;   /* the overlay holds the readout (close it only then, so other overlay users are not wiped) */
+bool g_readout_show = false;    /* the readout is to be seen now (readout_tick); read by jsp_tr_readout_draw */
+/* This fight: Player 1 has entered its first state, so the intros are over and the fighters can move (the indirect call 0x0004296C with
+ * +4 == 0, the sign the test auto-pilot waits for; ASSUMPTION: measured on the US disc, not read from the game's code). Set on the
+ * game's thread, cleared by readout_tick when the scene word shows a menu or a loading screen. The readout waits for it: it is not
+ * shown over the intros (the maintainer 2026-11-25). Display only: nothing of the game is written. */
+std::atomic<bool> g_p1_can_move{false};
+bool g_readout_carried = false; /* feat_training_opts.cpp's drawing carries the readout (its key line is on the same layer) */
 
 FILE* bal_file()
 {
@@ -1518,6 +1584,23 @@ const int k_setting_count = (int)(sizeof k_settings / sizeof k_settings[0]);
 const uint32_t k_text_row = 12, k_text_back = 13;
 const uint32_t k_copy_settings = k_pause_copy + 0x400u;
 uint32_t g_pause_texts = 0;
+/* Extra rows from feat_training_opts.cpp: each borrows a text slot this menu never shows and, because those slots are
+ * small (26-74 bytes), the slot's entry is pointed at a 0x80-byte text buffer of ours after the tables. */
+const uint32_t k_extra_slots[8] = { 4, 5, 6, 7, 11, 14, 17, 19 };
+const uint32_t k_extra_text = k_pause_copy + 0x900u, k_extra_text_size = 0x80u;
+int extra_rows() { const int n = train_opt_count ? train_opt_count() : 0; return n < 0 ? 0 : n > 8 ? 8 : n; }
+void pause_extra_text(int i)
+{
+    if (!train_opt_line || i < 0 || i >= extra_rows()) return;
+    const uint32_t pack = g_pause_texts, slot = k_extra_slots[i];
+    if (vm_read32(pack) != k_stpk || slot >= vm_read32(pack + 8)) return;
+    const uint32_t entry = pack + 16 + slot * 48, buf = k_extra_text + (uint32_t)i * k_extra_text_size;
+    if (pack + vm_read32(entry) != buf) {
+        vm_write32(buf, 0xFFFE0000u);   /* the BOM FF FE, then an empty text */
+        vm_write32(entry, buf - pack); vm_write32(entry + 4, k_extra_text_size);
+    }
+    pause_set_text(pack, slot, train_opt_line(i));
+}
 
 void pause_setting_text(const PauseSetting& st)
 {
@@ -1547,7 +1630,7 @@ void pause_open(uint64_t* gpr)
     const uint32_t entry = pack + 16 + k_table_pause * 48, entry2 = pack + 16 + k_table_settings * 48;
     const uint32_t table = pack + vm_read32(entry);
     const bool ours = table == k_pause_copy;
-    if (!training_active() || kind != k_table_pause) {
+    if (!training_active() || kind != k_table_pause || (train_menu_on && train_menu_on())) {   /* the two-window menu: the game's pause menu stays as it is, hidden under it */
         if (ours) { vm_write32(entry, g_pause_offset); vm_write32(entry2, g_settings_offset); }
         return;
     }
@@ -1563,7 +1646,7 @@ void pause_open(uint64_t* gpr)
         vm_write32(k_pause_copy, rows + 1);
         /* Training settings, built from the Yes/No box: a title, one row per setting, then Back */
         const uint32_t box = pack + vm_read32(pack + 16 + 23 * 48);   /* Restart's Yes/No */
-        const uint32_t set_rows = 2u + (uint32_t)k_setting_count;
+        const uint32_t set_rows = 2u + (uint32_t)k_setting_count + (uint32_t)extra_rows();
         for (uint32_t i = 0; i < 0x10u + k_pause_row; i += 4) vm_write32(k_copy_settings + i, vm_read32(box + i));
         vm_write32(k_copy_settings, set_rows);
         vm_write32(k_copy_settings + 0x10u + 4, k_text_row);
@@ -1572,7 +1655,7 @@ void pause_open(uint64_t* gpr)
             const uint32_t to = k_copy_settings + 0x10u + r * k_pause_row;
             for (uint32_t i = 0; i < k_pause_row; i += 4) vm_write32(to + i, vm_read32(no_row + i));
             const bool back = r == set_rows - 1;
-            vm_write32(to + 4, back ? k_text_back : k_settings[r - 1].text);
+            vm_write32(to + 4, back ? k_text_back : (int)r - 1 < k_setting_count ? k_settings[r - 1].text : k_extra_slots[(int)r - 1 - k_setting_count]);
             vm_write32(to + 8, k_next_back);
             vm_write32(to + 0x48, r == 1 ? 5u : 1u);
         }
@@ -1599,6 +1682,7 @@ void pause_open(uint64_t* gpr)
     pause_set_text(g_pause_texts, k_text_row, "Training settings");
     pause_set_text(g_pause_texts, k_text_back, "Back");
     for (const PauseSetting& st : k_settings) pause_setting_text(st);
+    for (int i = 0; i < extra_rows(); i++) pause_extra_text(i);
 }
 
 /* Replaces a text in the V_Pause pack (STPK, held at object +0x38) in memory. UTF-16 little-endian after a BOM. */
@@ -1632,6 +1716,14 @@ void pause_tick(uint16_t* b)
     if (!pause_up() || vm_read32(g_pause_obj + 0x30) != k_copy_settings) return;
     const uint32_t depth = vm_read32(g_pause_obj + 0x3AC);
     const int i = (int)vm_read32(g_pause_obj + 0x3C + depth * 0x58 + 4) - 1;
+    if (i >= k_setting_count && i < k_setting_count + extra_rows() && (cur & CROSS)) {   /* a row of feat_training_opts.cpp */
+        if ((pressed & CROSS) && train_opt_press) {
+            train_opt_press(i - k_setting_count);
+            for (int k = 0; k < extra_rows(); k++) pause_extra_text(k);
+        }
+        *b = (uint16_t)(cur & ~CROSS);
+        return;
+    }
     if (i < 0 || i >= k_setting_count || !(cur & CROSS)) return;
     if (pressed & CROSS) {
         *k_settings[i].on = !*k_settings[i].on;
@@ -2676,6 +2768,9 @@ void impossible_icall(uint32_t target, uint64_t* gpr)
 int training_icall(uint32_t target, uint64_t* gpr)
 {
     if (six_icall) six_icall(target, gpr);   /* feat_3v3.cpp */
+    if (train_opt_icall) train_opt_icall(target, gpr);   /* feat_training_opts.cpp */
+    if (arc_coop_icall) arc_coop_icall(target, gpr);   /* feat_arcade_coop.cpp */
+    if (model_preview_icall) model_preview_icall(target, gpr);   /* feat_model_preview.cpp */
     if (target == 0x003959C8u) {
         if (!JSP_LOD_ENTRY_HOOKS_VERIFIED || !jsp_lod_hooks_active()) lod_select_hook((uint32_t)gpr[3]);
         return 0; // the verified entry wrapper applies it exactly once
@@ -2760,6 +2855,7 @@ int training_icall(uint32_t target, uint64_t* gpr)
         }
     }
     if (target == 0x0004296Cu && g_auto.on && vm_read32((uint32_t)gpr[3] + 4) == 0) g_auto.p1_moved = true;
+    if (target == 0x0004296Cu && vm_read32((uint32_t)gpr[3] + 4) == 0) g_p1_can_move.store(true);   /* the Training readout waits for it */
     screens_note(target, (uint32_t)gpr[3]);
     static int dummy_mask = -1;
     if (dummy_mask < 0) { const char* e = std::getenv("TRAINING_DUMMY_TEST"); dummy_mask = e ? (int)std::strtol(e, nullptr, 16) : 0; }
@@ -2786,7 +2882,7 @@ int training_icall(uint32_t target, uint64_t* gpr)
             }
         }
         for (int k = 0; k < g_ndummy; k++)
-            if (g_dummy_pads[k] == o && !(training_active() && g_set_turnbased)) { gpr[3] = 0; return 1; }
+            if (g_dummy_pads[k] == o && !(training_active() && g_set_turnbased) && !(train_opt_dummy_ai && train_opt_dummy_ai())) { gpr[3] = 0; return 1; }
     }
     /* SIX_PROBE: func_0008A540 makes a fighter's health object (class 0x00875198, 0x230 bytes) through a factory call;
      * the host frames above it name the battle code that creates the fighters (llvm-symbolizer on build-pdb). */
@@ -2837,6 +2933,9 @@ int training_icall(uint32_t target, uint64_t* gpr)
     if (d94 > 0 && rec - d94 < 100) gpr[5] = (uint64_t)(int64_t)(rec > 100 ? rec - 100 : 0);
     if (d90 <= 0 && d94 <= 0) return 0;   /* a heal */
     const unsigned long long now = GetTickCount64();
+    /* ENHANCEMENT: the readout takes the damage the game asked for (r4 as it came in, before the cap above rewrote gpr[4]),
+     * so a move's real damage shows even near the cap; the capped value stays in the log line below only. */
+    if (training_fight_scene()) { const bool rr = jsp_stepper_in_replay() != 0; std::lock_guard<std::mutex> lk(g_readout_mu); g_readout.on_hit(obj, d90, now, rr); }   /* a re-run tick: counted already */
     bal_hit(obj, gpr, cur, rec, d90, d94);
     std::printf("[training] hit 0x%08X health %d (%d) damage %d (%d) -> %d (%d)\n", obj, cur, rec, d90, d94,
                 (int32_t)gpr[4], (int32_t)gpr[5]);
@@ -2902,13 +3001,35 @@ void training_tick()
     if (training_no_knockdown() && training_fight_scene())   /* the too-many-hits build-up (health object +0x1A4, knockdown at 150) */
         for (int i = 0; i < g_train_count; i++) vm_write32(g_train[i].obj + 0x1A4, 0);
     kd_dump(false);
-    if (!training_fight_scene()) { g_train_count = 0; g_ntmot = 0; g_npads = 0; g_ndummy = 0; g_ncombo_gauge = 0; g_combo_up = false; kd_restore(); return; }
+    if (!training_fight_scene()) {
+        g_train_count = 0; g_ntmot = 0; g_npads = 0; g_ndummy = 0; g_ncombo_gauge = 0; g_combo_up = false; kd_restore();
+        { std::lock_guard<std::mutex> lk(g_readout_mu); g_readout.reset(); }   /* the fight is over: the next one starts blank */
+        return;
+    }
     const unsigned long long now = GetTickCount64();
     bool up = false;
+    uint32_t combo_hits = 0;   /* the largest combo number shown (gauge class 0x00879DA0 +0x3F0), for the readout */
     for (int k = 0; k < g_ncombo_gauge; k++)
-        if (vm_read32(g_combo_gauge[k]) == 0x00879DA0u && vm_read32(g_combo_gauge[k] + 0x3EC) != 0) up = true;
+        if (vm_read32(g_combo_gauge[k]) == 0x00879DA0u && vm_read32(g_combo_gauge[k] + 0x3EC) != 0) {
+            up = true;
+            const uint32_t h = vm_read32(g_combo_gauge[k] + 0x3F0);
+            if (h > combo_hits) combo_hits = h;
+        }
     if (g_combo_up && !up) g_combo_end = now;
     g_combo_up = up;
+    { /* ENHANCEMENT: the readout's combo (the gauge's up-to-down edge closes it) and vitals. Fighter health object +0x90 health,
+       * +0x98 max (hundredths), +0x9C Stamina, +0xA0 its limit. ASSUMPTION: g_bal_obj[0] (the first fighter the HUD's health getter
+       * noted) is Player 1 and [1] the dummy; to be confirmed in a run. */
+      const bool rr = jsp_stepper_in_replay() != 0;   /* a re-run tick after a rollback (restored memory): the readout ignores it */
+      std::lock_guard<std::mutex> lk(g_readout_mu);
+      g_readout.on_gauge(up, combo_hits, rr);
+      for (int i = 0; i < g_bal_nobj && i < jptr::kSides; i++) {
+          const uint32_t o = g_bal_obj[i];
+          const int32_t max = (int32_t)vm_read32(o + 0x98);
+          if (max <= 0 || max > 1000000) continue;
+          g_readout.set_vitals(i, (int32_t)vm_read32(o + 0x90), max, (int32_t)vm_read32(o + 0x9C), (int32_t)vm_read32(o + 0xA0), rr);
+      }
+    }
     for (int i = 0; i < g_train_count; i++) {
         const uint32_t obj = g_train[i].obj;
         const unsigned long long hit = g_train[i].last_hit;
@@ -2936,6 +3057,81 @@ void training_tick()
     }
 }
 
+/* The readout's box and its two lines, inside a drawing that is open; s scales the 1280 x 720 layout (1 = that size). */
+void readout_box(const std::string& l1, const std::string& l2, float s)
+{
+    const float sc = jptr::kScale * s;
+    const float w1 = jsp_overlay_text_width(l1.c_str(), sc), w2 = jsp_overlay_text_width(l2.c_str(), sc);
+    float w = w1 > w2 ? w1 : w2;
+    if (w <= 0) w = (float)(l1.size() > l2.size() ? l1.size() : l2.size()) * jptr::kGlyphMax * sc;   /* no atlas: the widest estimate */
+    const int right = (int)((float)jptr::kRight * s), pad = (int)((float)jptr::kBoxPad * s);
+    const int bx = right - (int)w - 2 * pad;
+    jsp_overlay_fill_rect(bx, (int)((float)jptr::kBoxY * s), right - bx, (int)((float)jptr::kBoxH * s), JSP_RGBA(0, 0, 0, 160));
+    const uint32_t white = JSP_RGBA(255, 255, 255, 255);
+    jsp_overlay_text_style((float)(right - pad) - (w1 > 0 ? w1 : w), jptr::kY1 * s, l1.c_str(), sc, white, 0);
+    jsp_overlay_text_style((float)(right - pad) - (w2 > 0 ? w2 : w), jptr::kY2 * s, l2.c_str(), sc, white, 0);
+}
+
+/* ENHANCEMENT: draws the Training readout (jsp_train_readout.h) on the port overlay, in the game's menu font with its black rim on a
+ * translucent dark box, as the rollback badge and the Port Settings page. Once per pad poll; redraws only when the text changed. Shown
+ * only in a Training fight, never with the pause menu up, Hide HUD on or in Turn-based; anywhere else the readout's own drawing is closed. */
+void readout_tick()
+{
+    static int gen = -1;
+    static bool on = true;
+    if (gen != jsp_setting_gen()) {   /* live, as FPS_COUNTER: a change in the settings applies at once */
+        gen = jsp_setting_gen();
+        char e[16];
+        on = jptr::key_on(jsp_setting_get(jptr::kKey, e, sizeof e) ? e : nullptr);
+    }
+    if (vm_read32(0x0094DEC4u) < 0xBu) g_p1_can_move.store(false);   /* a menu or a loading screen: the next fight has its own intros */
+    const bool show = on && training_active() && training_fight_scene() && !pause_up() && !g_set_hidehud && !g_tb_mode && g_p1_can_move.load();
+    std::string l1, l2;
+    /* feat_training_opts.cpp keeps its key line on the same layer for the whole fight, and each begin() clears the layer. So while its
+     * line (or one of its short messages) is up, its drawing carries the readout's box too (jsp_tr_readout_draw, below): here the
+     * readout only says when that drawing has to be made again (its text changed, or it is to come or go). */
+    /* Another user of the layer (the settings page, version line or join prompt; the rollback message or a badge) comes first: then
+     * neither the key line's drawing nor the readout is made, and the readout's own yield below runs as before. */
+    const bool others = jsp_port_menu_overlay_held() || jsp_net_overlay_held();
+    if (train_opt_layer && !others) {
+        bool redraw;
+        {
+            std::lock_guard<std::mutex> lk(g_readout_mu);
+            if (!training_active()) g_readout.reset();
+            redraw = show != g_readout_show || (show && g_readout.changed());
+            g_readout_show = show;
+        }
+        if (train_opt_layer(redraw ? 1 : 0)) { g_readout_drawn = false; g_readout_carried = true; return; }
+        if (g_readout_carried) { g_readout_carried = false; std::lock_guard<std::mutex> lk(g_readout_mu); g_readout.invalidate(); }   /* its drawing is gone: the readout draws itself again */
+    } else {
+        g_readout_show = show;
+        if (g_readout_carried) { g_readout_carried = false; std::lock_guard<std::mutex> lk(g_readout_mu); g_readout.invalidate(); }
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_readout_mu);
+        if (!training_active()) g_readout.reset();
+        /* The layer is shared with the Port Settings page, the version line and the pad-join prompt (jsp_port_menu.cpp), and with the
+         * rollback glue's message line and status badges (jsp_net_game.cpp; with JSP_ROLLBACK=1 a Training fight can run under rollback,
+         * e.g. the local bench). Each begin() clears the layer, so the readout yields (jptr::layer_step): while another user holds the
+         * layer it neither draws nor closes, and draws again once that drawing is gone; it closes only its own drawing. */
+        switch (jptr::layer_step(show, g_readout_drawn, others)) {
+        case jptr::Layer::Yield: g_readout_drawn = false; g_readout.invalidate(); return;
+        case jptr::Layer::Close: jsp_overlay_close(); g_readout_drawn = false; g_readout.invalidate(); return;
+        case jptr::Layer::Idle: g_readout.invalidate(); return;
+        case jptr::Layer::Draw: break;
+        }
+        if (g_readout_drawn && !jsp_overlay_active()) g_readout.invalidate();   /* someone closed the layer: draw again */
+        if (!g_readout.changed()) return;
+        l1 = g_readout.line1(); l2 = g_readout.line2();
+    }
+    if (!jsp_overlay_begin(1280, 720)) return;   /* nothing recorded as drawn: the next tick tries again */
+    readout_box(l1, l2, 1.0f);
+    jsp_overlay_end();
+    g_readout_drawn = true;
+    std::lock_guard<std::mutex> lk(g_readout_mu);
+    g_readout.drawn(l1 + "\n" + l2);
+}
+
 /* Character select in Training, found by the screen tracking: the slot cursor is
  * at screen +0x38 (setup slot numbers), the screen's two copies of the setup
  * records at +0x38 and +0x168; settings panel +0x2C == 2 open, +0x9C row (1 = COM
@@ -2950,6 +3146,14 @@ bool panel_up() { return screen_up(g_seen_panel, 0x0087C4A0u); }
 uint32_t panel_open() { return panel_up() ? vm_read32(g_seen_panel.obj + 0x2C) : 0; }
 uint32_t panel_row() { return vm_read32(g_seen_panel.obj + 0x9C); }
 uint32_t panel_level() { return vm_read32(g_seen_panel.obj + 0x48); }
+/* "the" panel is the first of the panels in memory: taken as Player 1's (Guess: the game makes Player 1's first; seen
+ * right for Player 1 on the 2 Players screen in a scripted run; Player 2's own window was not tried) */
+bool panel_first()
+{
+    const uint32_t o = g_seen_panel.obj; const unsigned long long now = GetTickCount64();
+    for (int i = 0; i < 2; i++) if (g_panel_objs[i] && g_panel_objs[i] != o && now - g_panel_ms[i] < 300 && g_panel_objs[i] < o) return false;
+    return true;
+}
 
 /* Training's slot locks: the CPU partners (slots 1 and 3) do not take part and
  * show the game's own padlock, as the opponent's slots do in Arcade (ar1
@@ -2960,6 +3164,7 @@ uint32_t panel_level() { return vm_read32(g_seen_panel.obj + 0x48); }
  * (driver not CPU) stays free. */
 bool g_locked[4] = { false, false, false, false };
 
+extern bool g_two_players;   /* defined below: Free Battle / Training > 2 Players was chosen */
 void training_lock_slots()
 {
     if (!on_charsel()) return;
@@ -2978,6 +3183,20 @@ void training_lock_slots()
     }
     for (int k = 1; k < 4; k += 2) {
         if (vm_read32(setup_field(k, 0x00)) != 2) continue;
+        /* ENHANCEMENT: Training, 2 Players: the two partner slots stay free, as in Free Battle (1 Player keeps its one against
+         * one). A slot this session locked before (1 Player was chosen first) gets its padlock flag taken off again.
+         * TRAIN_2P_SLOTS=0: locked as before. */
+        static const bool open2p = [] { const char* e = std::getenv("TRAIN_2P_SLOTS"); return !(e && *e == '0'); }();
+        if (open2p && g_two_players && !g_tb_mode) {
+            if (g_locked[k]) {
+                g_locked[k] = false;
+                for (uint32_t base : bases) vm_write32(base + 0x2Cu * (uint32_t)k + 0x04, 0);
+                std::printf("[training] slot %d free again (2 Players)\n", k);
+            }
+            static bool said[4] = { false, false, false, false };
+            if (!said[k]) { said[k] = true; std::printf("[training] 2 Players: slot %d stays free (state %u, character %u)\n", k, vm_read32(setup_field(k, 0x08)), vm_read32(setup_field(k, 0x0C))); std::fflush(stdout); }
+            continue;
+        }
         if (!g_locked[k]) { g_locked[k] = true; std::printf("[training] slot %d locked\n", k); }
         for (uint32_t base : bases) {
             const uint32_t r = base + 0x2Cu * (uint32_t)k;
@@ -3201,6 +3420,13 @@ void impossible_charsel(uint16_t* b, uint16_t* lx)
 /* The orange-red stars of an Impossible CPU (toolkit 2920 tints only the yellow pixels of these rectangles, so the tint
  * follows the screens' slides and fades): the five lit stars of its slot on Character Select, the slot window's five
  * when it is open on that slot, and its row on the VS loading screen (1280x720 places). */
+/* The 2 Players Character Select has a grid on each side, and its four fighter boxes sit 286 px further right and
+ * 1 px lower than on the 1 Player screen (measured: a slot's stars at x 717 / y 240 and 503 against 431 /
+ * 239 and 502). It is that screen when a slot is Player 2's (setup record +0x14 = 1); Arcade with 2 Players keeps the
+ * 1 Player screen (its partner slot stays 2 there). */
+bool charsel_two_layout() { for (int k = 0; k < 6; k++) if (vm_read32(setup_field(k, 0x14)) == 1u) return true; return false; }
+const short k_cs2_dx = 286, k_cs2_dy = 1;
+
 int impossible_tint_rects(short (*r)[4], float (*rgb)[3], int max)
 {
     if (training_active()) return 0;
@@ -3220,14 +3446,17 @@ int impossible_tint_rects(short (*r)[4], float (*rgb)[3], int max)
     }
     static const short k_slot_star1[4][2] = { { 0, 0 }, { 429, 237 }, { 212, 413 }, { 429, 500 } };
     int n = 0;
+    const bool two = charsel_two_layout();   /* the 2 Players screen: the boxes stand further right (before this, the stars stayed yellow there) */
+    const short dx = two ? k_cs2_dx : 0, dy = two ? k_cs2_dy : 0;
     for (int k = 1; k < 4 && n < max; k++) {
         if (!g_imp_slot[k]) continue;
-        r[n][0] = (short)(k_slot_star1[k][0] - 2); r[n][1] = (short)(k_slot_star1[k][1] - 1); r[n][2] = 5 * 30 + 2; r[n][3] = 24;
+        r[n][0] = (short)(k_slot_star1[k][0] - 2 + dx); r[n][1] = (short)(k_slot_star1[k][1] - 1 + dy); r[n][2] = 5 * 30 + 2; r[n][3] = 24;
         rgb[n][0] = 1.0f; rgb[n][1] = 0.36f; rgb[n][2] = 0.30f; n++;
     }
     const uint32_t cursor = charsel_cursor();
-    if (n < max && panel_open() == 2 && cursor >= 1 && cursor < 4 && g_imp_slot[cursor] && panel_level() == 4) {
-        r[n][0] = 790; r[n][1] = 279; r[n][2] = 5 * 40 + 2; r[n][3] = 39;
+    if (n < max && panel_open() == 2 && cursor >= 1 && cursor < 4 && g_imp_slot[cursor] && panel_level() == 4 && (!two || panel_first())) {
+        /* the settings window's five stars; on the 2 Players screen Player 1's window stands on the left, over its grid (measured) */
+        r[n][0] = (short)(790 + (two ? -635 : 0)); r[n][1] = (short)279; r[n][2] = 5 * 40 + 2; r[n][3] = 39;
         rgb[n][0] = 1.0f; rgb[n][1] = 0.36f; rgb[n][2] = 0.30f; n++;
     }
     return n;
@@ -3269,7 +3498,8 @@ void imp_mode_tick(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (g_mp_entry == 2) { g_imp_mode = 1; std::printf("[impmode] Impossible 2 vs 1 (Battle Modes page)\n"); std::fflush(stdout); }
     } else
     if (fb && cs && !was_cs && state == 0 && g_imp_mode == 0 &&
-        cellOskDialog_choice_open(L"Choose a fight", L"Free Battle", L"Impossible")) { state = 1; prev_dir = 0; }
+        cellOskDialog_choice_open(mpw(0, jml::MENU_CHOOSE_FIGHT, mpl(jml::MENU_CHOOSE_FIGHT, jml::MENU_FREE_BATTLE, jml::MENU_IMPOSSIBLE)),
+                                  mpw(1, jml::MENU_FREE_BATTLE, mpl(jml::MENU_CHOOSE_FIGHT, jml::MENU_FREE_BATTLE, jml::MENU_IMPOSSIBLE)), mpw(2, jml::MENU_IMPOSSIBLE, mpl(jml::MENU_CHOOSE_FIGHT, jml::MENU_FREE_BATTLE, jml::MENU_IMPOSSIBLE)))) { state = 1; prev_dir = 0; }
     was_cs = cs;
     if (state == 1) {
         if (!cellOskDialog_overlay_active()) {
@@ -3873,7 +4103,8 @@ void free_battle_box(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         std::printf("[training] box not offered: step %u CCB0 %08X main %08X seen %llu ms ago\n", vm_read32(0x0094DEC4u),
                     vm_read32(0x0096CCB0u), (uint32_t)g_seen_main.obj, GetTickCount64() - g_seen_main.ms);
     if (!g_auto.on && !mp_on() && (pressed & (CROSS | START)) && on_menu && vm_read32(0x00956550u) == 3 &&
-        cellOskDialog_choice_open(L"Choose a mode", L"Free Battle", L"Training Mode")) {
+        cellOskDialog_choice_open(mpw(3, jml::MENU_CHOOSE_MODE, mpl(jml::MENU_CHOOSE_MODE, jml::MENU_FREE_BATTLE, jml::MENU_TRAINING_MODE)),
+                                  mpw(4, jml::MENU_FREE_BATTLE, mpl(jml::MENU_CHOOSE_MODE, jml::MENU_FREE_BATTLE, jml::MENU_TRAINING_MODE)), mpw(5, jml::MENU_TRAINING_MODE, mpl(jml::MENU_CHOOSE_MODE, jml::MENU_FREE_BATTLE, jml::MENU_TRAINING_MODE)))) {
         state = 1; owner = port; prev_dir_b[0] = prev_dir_b[1] = 0;
         *b = (uint16_t)(cur & ~(CROSS | START));
     }
@@ -4046,6 +4277,14 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     if (port == 0) { shadow_range_tick(); fps_counter_apply(); }
     if (port == 0 && on_stagesel()) g_presence_stage = presence_stage();   /* ENHANCEMENT (Discord presence): the stage chosen when the screen closes (read only; FIX: +0x6C, not the focused box) */
+    if (!(jsp_ps_active && jsp_ps_active())) {   /* the feature files (not while the Port Settings screen is up) */
+        if (train_menu_pad && train_menu_pad(port, b, lx, ly)) return;   /* the Training pause menu is up (feat_training_menu.cpp) */
+        if (arc_coop_pad) arc_coop_pad(port, b, lx, ly);   /* feat_arcade_coop.cpp */
+        if (train_opt_pad) train_opt_pad(port, b, lx, ly);   /* feat_training_opts.cpp */
+    }
+    /* after the Arcade file: on the partner's box of Arcade for 2 Players that file adds Player 2's pad to Player 1's, and the
+     * viewer's list must see (and keep from the hidden grid) those presses too */
+    if (model_preview_pad) model_preview_pad(port, b, lx, ly);   /* feat_model_preview.cpp */
     if (port == 1 && g_tb_running && !pause_up()) { *b = g_tb_buttons[1]; *lx = g_tb_lx[1]; *ly = g_tb_ly[1]; }
     else if (port == 1 && !g_two_players) {
         static const bool always = [] { const char* e = std::getenv("PAD_P2_ALWAYS"); return e && *e == '1'; }();
@@ -4321,6 +4560,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
             if (!g_tb_running) freecam_tick(b, lx, ly);
             if (!g_tb_running && !g_set_freecam) groupcam_tick();
         }
+        readout_tick();   /* the Training readout: drawn in a Training fight, closed everywhere else */
         { static const bool pf = exp_env("PROBE_FADE") != nullptr; if (pf) fade_probe_tick(*b); }
         { static const bool pv = exp_env("PROBE_VG") != nullptr; if (pv) vg_probe_tick(); }
         if (g_probe_on != 2 && exp_env("TRAINING_PROBE")) probe_tick();
@@ -4411,6 +4651,123 @@ extern "C" void jsp_game_presence(JspPresenceRaw* r)
     }
     if (ko[0] >= 0 && ko[1] >= 0) { r->ko[0] = ko[0]; r->ko[1] = ko[1]; }
 }
+/* for feat_model_preview.cpp: 0 Free Battle, 1 Impossible 2 vs 1 (the Impossible modes come through Free Battle's screens) */
+extern "C" int jsp_imp_mode(void) { return g_imp_mode; }
+/* for feat_arcade_coop.cpp */
+extern "C" int jsp_ac_main_menu_open(void) { return main_menu_open() ? 1 : 0; }
+extern "C" int jsp_ac_on_charsel(void) { return on_charsel() ? 1 : 0; }
+extern "C" int jsp_ac_on_stagesel(void) { return on_stagesel() ? 1 : 0; }
+extern "C" int jsp_ac_charsel_slot(void) { return on_charsel() ? (int)charsel_cursor() : -1; }   /* Character Select's slot cursor (setup slot numbers: 1 = Player 1's partner) */
+extern "C" int jsp_ac_main_list_open(void) { return main_list_open() ? 1 : 0; }
+extern "C" int jsp_ac_menu_page(void) { return mp_on() ? mp_page_now() : 1; }   /* 1 = the game's rows (Battle Modes page or the old menu) */
+extern "C" void jsp_set_two_players(int on) { if (g_two_players != (on != 0)) { std::printf("[pad] %s (feature)\n", on ? "2 Players: player 2's pad counts" : "1 Player: player 2's pad off"); std::fflush(stdout); } g_two_players = on != 0; }
+/* for feat_training_opts.cpp and feat_training_menu.cpp */
+/* 1 = the game runs for rollback play: the feature files (Training options and menu, Arcade for 2 Players, the Model Viewer) write the
+ * game's memory and press buttons from the host's clock, so they do nothing then. */
+extern "C" int jsp_session_on(void)
+{
+    /* the whole run when the game was started for rollback play (JSP_ROLLBACK: its menus and Character Select set the match up, the
+     * session itself begins only at the fight), a running session (g_ko_track), and the rollback core's re-run ticks */
+    /* FIX (merge of main into the test line): the lobby start (NC_NATIVE, the tester default: JSP_ROLLBACK=1 with no role key) is not a rollback
+     * run as a whole: its sessions open only in the game's own Online Battle rooms, so Free Battle, Training and Arcade stay offline there and
+     * only a running session (g_ko_track) or a re-run tick turns the feature files off. A start-up role (LISTEN / JOIN / VIA / bench) still is. */
+    static const bool rb = [] { const char* e = std::getenv("JSP_ROLLBACK"); return e && *e && e[0] != '0' && !jsp_net_boot_lobby(); }();
+    return (rb || g_ko_track != 0 || jsp_stepper_in_replay() != 0) ? 1 : 0;
+}
+extern "C" int jsp_tr_session(void) { return jsp_session_on(); }
+extern "C" int jsp_tr_two_players(void) { return g_two_players ? 1 : 0; }
+extern "C" int jsp_tr_active(void) { return training_active() && !g_tb_mode && !jsp_tr_session() ? 1 : 0; }   /* plain Training (not Turn-based), and no online session */
+extern "C" int jsp_tr_fight(void) { return training_fight_scene() ? 1 : 0; }
+extern "C" int jsp_tr_paused(void) { return pause_up() ? 1 : 0; }
+/* The fighters taking part, found once per fight as the Group Camera does.
+ * ASSUMPTION (measured on the US disc, not read from the game's code): health objects and fighter cameras are made in slot order,
+ * Player 1's first, so the n lowest addresses of each, in order, belong to the n setup slots that take part, in order; and a fighter's
+ * place is the nearest record before its health object with the two 1.0 words and the camera's x and z (tb_find_place).
+ * The kept answer is thrown away when a camera has lost its class or a place its two 1.0 markers; the caller checks the markers
+ * again before every write (feat_training_opts.cpp put). */
+extern "C" int jsp_tr_fighters(uint32_t* health, uint32_t* place, int* slot, int* team, int max)
+{
+    struct F { int slot, team; uint32_t health, cam, place; };
+    static F f[4]; static int nf = 0;
+    if (nf) { bool ok = true; for (int k = 0; k < nf; k++) if (vm_read32(f[k].cam) != k_cam_vt || vm_read32(f[k].place + 0x0Cu) != 0x3F800000u || vm_read32(f[k].place + 0x1Cu) != 0x3F800000u) ok = false; if (!ok) nf = 0; }
+    if (!nf) {
+        int slots[4], n = 0;
+        for (int q = 0; q < 4; q++) if (vm_read32(setup_field(q, 0x08)) != 2) slots[n++] = q;
+        if (n < 2) return 0;
+        uint32_t hs[4] = { 0, 0, 0, 0 }, cams[4] = { 0, 0, 0, 0 };
+        int nh = 0, nc = 0;
+        for (int i = 0; i < g_bal_nobj; i++) nh = tb_lowest(g_bal_obj[i], hs, n, nh);
+        const unsigned long long now = GetTickCount64();
+        for (const FreeCamObj& c : g_cam_objs) if (c.obj && now - c.ms <= 500 && vm_read32(c.obj) == k_cam_vt) nc = tb_lowest(c.obj, cams, n, nc);
+        if (nh < n || nc < n) return 0;
+        F g[4];
+        for (int k = 0; k < n; k++) {
+            g[k] = F{ slots[k], (int)vm_read32(setup_field(slots[k], 0x10)), hs[k], cams[k], tb_find_place(hs[k], cams[k]) };
+            if (!g[k].place) return 0;
+        }
+        for (int k = 0; k < n; k++) f[k] = g[k];
+        nf = n;
+    }
+    int n = 0;
+    for (; n < nf && n < max; n++) { health[n] = f[n].health; place[n] = f[n].place; slot[n] = f[n].slot; team[n] = f[n].team; }
+    return n;
+}
+extern "C" int jsp_tr_dummy_pads(uint32_t* pads, int max) { int n = 0; for (; n < g_ndummy && n < max; n++) pads[n] = g_dummy_pads[n]; return n; }
+/* The battle numbers its fighters differently from the setup slots: unit 0 Player 1, unit 1 the other team's first fighter (slot 2),
+ * unit 2 Player 1's partner (slot 1), unit 3 the other team's second (slot 3). */
+extern "C" int jsp_tr_unit_of_slot(int slot) { return slot == 0 ? 0 : slot == 2 ? 1 : slot == 1 ? 2 : 3; }
+/* the first CPU fighter's stars as Character Select left them: 0 the training dummy, 1-5 */
+extern "C" int jsp_tr_cpu_stars(void)
+{
+    for (int k = 0; k < 4; k++) {
+        if (vm_read32(setup_field(k, 0x08)) == 2 || vm_read32(setup_field(k, 0x00)) != 2) continue;
+        if (g_dummy[k] && vm_read32(setup_field(k, 0x18)) == 0) return 0;
+        const uint32_t lv = vm_read32(setup_field(k, 0x18));
+        return lv <= 4 ? (int)lv + 1 : 1;
+    }
+    return 0;
+}
+/* feat_training_opts.cpp's key line carries the Training readout (see readout_tick): the readout's box inside that file's drawing,
+ * s = the picture's height / 720. 1 = drawn. */
+extern "C" int jsp_tr_readout_draw(float s)
+{
+    std::string l1, l2;
+    {
+        std::lock_guard<std::mutex> lk(g_readout_mu);
+        if (!g_readout_show) return 0;
+        l1 = g_readout.line1(); l2 = g_readout.line2();
+    }
+    readout_box(l1, l2, s);
+    std::lock_guard<std::mutex> lk(g_readout_mu);
+    g_readout.drawn(l1 + "\n" + l2);
+    return 1;
+}
+/* for feat_training_menu.cpp: the game's pause menu while it is open: its depth (0 the pause list, 1 a Yes / No box) and
+ * the selected row counting from 1 (Close menu 1, Skill table 2, Restart 3, Re-select 4, Return to main menu 5) */
+extern "C" int jsp_tr_pause_info(int* depth, int* row)
+{
+    if (!pause_up() || vm_read32(g_pause_obj) != k_pause_vt) return 0;
+    const uint32_t d = vm_read32(g_pause_obj + 0x3AC);
+    if (d > 8) return 0;
+    *depth = (int)d; *row = (int)vm_read32(g_pause_obj + 0x3C + d * 0x58 + 4);
+    return 1;
+}
+/* puts the pause list's selector on a row (the selector is not drawn under the Training menu's windows) */
+extern "C" void jsp_tr_pause_set_row(int row)
+{
+    if (!pause_up() || vm_read32(g_pause_obj) != k_pause_vt || row < 1 || row > 8) return;
+    const uint32_t d = vm_read32(g_pause_obj + 0x3AC);
+    if (d == 0) vm_write32(g_pause_obj + 0x3C + 4, (uint32_t)row);
+}
+/* the Training settings of this file: 0 Unlimited Stamina, 1 Free Camera, 2 Hide HUD, 3 Group Camera; set -1 reads */
+extern "C" int jsp_tr_flag(int which, int set)
+{
+    bool* f = which == 0 ? &g_set_stamina : which == 1 ? &g_set_freecam : which == 2 ? &g_set_hidehud : which == 3 ? &g_set_groupcam : nullptr;
+    if (!f) return 0;
+    if (set >= 0 && *f != (set != 0)) { *f = set != 0; std::printf("[pause] %s %s (Training menu)\n", which == 0 ? "Unlimited Stamina" : which == 1 ? "Free Camera" : which == 2 ? "Hide HUD" : "Group Camera", *f ? "on" : "off"); std::fflush(stdout); }
+    return *f ? 1 : 0;
+}
+extern "C" int jsp_tr_has_groupcam(void) { return kExp ? 1 : 0; }
 
 /* Impossible AI: entry/leave hooks from port/lift_game_hooks.json (lifter --fn-hooks, with the LOD hooks).
  * Hit receivers (vtable 0x00875108): +0x18 the battle unit index; some fighters have a second receiver with the same
@@ -4556,7 +4913,35 @@ extern "C" void jsp_register_game_overrides(void)
     (void)h_data_check; (void)h_create_game_data; (void)h_content_permit;
     const char* pt = std::getenv("PC_TEXT");
     if (!pt || pt[0] != '0') {
-        g_spu_put_hook_img = pc_text_put;
+        g_spu_put_hook_img = pc_text_put;   /* found by the text itself (no guest address): every disc */
+    }
+    /* Everything below reads or writes guest state at US 1.00 addresses (scene step 0x0094DEC4, the menus' cursors, Training, the
+     * Impossible CPU, the HUD size and edge smoothing's fight test, Exit Game, the menu mouse and jump). An EU build installs none of it:
+     * the game runs as on the console, with the PC wording of the save texts (above). jsp_region.h. */
+    if (!jsp_game_is_us()) {
+        /* One line per feature that would be on (or was switched on): those on by default always, the rest when their setting asks for them.
+         * The opt-in ones with their own file log there (Unlock everything, the roster, rollback, AUTO_FIGHT, Port Settings). */
+        struct Off { const char* what; const char* key; bool on_by_default; float neutral; };   /* neutral: the value that changes nothing */
+        static const Off k_off[] = {
+            { "Two-page Main Menu", "MENU_PAGES", true, 0.0f }, { "3v3 Free Battle", "SIX", true, 0.0f }, { "Model Viewer on Character Select", "MODEL_PREVIEW", false, 0.0f },
+            { "Arcade for 2 Players", "ARC_COOP", true, 0.0f }, { "Training options", "TRAIN_OPTS", true, 0.0f }, { "Training menu (Hide HUD, readout, 2 Players Training)", "TRAIN_MENU", true, 0.0f },
+            { "Training Mode and Impossible Mode rows", "TRAINING_MODE", true, 0.0f }, { "Exit Game", "EXIT_OPTION", true, 0.0f },
+            { "Menu mouse and d-pad jump", "MENU_JUMP", true, 0.0f }, { "KO count option (Stage Select)", nullptr, true, 0.0f }, { "Fight HUD size", "UI_SCALE", false, 1.0f }, { "Edge smoothing", "AA_MODE", false, 0.0f },
+            { "Sharpening", "SHARPEN", false, 0.0f }, { "FPS counter", "FPS_COUNTER", false, 0.0f }, { "Shadow distance", "SHADOW_RANGE", false, 1.0f },
+            { "Model detail", "MODEL_DETAIL", false, 1.0f }, { "Object draw distance", "OBJECT_DISTANCE", false, 1.0f },
+        };
+        for (const Off& o : k_off) {
+            char v[32] = "";
+            const bool set = o.key && jsp_setting_get(o.key, v, sizeof v) != 0;   /* no key: no switch, always on */
+            /* AA_MODE is a word (off, fxaa, fxaa2, smaa): atof gives 0 for every one, so a word other than "off" counts as asked */
+            const bool word = set && (v[0] < '0' || v[0] > '9') && v[0] != '-' && v[0] != '.';
+            /* switched off: 0, off or false in any case (no shared helper parses these; the features themselves test v[0] == '0') */
+            const bool off_word = set && (!std::strcmp(v, "0") || !_stricmp(v, "off") || !_stricmp(v, "false") || v[0] == '0');
+            const bool asked = o.on_by_default ? !off_word
+                                               : set && v[0] && (word ? std::strcmp(v, "off") != 0 : (float)std::atof(v) != o.neutral);
+            if (asked) std::fprintf(stderr, "[game] %s%s%s%s: " JSP_NOT_THIS_DISC "\n", o.what, o.key ? " (" : "", o.key ? o.key : "", o.key ? ")" : "");
+        }
+        return;
     }
     const char* xo = std::getenv("EXIT_OPTION");
     if (!xo || xo[0] != '0') g_exit_filter_on = true;

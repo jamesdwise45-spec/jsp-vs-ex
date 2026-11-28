@@ -8,7 +8,7 @@
 # registers them from SPU_DIR.
 cmake_minimum_required(VERSION 3.20)
 project(jsp
-    VERSION 0.6.1
+    VERSION 0.7.1
     LANGUAGES C CXX
     DESCRIPTION "Recompiled PS3 game project (ps3recomp)"
 )
@@ -238,6 +238,10 @@ add_executable(${PROJECT_NAME}
     jsp_discord.cpp    # ENHANCEMENT: Discord Rich Presence and Join/Invite over the local Discord app's IPC pipe (JSP_DISCORD=0 off)
     jsp_mods.cpp       # ENHANCEMENT: the mods folder (mods.txt, JSP_MODS_LIST/JSP_MODS_DIR, JSP_MODS=0 off): virtual CPK archives through toolkit patch 6502
     feat_menu_pages.cpp  # ENHANCEMENT: two-page main menu, on by default (MENU_PAGES=0 off); Battle Modes page with Training Mode and Impossible Mode rows
+    feat_training_opts.cpp  # ENHANCEMENT: more Training options (CPU Level / Behavior, position resets and saved positions, Support cooldown, Infinite Victory Burst, key line); TRAIN_OPTS=0 off
+    feat_training_menu.cpp  # ENHANCEMENT: the two-window Training pause menu (TRAIN_MENU=0: the old Training settings row)
+    feat_arcade_coop.cpp  # ENHANCEMENT: Arcade for 2 Players (1 Player / 2 Players window; Player 2 plays the partner in split screen); ARC_COOP=0 off
+    feat_model_preview.cpp  # ENHANCEMENT: the Model Viewer in place of the grid on the 1 Player Character Select (Gallery's viewer); MODEL_PREVIEW=0 off
     feat_3v3.cpp  # ENHANCEMENT: 3v3 Free Battle, on by default with the two-page menu (SIX=0 or MENU_PAGES=0 off); the team size window, 3v3 Character Select, six fighters in the fight
     # ENHANCEMENT, EXPERIMENTAL rollback netcode: every file below does nothing unless JSP_ROLLBACK=1 (docs/ROLLBACK.md)
     jsp_rollback.cpp   # the entry points main.cpp and stubs.cpp call; each returns at once without JSP_ROLLBACK=1
@@ -264,7 +268,7 @@ endif()
 target_compile_definitions(${PROJECT_NAME} PRIVATE JSP_SESSION_RENDER60_ABSENT=1)
 add_dependencies(${PROJECT_NAME} jsp_verify_lod_hooks)
 
-# EXPERIMENTAL rollback netcode (off unless JSP_ROLLBACK=1 at run time): GekkoNet, a pinned unchanged copy in gekkonet/ (BSD-2-Clause,
+# EXPERIMENTAL rollback netcode (off unless JSP_ROLLBACK=1 at run time): GekkoNet, a pinned copy in gekkonet/ with three marked local additions (BSD-2-Clause,
 # gekkonet/PIN.md), built as its own static library so its private headers (net.h, event.h, sync.h, ...) never shadow the toolkit's. Built
 # without asio: jsp_net_session.cpp has its own UDP transport (ws2_32 is linked below with the runtime's imports).
 file(GLOB GEKKONET_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gekkonet/src/*.cpp")
@@ -274,7 +278,7 @@ target_include_directories(jsp_gekkonet
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/gekkonet/include/private" "${CMAKE_CURRENT_SOURCE_DIR}/gekkonet/thirdparty")
 target_compile_definitions(jsp_gekkonet PUBLIC GEKKONET_STATIC GEKKONET_NO_ASIO)
 if(NOT MSVC)
-    target_compile_options(jsp_gekkonet PRIVATE -w)   # third-party code, unchanged: its warnings are upstream's
+    target_compile_options(jsp_gekkonet PRIVATE -w)   # third-party code (three marked local additions, gekkonet/PIN.md): its warnings are upstream's
 endif()
 target_link_libraries(${PROJECT_NAME} PRIVATE jsp_gekkonet)
 target_compile_definitions(${PROJECT_NAME} PRIVATE JSP_ROLLBACK_BUILD=1)
@@ -283,6 +287,14 @@ option(JSP_TEST_KNOBS "Compile the test-only debug knobs (JSP_SHAREPAD_SKIP_PUSH
 if(JSP_TEST_KNOBS)
     message(WARNING "JSP_TEST_KNOBS=ON: test-only debug knobs are compiled in; do not ship this build")
     set_property(SOURCE jsp_net_native_fight.cpp APPEND PROPERTY COMPILE_DEFINITIONS JSP_TEST_KNOBS=1)
+endif()
+# The disc the lift is from (firstrun.py: -DJSP_GAME_REGION=US or EU). jsp_region.h: an EU build compiles the US-only features out.
+# Unset (a hand-made build without firstrun.py) builds the US code, as before.
+if(JSP_GAME_REGION STREQUAL "EU")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE JSP_REGION_EU=1)
+    message(STATUS "Game region:     EU (the US-only features are compiled out, jsp_region.h)")
+else()
+    message(STATUS "Game region:     US")
 endif()
 # The rollback build id from the release content (jsp_build_id.cmake), on the one file that reads it.
 include("${CMAKE_CURRENT_SOURCE_DIR}/jsp_build_id.cmake")

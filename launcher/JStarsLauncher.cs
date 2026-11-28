@@ -376,6 +376,38 @@ namespace JStarsLauncher
 
     class Preset { public string Label, Address, Name; }
 
+    // ENHANCEMENT: the optional re-psn desktop app (the installer's unticked task "repsnapp"; installer/tools/stage_repsn_app.py): the
+    // release's folder beside the launcher, kept as it is. The Online tab of an installed launcher opens re-psn-app.exe with the arguments "ui --browser": v0.9.0's run() (cmd/re-psn-app/main.go) takes flags only after the ui
+    // subcommand (ui.go), a bare --browser is an unknown command (exit 2), and without --browser it hands the start to a re-psn-window.exe beside
+    // it (window.go findWindowProgram), so with it the app always opens the player's web browser. The launcher does not wait for it and adds no
+    // firewall rule. re-psn-app.exe needs re-psn-host.exe beside it; re-psn-window.exe is not shipped (the app opens the browser) and is ignored if present. Host test: launcher_repsn_app_test.py.
+    enum RepsnAppState { Missing, Incomplete, Ready }
+
+    static class RepsnApp
+    {
+        public const string Folder = "re-psn-app-v0.9.0-windows-amd64";   // the re-psn-app entry of installer/tools/toolchain.json
+        public const string AppExe = "re-psn-app.exe";
+        static readonly string[] Exes = { AppExe, "re-psn-host.exe" };
+
+        public static string Dir(string root) { return Path.Combine(root, Folder); }
+
+        // Missing: no app folder (the box was not ticked). Incomplete: the folder without both exes. Ready: re-psn-app.exe and re-psn-host.exe.
+        public static RepsnAppState Find(string root)
+        {
+            string d = Dir(root);
+            if (!Directory.Exists(d)) return RepsnAppState.Missing;
+            foreach (string e in Exes)
+                if (!File.Exists(Path.Combine(d, e))) return RepsnAppState.Incomplete;
+            return RepsnAppState.Ready;
+        }
+
+        public static ProcessStartInfo StartInfo(string root)
+        {
+            string d = Dir(root);
+            return new ProcessStartInfo { FileName = Path.Combine(d, AppExe), Arguments = "ui --browser", WorkingDirectory = d, UseShellExecute = false };
+        }
+    }
+
     class LauncherForm : Form, IMessageFilter
     {
         // ---- paths (the launcher sits in the PS3Recomp folder) ----
@@ -421,8 +453,12 @@ namespace JStarsLauncher
         CheckBox fxFullBox;
         CheckBox statsBox;
         CheckBox fpsBox;
+        ComboBox anisoBox, sharpBox;         // ANISO and SHARPEN for the game (toolkit patches 2520, 2519)
+        static readonly string[] AnisoIds = { "1", "2", "4", "8", "16" };
+        static readonly string[] SharpIds = { "0", "25", "50", "75", "100" };
         CheckBox pipeBox;   // PIPE for the game: two-thread drawing (toolkit patches 2912, 7907), on by default
         CheckBox menuBox;   // MENU_PAGES for the game: the two-page Main Menu (and 3v3 with it), on by default; only the off choice is written
+        CheckBox viewerBox; // MODEL_PREVIEW for the game: the 3D model on 1 Player Character Select, off by default
         CheckBox unlockBox;                  // ENHANCEMENT (opt-in): one start with everything unlocked; never saved to the settings file
         volatile bool unlockThisRun;
         string backupNote = "";              // what BackupSave did, written to the log once RunGame has opened it
@@ -713,7 +749,7 @@ namespace JStarsLauncher
             statsBox.CheckedChanged += delegate { SaveIfReady(); };
             p.Controls.Add(statsBox);
             // FPS_COUNTER for the game: frames per second, small, in the bottom-left corner. Same row, so the window keeps its size.
-            fpsBox = new CheckBox { Text = "FPS counter (bottom left)", Location = P(300, y), AutoSize = true, Checked = false };
+            fpsBox = new CheckBox { Text = "FPS counter (bottom left, US disc)", Location = P(300, y), AutoSize = true, Checked = false };
             fpsBox.CheckedChanged += delegate { SaveIfReady(); };
             p.Controls.Add(fpsBox);
             y += 32;
@@ -733,8 +769,17 @@ namespace JStarsLauncher
             menuBox.CheckedChanged += delegate { if (onlineState != null) ShowOnlineState(); };   // FIX: the Online tab's menu path follows it
             p.Controls.Add(menuBox);
             p.Controls.Add(new Label {
-                Text = "Off = the game's own Main Menu, and no 3v3.",
+                Text = "Off = the game's own Main Menu, and no 3v3. US disc only for now (not on the EU disc yet).",
                 Location = P(250, y + 2), AutoSize = true, ForeColor = SystemColors.GrayText });
+            y += 30;
+
+            // MODEL_PREVIEW for the game: the fighter's 3D model in place of the face grid on 1 Player Character Select. Off by default.
+            viewerBox = new CheckBox { Text = "Model viewer", Location = P(16, y), AutoSize = true, Checked = false };
+            viewerBox.CheckedChanged += delegate { SaveIfReady(); };
+            p.Controls.Add(viewerBox);
+            p.Controls.Add(new Label {
+                Text = "The fighter's 3D model on 1 Player Character Select (Left / Right to choose).",
+                Location = P(170, y + 2), AutoSize = true, ForeColor = SystemColors.GrayText });
             y += 30;
 
             boostOffBox = new CheckBox { Text = "Turn CPU boost off again when the game closes (keeps the PC cool)", Location = P(16, y), AutoSize = true, Checked = true };
@@ -759,7 +804,7 @@ namespace JStarsLauncher
             p.Controls.Add(hudBar); p.Controls.Add(hudLabel);
             y += 46;
             p.Controls.Add(new Label {
-                Text = "Shrinks the health bars and other fight HUD, from 50% to 100% (the original size).",
+                Text = "Shrinks the health bars and other fight HUD, from 50% to 100% (the original size). US disc only for now.",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             y += 30;
 
@@ -776,7 +821,26 @@ namespace JStarsLauncher
             p.Controls.Add(fxFullBox);
             y += 30;
             p.Controls.Add(new Label {
-                Text = "In fights only. The HUD, text and menus stay sharp.",
+                Text = "In fights only. The HUD, text and menus stay sharp. US disc only for now (not on the EU disc yet).",
+                Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
+            y += 30;
+            // ANISO for the game: sharper textures on floors and far ground. SHARPEN: a sharpen pass on the fight picture.
+            p.Controls.Add(new Label { Text = "Texture filtering", Location = P(16, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
+            p.Controls.Add(new Label { Text = "Sharpening", Location = P(250, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
+            y += 22;
+            anisoBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = P(16, y), Width = S(220) };
+            anisoBox.Items.AddRange(new object[] { "The game's own", "Anisotropic 2x", "Anisotropic 4x", "Anisotropic 8x", "Anisotropic 16x" });
+            anisoBox.SelectedIndex = 4;
+            anisoBox.SelectedIndexChanged += delegate { SaveIfReady(); };
+            p.Controls.Add(anisoBox);
+            sharpBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = P(250, y), Width = S(160) };
+            sharpBox.Items.AddRange(new object[] { "Off", "Light", "Medium", "Strong", "Strongest" });
+            sharpBox.SelectedIndex = 2;
+            sharpBox.SelectedIndexChanged += delegate { SaveIfReady(); };
+            p.Controls.Add(sharpBox);
+            y += 30;
+            p.Controls.Add(new Label {
+                Text = "Texture filtering keeps floors and far ground sharp at flat angles. Sharpening is for fights only (US disc only for now).",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             return p;
         }
@@ -792,7 +856,8 @@ namespace JStarsLauncher
             p.Controls.Add(unlockBox);
             y += 28;
             p.Controls.Add(new Label {
-                Text = "Next start only: backs up your save first; cannot be undone except by restoring the backup.",
+                Text = "Next start only: backs up your save first; cannot be undone except by restoring the backup.\r\n" +
+                       "US disc only for now: not available on the EU disc yet (the game leaves the save as it is).",
                 Location = P(34, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
             y += 34;
             p.Controls.Add(new Label {
@@ -928,7 +993,7 @@ namespace JStarsLauncher
             p.Controls.Add(shadowRangeBox);
             y += 28;
             p.Controls.Add(new Label {
-                Text = "Far keeps buildings', plants' and other fighters' shadows sharp further away.",
+                Text = "Far keeps buildings', plants' and other fighters' shadows sharp further away. US disc only for now.",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             y += 30;
             p.Controls.Add(new Label { Text = "Model detail", Location = P(16, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
@@ -940,7 +1005,7 @@ namespace JStarsLauncher
             p.Controls.Add(modelDetailBox);
             y += 28;
             p.Controls.Add(new Label {
-                Text = "Characters and stage models keep their detailed version further from the camera.",
+                Text = "Characters and stage models keep their detailed version further from the camera. US disc only for now.",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             y += 30;
             p.Controls.Add(new Label { Text = "Object draw distance", Location = P(16, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
@@ -952,7 +1017,7 @@ namespace JStarsLauncher
             p.Controls.Add(objectDistBox);
             y += 28;
             p.Controls.Add(new Label {
-                Text = "Map objects (plants, props) that the game hides when the camera is far from them.",
+                Text = "Map objects (plants, props) that the game hides when the camera is far from them. US disc only for now.",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             return p;
         }
@@ -1600,11 +1665,47 @@ namespace JStarsLauncher
                 if (err != null) MessageBox.Show(this, err, Text);
             };
             p.Controls.Add(onlineSaveBtn);
+            // ENHANCEMENT: the optional re-psn desktop app, only in an installed launcher and only when setup copied it (box ticked).
+            // A row of its own under the save row; the tab scrolls.
+            RepsnAppState repsnState = installed ? RepsnApp.Find(root) : RepsnAppState.Missing;
+            if (repsnState != RepsnAppState.Missing)
+            {
+                var appBtn = new Button { Text = "Open the re-psn app", Location = P(16, y + 76), Size = Z(150, 28), Enabled = repsnState == RepsnAppState.Ready };
+                appBtn.Click += delegate { OpenRepsnApp(); };
+                p.Controls.Add(appBtn);
+                p.Controls.Add(new Label {
+                    Text = repsnState == RepsnAppState.Ready ? RepsnAppNote
+                        : "The re-psn app folder (" + RepsnApp.Folder + ") is incomplete: reinstall with the option ticked.",
+                    Location = P(16, y + 110), Size = Z(700, 60), ForeColor = SystemColors.GrayText });
+            }
             onlineMsg = new Label { Location = P(196, y + 2), Size = Z(520, 40), ForeColor = Color.FromArgb(170, 90, 0) };
             p.Controls.Add(onlineMsg);
             onlineWhere = new Label { Location = P(16, y + 44), Size = Z(700, 20), ForeColor = SystemColors.GrayText };
             p.Controls.Add(onlineWhere);
             return p;
+        }
+
+        // ENHANCEMENT: the re-psn desktop app's caveats, the same words as the installer's tasks page (installer/jsp.iss).
+        const string RepsnAppNote = "re-psn desktop app: pre-release, and the app is partial / in progress. Play first, host if it works for you. " +
+            "It is unsigned, so Windows SmartScreen may warn. Hosting from it on native Windows is not verified (tested only under Wine). " +
+            "There is no public server and no accounts: each host is a private server for friends. The game connects without the app. It opens in your web browser.";
+
+        // Opens re-psn-app.exe with "ui --browser" (the web browser start; see RepsnApp) and does not wait for it; it runs on its own and the launcher sends it nothing else.
+        void OpenRepsnApp()
+        {
+            if (RepsnApp.Find(root) != RepsnAppState.Ready)
+            {
+                MessageBox.Show(this, "The re-psn app is not complete in " + RepsnApp.Dir(root) + ": reinstall with the option ticked.", Text);
+                return;
+            }
+            try
+            {
+                using (Process.Start(RepsnApp.StartInfo(root))) { }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Could not start the re-psn app: " + ex.Message, Text);
+            }
         }
 
         // Find on LAN: the search runs on a worker thread for about 1.2 s (LanDiscover), the result comes back on the UI thread.
@@ -1972,7 +2073,7 @@ namespace JStarsLauncher
                     int eq = t.IndexOf('=');
                     if (t.Length == 0 || t.StartsWith("#") || eq <= 0) continue;
                     string k = t.Substring(0, eq).Trim(), v = t.Substring(eq + 1).Trim();
-                    if (k == "RES_SCALE" || k == "FULLSCREEN" || k == "WINDOW_SIZE" || k == "BOOST_OFF_ON_EXIT" || k == "UI_SCALE" || k == "AA_MODE" || k == "FX_FULL" || k == "TITLE_STATS" || k == "FPS_COUNTER" || k == "PIPE" || k == "PIPE_SEEN" || k == "MENU_PAGES" ||
+                    if (k == "RES_SCALE" || k == "FULLSCREEN" || k == "WINDOW_SIZE" || k == "BOOST_OFF_ON_EXIT" || k == "UI_SCALE" || k == "AA_MODE" || k == "FX_FULL" || k == "TITLE_STATS" || k == "FPS_COUNTER" || k == "ANISO" || k == "SHARPEN" || k == "PIPE" || k == "PIPE_SEEN" || k == "MENU_PAGES" || k == "MODEL_PREVIEW" ||
                         k == "SHADOW_SCALE" || k == "SHADOW_RANGE" || k == "MODEL_DETAIL" || k == "OBJECT_DISTANCE" ||
                         k == "INPUT_MODE" || k == "MOUSE_SENS" || k.StartsWith("PAD_KEY_") || k.StartsWith("KB_KEY_") ||
                         k.StartsWith("KBM_KEY_") || k.StartsWith("PAD_BTN_"))
@@ -2004,11 +2105,18 @@ namespace JStarsLauncher
             fxFullBox.Checked = !(cur.TryGetValue("FX_FULL", out s) && s == "0");
             statsBox.Checked = cur.TryGetValue("TITLE_STATS", out s) ? s == "1" : !installed;
             fpsBox.Checked = cur.TryGetValue("FPS_COUNTER", out s) && s == "1";
+            int an = cur.TryGetValue("ANISO", out s) ? Array.IndexOf(AnisoIds, s.Trim()) : 4;
+            anisoBox.SelectedIndex = an < 0 ? 4 : an;
+            int shp = 2;   // SHARPEN: the nearest step to a hand-written value
+            if (cur.TryGetValue("SHARPEN", out s)) { int v; if (int.TryParse(s.Trim(), out v)) shp = Math.Max(0, Math.Min(4, (v + 12) / 25)); }
+            sharpBox.SelectedIndex = shp;
             // Two-thread drawing is on by default (toolkit patch 7907). A file written before that has PIPE=0 for everyone who never touched the box:
             // PIPE counts only when the same file carries PIPE_SEEN=2 (written by this window from now on), otherwise the box shows the default (on).
             pipeBox.Checked = !(cur.TryGetValue("PIPE_SEEN", out s) && s == "2" && cur.TryGetValue("PIPE", out s) && s != "1");
             // The two-page Main Menu is on unless the file says MENU_PAGES=0 (the same rule the game uses).
             menuBox.Checked = !(cur.TryGetValue("MENU_PAGES", out s) && s == "0");
+            // The Model Viewer is off unless the file says MODEL_PREVIEW=1 (the same rule the game uses).
+            viewerBox.Checked = cur.TryGetValue("MODEL_PREVIEW", out s) && s.Trim() == "1";
             // Graphics tab: an unknown or missing value shows the default (Medium, Normal, Normal, Normal).
             int sh;
             if (!cur.TryGetValue("SHADOW_SCALE", out s) || !int.TryParse(s, out sh)) sh = 2;
@@ -2065,9 +2173,12 @@ namespace JStarsLauncher
             lines.Add("FX_FULL=" + (fxFullBox.Checked ? "1" : "0"));
             lines.Add("TITLE_STATS=" + (statsBox.Checked ? "1" : "0"));
             lines.Add("FPS_COUNTER=" + (fpsBox.Checked ? "1" : "0"));
+            lines.Add("ANISO=" + AnisoIds[anisoBox.SelectedIndex]);
+            lines.Add("SHARPEN=" + SharpIds[sharpBox.SelectedIndex]);
             lines.Add("PIPE_SEEN=2");   // marks PIPE below as a choice made with the on-by-default window
             lines.Add("PIPE=" + (pipeBox.Checked ? "1" : "0"));
             if (!menuBox.Checked) lines.Add("MENU_PAGES=0");   // on is the default: nothing is written for it
+            lines.Add("MODEL_PREVIEW=" + (viewerBox.Checked ? "1" : "0"));
             lines.Add("SHADOW_SCALE=" + (shadowBox.SelectedIndex + 1));
             lines.Add("SHADOW_RANGE=" + (shadowRangeBox.SelectedIndex == 1 ? "2" : "1"));
             lines.Add("MODEL_DETAIL=" + ModelDetailIds[modelDetailBox.SelectedIndex]);

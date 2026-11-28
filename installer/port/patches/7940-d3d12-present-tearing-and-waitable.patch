@@ -1,4 +1,4 @@
-Patch 7932 (experiment, present path): PRESENT_TEAR=1 and WAITABLE_SC=<1-3>, both off by default.
+Patch 7940 (experiment, present path): PRESENT_TEAR=1 and WAITABLE_SC=<1-3>, both off by default.
 
 PRESENT_TEAR=1: in the default present mode (no vblank wait) the swap chain is made with ALLOW_TEARING when DXGI supports it and
 Present passes DXGI_PRESENT_ALLOW_TEARING (Microsoft's advice for windowed and borderless flip-model games: a borderless window that
@@ -22,8 +22,8 @@ index ea37cc1..3c72543 100644
      ID3D12CommandQueue*        cmd_queue;
      IDXGISwapChain3*           swap_chain;
 -    int                        tearing;     /* D3D12_VSYNC=0 and the swap chain allows tearing */
-+    int                        tearing;     /* D3D12_VSYNC=0 (or PRESENT_TEAR=1, 7932) and the swap chain allows tearing */
-+    HANDLE                     latency_wait; /* 7932 WAITABLE_SC: the swap chain's frame-latency object, or NULL */
++    int                        tearing;     /* D3D12_VSYNC=0 (or PRESENT_TEAR=1, 7940) and the swap chain allows tearing */
++    HANDLE                     latency_wait; /* 7940 WAITABLE_SC: the swap chain's frame-latency object, or NULL */
      ID3D12DescriptorHeap*      rtv_heap;
      u32                        rtv_descriptor_size;
      ID3D12Resource*            render_targets[FRAME_COUNT];
@@ -32,8 +32,8 @@ index ea37cc1..3c72543 100644
      return mode;
  }
 -static int d3d12_vsync_off(void) { return d3d12_present_mode() == 2; }   /* the swap chain asks for tearing only then */
-+static int d3d12_vsync_off(void) { return d3d12_present_mode() == 2; }   /* D3D12_VSYNC=0 (PRESENT_TEAR=1 also asks for tearing, 7932) */
-+/* 7932 (present path, both off by default; read once at swap-chain creation):
++static int d3d12_vsync_off(void) { return d3d12_present_mode() == 2; }   /* D3D12_VSYNC=0 (PRESENT_TEAR=1 also asks for tearing, 7940) */
++/* 7940 (present path, both off by default; read once at swap-chain creation):
 + * PRESENT_TEAR=1: in the default present mode (no vblank wait) also pass DXGI_PRESENT_ALLOW_TEARING when DXGI supports it
 + *   (Microsoft's advice for windowed and borderless flip-model games: it lets a borderless window that owns the screen use
 + *   independent flip / VRR and skip the compositor's extra frame). A composed window looks the same as before; a borderless
@@ -62,14 +62,14 @@ index ea37cc1..3c72543 100644
 +    return v;
 +}
  
- /* 7930: the adapter the device runs on, for the video memory figures of the [RSXMEM] line (NULL: not available). */
+ /* 7938: the adapter the device runs on, for the video memory figures of the [RSXMEM] line (NULL: not available). */
  static IDXGIAdapter3* s_vram_ad = NULL;
 @@ -1274,7 +1303,7 @@ static int init_d3d12(u32 width, u32 height)
      /* D3D12_VSYNC=0 presents with a sync interval of 0, but a windowed
       * flip-model swap chain still waits for the compositor, which runs at the
       * display's rate, unless it allows tearing. So allow it where DXGI can. */
 -    if (d3d12_vsync_off()) {
-+    if (d3d12_vsync_off() || (present_tear_on() && d3d12_present_mode() == 0)) {   /* 7932: PRESENT_TEAR=1 in the default mode */
++    if (d3d12_vsync_off() || (present_tear_on() && d3d12_present_mode() == 0)) {   /* 7940: PRESENT_TEAR=1 in the default mode */
          IDXGIFactory5* factory5 = NULL;
          BOOL tear = FALSE;
          if (SUCCEEDED(factory->lpVtbl->QueryInterface(
@@ -82,7 +82,7 @@ index ea37cc1..3c72543 100644
 +        if (tear) sc_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 +        printf("[D3D12] %s: tearing %s\n", d3d12_vsync_off() ? "D3D12_VSYNC=0" : "PRESENT_TEAR=1", tear ? "allowed" : "not supported");
      }
-+    if (waitable_sc_n() > 0) sc_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;   /* 7932 */
++    if (waitable_sc_n() > 0) sc_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;   /* 7940 */
  
      IDXGISwapChain1* swap_chain1 = NULL;
      hr = factory->lpVtbl->CreateSwapChainForHwnd(
@@ -90,7 +90,7 @@ index ea37cc1..3c72543 100644
          return -1;
      }
  
-+    /* 7932: the flags the swap chain really has decide what Present may pass (ALLOW_TEARING on a chain made without it is
++    /* 7940: the flags the swap chain really has decide what Present may pass (ALLOW_TEARING on a chain made without it is
 +     * DXGI_ERROR_INVALID_CALL), and the frame-latency object. */
 +    {
 +        DXGI_SWAP_CHAIN_DESC1 got; memset(&got, 0, sizeof got);
@@ -119,7 +119,7 @@ index ea37cc1..3c72543 100644
  {
      const double _rf0 = f->rf0;
      u32 fi = f->fi;
-+    if (f->present && s_d3d.latency_wait) {   /* 7932 WAITABLE_SC: the frame-latency wait, before this batch's commands */
++    if (f->present && s_d3d.latency_wait) {   /* 7940 WAITABLE_SC: the frame-latency wait, before this batch's commands */
 +        static u32 s_lw_n = 0; static double s_lw_ms = 0; static u32 s_lw_to = 0, s_lw_debt = 0;
 +        /* A timed-out wait took no count, but its present still gives one back: take those back first, without blocking. */
 +        while (s_lw_debt && WaitForSingleObjectEx(s_d3d.latency_wait, 0, FALSE) == WAIT_OBJECT_0) s_lw_debt--;
@@ -143,16 +143,16 @@ index ea37cc1..3c72543 100644
          else
 -            s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,
 -                                              (pm == 2 && s_d3d.tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0);
-+            s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,   /* 7932: mode 0 with PRESENT_TEAR=1 too (s_d3d.tearing) */
++            s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,   /* 7940: mode 0 with PRESENT_TEAR=1 too (s_d3d.tearing) */
 +                                              s_d3d.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
          if (hz_p0) { s_hz_t[7] += hz_now() - hz_p0; s_hz_n[7]++; }
      }
      rdoc_frame_end();
 @@ -13203,6 +13270,7 @@ void rsx_d3d12_backend_shutdown(void)
      if (s_d3d.fence) s_d3d.fence->lpVtbl->Release(s_d3d.fence);
-     if (s_ovl.fence) s_ovl.fence->lpVtbl->Release(s_ovl.fence);   /* 7931 */
-     memset(&s_ovl, 0, sizeof s_ovl);   /* 7931: a later init starts a new fence at 0, so no old value may be waited for */
-+    if (s_d3d.latency_wait) { CloseHandle(s_d3d.latency_wait); s_d3d.latency_wait = NULL; }   /* 7932 */
+     if (s_ovl.fence) s_ovl.fence->lpVtbl->Release(s_ovl.fence);   /* 7939 */
+     memset(&s_ovl, 0, sizeof s_ovl);   /* 7939: a later init starts a new fence at 0, so no old value may be waited for */
++    if (s_d3d.latency_wait) { CloseHandle(s_d3d.latency_wait); s_d3d.latency_wait = NULL; }   /* 7940 */
      if (s_d3d.fence_event) CloseHandle(s_d3d.fence_event);
      if (s_d3d.cmd_list) s_d3d.cmd_list->lpVtbl->Release(s_d3d.cmd_list);
      if (s_d3d.tex_ring) s_d3d.tex_ring->lpVtbl->Release(s_d3d.tex_ring);
