@@ -52,6 +52,10 @@ posix   | installer/tools/net_delay_rule_test.sh
 posix   | installer/tools/net_perf_test.sh
 posix   | installer/tools/hitch_test.sh
 posix   | installer/tools/discord_test.sh
+# online menus data (layout B): room list model, Join with Code, Recent opponents; header-only, not wired to a menu yet
+posix   | installer/tools/online_rooms_test.sh
+posix   | installer/tools/online_code_test.sh
+posix   | installer/tools/online_recent_test.sh
 posix   | installer/tools/native_fight_test.sh
 posix   | installer/tools/fight_setup_rule_test.sh
 posix   | installer/tools/stall_rule_test.sh
@@ -113,6 +117,9 @@ exclude | installer/tools/net_delay_rule_test.cpp | compiled and run by net_dela
 exclude | installer/tools/net_perf_test.cpp | compiled and run by net_perf_test.sh
 exclude | installer/tools/hitch_test.cpp | compiled and run by hitch_test.sh
 exclude | installer/tools/discord_test.cpp | compiled and run by discord_test.sh
+exclude | installer/tools/online_rooms_test.cpp | compiled and run by online_rooms_test.sh
+exclude | installer/tools/online_code_test.cpp | compiled and run by online_code_test.sh
+exclude | installer/tools/online_recent_test.cpp | compiled and run by online_recent_test.sh
 exclude | installer/tools/native_fight_test.cpp | compiled and run by native_fight_test.sh
 exclude | installer/tools/fight_setup_rule_test.cpp | compiled and run by fight_setup_rule_test.sh
 exclude | installer/tools/stall_rule_test.cpp | compiled and run by stall_rule_test.sh

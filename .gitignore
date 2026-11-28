@@ -190,6 +190,12 @@ __pycache__/
 !/installer/tools/native_fight_test.sh
 !/installer/tools/discord_test.cpp
 !/installer/tools/discord_test.sh
+!/installer/tools/online_rooms_test.cpp
+!/installer/tools/online_rooms_test.sh
+!/installer/tools/online_code_test.cpp
+!/installer/tools/online_code_test.sh
+!/installer/tools/online_recent_test.cpp
+!/installer/tools/online_recent_test.sh
 !/installer/tools/settings_test.cpp
 !/installer/tools/settings_test.sh
 !/installer/tools/port_overlay_test.c
