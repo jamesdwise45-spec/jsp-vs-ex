@@ -67,7 +67,7 @@ inline const char* go_text(Go g)
     default: return "none";
     }
 }
-struct Action { Go go = Go::None; uint64_t room = 0; std::string why; };
+struct Action { Go go = Go::None; uint64_t room = 0; std::string why; int mode = 0; };   // mode: Create's room mode (1 / 2), 0 = not a Create
 
 // The time from t to now in ms, 0 when now is earlier: the clock values come from the pad thread and from older snaps (a quick_start at the
 // pad's time, then update() with the snap of the last poll), so a plain unsigned difference would wrap round into "a very long time".
@@ -87,6 +87,7 @@ struct Snap {
     std::vector<RecentRow> recent;
     std::string server;                // repsn.ini server= (shown in Connection and the error)
     int offer_mode = 2;                // jsp_online_1v1_room_mode(): what this PC offers when it hosts (1 = 1 vs 1, 2 = 2 vs 2)
+    bool one_ok = true;                // JSP_ONLINE_1V1 is not 0 (jsp_native_1v1_on): 1 vs 1 can be chosen
     bool rollback = true;              // the badge: this session can play rollback
     std::string version;               // the legend's right-hand text
 };
@@ -194,6 +195,7 @@ public:
     int tile = T_QUICK, recent_sel = 0;              // Play
     int room_sel = 0, side = 0;                      // hub Rooms tab: list row / tile (0 Create, 1 All rooms)
     int filter = 0, page_sel = 0, page_top = 0, empty_btn = 0;   // Rooms page
+    int create_mode = 2;                             // the room mode Create makes (the 1 VS 1 / 2 VS 2 chips; Left / Right on Create)
     uint64_t last_joined = 0;
     bool from_port_menu = false;                     // the settings page was opened from Port Settings > Online
     int settings_back_tab = HT_PLAY;
@@ -211,6 +213,7 @@ public:
     void open_hub(uint64_t now)
     {
         open = true; screen = S_HUB; hub_tab = HT_PLAY; zone = Z_MAIN; tab_focus = HT_PLAY; dlg = D_NONE; msg.clear(); msg_err = false;
+        create_mode = snap.one_ok && snap.offer_mode == 1 ? 1 : 2;   // what this PC offers now (JSP_ONLINE_MODE)
         from_port_menu = false; last_input = now; prev = 0xFFFF;   // a button still held from the press that opened the hub is no press here
         events.push_back("hub open (Play, tile " + std::to_string(tile) + ")");
     }
@@ -275,11 +278,19 @@ public:
 private:
     void go(Go g, const std::string& why, uint64_t room = 0)
     {
-        out.push_back(Action{ g, room, why });
+        out.push_back(Action{ g, room, why, g == Go::Create ? create_mode : 0 });
         events.push_back(std::string("hand-off: ") + go_text(g) + (room ? " " + std::to_string((unsigned long long)room) : std::string()) + " (" + why + ")");
     }
     void join(uint64_t room, const std::string& why) { last_joined = room; go(Go::JoinRoom, why, room); }
     void say(const std::string& m, bool err = false) { msg = m; msg_err = err; }
+    // the Create chips: 1 vs 1 <-> 2 vs 2 (1 vs 1 greyed with JSP_ONLINE_1V1=0)
+    void switch_mode()
+    {
+        if (!snap.one_ok) { create_mode = 2; say(kOneOffText); return; }
+        create_mode = create_mode == 1 ? 2 : 1;
+        say(create_mode == 1 ? kOneNewText : "2 vs 2: up to four players, CPU fill.");
+        events.push_back(std::string("create: room mode ") + (create_mode == 1 ? "1 vs 1" : "2 vs 2"));
+    }
     // 180 s without input on any screen or dialog (not Quick Play's wait, not an open text picker): the page closes. Settings are saved as
     // on Circle; a change that fails the save check is never dropped: the page stays, with the not-saved dialog up.
     void idle_leave(uint64_t now)
@@ -328,6 +339,7 @@ private:
     void enter_settings(int t)
     {
         screen = S_SETTINGS; from_port_menu = false; msg.clear();
+        set.one_ok = snap.one_ok;
         set.enter(be, io, t);
         for (auto& e : set.events) events.push_back(e);
         set.events.clear();
@@ -335,6 +347,7 @@ private:
     void leave_settings()
     {
         screen = S_HUB; msg.clear();
+        { const int i = extra_index(SR_MODE); if (set.loaded && i >= 0) create_mode = set.one_ok && set.ex0[i] ? 1 : 2; }   // the saved Room mode
         if (from_port_menu) { go(Go::BackToPortMenu, "settings closed"); return; }
         switch_hub_tab(settings_back_tab == HT_SETTINGS ? HT_PLAY : settings_back_tab);
         if (!set.msg.empty()) say(set.msg, set.msg_err);
@@ -396,6 +409,7 @@ private:
             zone = Z_SIDE;
             if (e & B_UP) { if (side == 0) { zone = Z_TABS; tab_focus = hub_tab; } else side = 0; }
             if (e & B_DOWN) side = 1;
+            if (side == 0 && (e & (B_LEFT | B_RIGHT))) { switch_mode(); return; }   // Create: Left / Right picks 1 vs 1 or 2 vs 2
             if ((e & B_RIGHT) && !rooms.empty()) zone = Z_MAIN;
             if (e & B_CROSS) { if (side == 0) go(Go::Create, "Create a Room tile"); else open_rooms_page(); }
             return;
@@ -631,7 +645,9 @@ inline PageView Flow::view(int w, int h) const
             v.help = "Join an open room, or make your own.    L1 / R1 switch tabs.";
             v.legend = { { G_CROSS, "Join" }, { G_CIRCLE, "Back" }, { G_SQUARE, "Create a Room" }, { G_TRIANGLE, "Refresh" } };
             TileV c; c.name = "Create a Room"; c.sub = "1 vs 1 or 2 vs 2, CPU fill."; c.hero = 6; c.box[0] = 0.40f; c.box[2] = 0.92f;
-            c.chips = { { "1 VS 1", snap.offer_mode == 1 ? 0 : 1 }, { "2 VS 2", snap.offer_mode == 1 ? 1 : 0 }, { "3 VS 3  LATER", 2 } };
+            c.chips = { { "1 VS 1", !snap.one_ok ? 2 : create_mode == 1 ? 0 : 1 }, { "2 VS 2", create_mode == 1 ? 1 : 0 }, { "3 VS 3  LATER", 2 } };
+            if (zone == Z_SIDE && side == 0)
+                v.help = snap.one_ok ? std::string("Left / Right: 1 vs 1 or 2 vs 2.  ") + kOneNewText : std::string(kOneOffText);
             TileV a; a.name = "All rooms"; a.sub = open_n < 0 ? std::string("Every open room. Filter by mode.") : std::to_string(std::max(open_n, 0)) + " open on re-psn. Filter by mode.";
             a.hero = 3; a.box[0] = 0.40f; a.box[1] = 0.1f; a.box[2] = 0.80f;
             v.tiles = { c, a };
@@ -660,7 +676,7 @@ inline PageView Flow::view(int w, int h) const
             v.help = !snap.list_on ? "The room list is off (JSP_ROOM_LIST=0)." : "No rooms yet. Make one: friends see it here and on Discord.";
             v.legend = { { G_CROSS, "Confirm" }, { G_CIRCLE, "Back" }, { G_TRIANGLE, "Refresh" } };
             v.empty_focus = empty_btn;
-            v.create_sub = snap.offer_mode == 1 ? "1 vs 1" : "2 vs 2, CPU fill";
+            v.create_sub = create_mode == 1 ? "1 vs 1" : "2 vs 2, CPU fill";
             if (!L.has_data() && !L.error().empty()) { v.state_title = "Can't reach re-psn"; v.state_line1 = L.error(); v.state_line2 = "Try again with Triangle, or check Online Settings."; }
             else if (!L.has_data()) { v.state_title = "Looking for rooms..."; v.state_line1 = "Asking the server for its room list."; }
             else { v.state_title = "No open rooms yet"; v.state_line1 = "Nobody has opened a room on re-psn in the last few minutes."; v.state_line2 = "Make one now: it shows here and on your Discord profile."; }
@@ -702,7 +718,9 @@ inline PageView Flow::view(int w, int h) const
             if (snap.list_on && L.has_data()) { v.det_ms = ms; v.det_rest = "|  " + std::to_string(std::max(open_n, 0)) + " rooms open"; }
             v.det_facts.push_back({ "ADDRESS", snap.server.empty() ? std::string("(no server set)") : snap.server });
         } else if (set.tab == ST_NETCODE) {
-            v.help = set.editing() ? "Up / Down: digit   Left / Right: place" : "Rollback feels like offline play. Use Delay only if a fight keeps stuttering.";
+            v.help = set.editing() ? "Up / Down: digit   Left / Right: place"
+                   : set.row() == SR_MODE ? std::string(snap.one_ok ? "Room mode: what Create a Room makes.  " + std::string(kOneNewText) : kOneOffText)
+                   : "Rollback feels like offline play. Use Delay only if a fight keeps stuttering.";
             v.det_head = "Netcode";
             const int nc = set.m.nc;
             v.det_opts = { { "Online Battle + rollback", "The game's own rooms; rollback runs the fight, so your inputs show at once.", nc == jpno::NC_NATIVE },
