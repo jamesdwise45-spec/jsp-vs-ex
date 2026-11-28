@@ -217,7 +217,7 @@ public:
         open = true; dlg = D_NONE; msg.clear(); last_input = now; prev = 0xFFFF;
         enter_settings(ST_CONNECTION); from_port_menu = true;
     }
-    void close(const char* why) { open = false; dlg = D_NONE; events.push_back(std::string("closed (") + why + ")"); }
+    void close(const char* why) { open = false; dlg = D_NONE; code_check = 0; events.push_back(std::string("closed (") + why + ")"); }
 
     // One composed pad report (buttons with the stick already folded in).
     void feed(uint16_t raw, uint64_t now)
@@ -249,7 +249,8 @@ public:
             return;
         }
         if (code_check && screen == S_CODE) code_tick(now);
-        if (idle_ms && dlg != D_LOADING && now - last_input >= idle_ms) idle_leave(now);   // Quick Play's wait has its own 30 s
+        // Quick Play's wait has its own 30 s; an open text picker (a server, a name, an address being typed) is never cut off
+        if (idle_ms && dlg != D_LOADING && !(screen == S_SETTINGS && set.editing()) && now - last_input >= idle_ms) idle_leave(now);
     }
     std::vector<Action> take() { std::vector<Action> a; a.swap(out); return a; }
 
@@ -276,8 +277,8 @@ private:
     }
     void join(uint64_t room, const std::string& why) { last_joined = room; go(Go::JoinRoom, why, room); }
     void say(const std::string& m, bool err = false) { msg = m; msg_err = err; }
-    // 180 s without input on any screen or dialog (not Quick Play's wait): the page closes. Settings are saved as on Circle; a copy that
-    // cannot be saved is dropped (no one is there to answer) and the log says so.
+    // 180 s without input on any screen or dialog (not Quick Play's wait, not an open text picker): the page closes. Settings are saved as
+    // on Circle; a change that fails the save check is never dropped: the page stays, with the not-saved dialog up.
     void idle_leave(uint64_t now)
     {
         const std::string why = "idle " + std::to_string(idle_ms / 1000) + " s";
@@ -287,7 +288,11 @@ private:
         if (in_settings) {
             const Settings::Leave L = set.leave();
             pull_settings();
-            if (!L.ok) { set.drop(); pull_settings(); events.push_back("idle: the settings could not be saved (" + L.msg + "): not kept"); }
+            if (!L.ok) {
+                screen = S_SETTINGS; dlg = D_UNSAVED; dlg_btn = 0; dlg_why = L.msg;
+                events.push_back("idle: the settings could not be saved (" + L.msg + "): the page stays open with them");
+                return;
+            }
             go(from_port_menu ? Go::BackToPortMenu : Go::Leave, why);
             return;
         }
@@ -343,7 +348,7 @@ private:
         tile = t;
         if (t == T_QUICK) quick_start(now);
         else if (t == T_RANKED) go(Go::Ranked, "the game's own Rank Match");
-        else if (t == T_CODE) { screen = S_CODE; code.clear(); code_pos = 0; msg.clear(); events.push_back("join with code"); }
+        else if (t == T_CODE) { screen = S_CODE; code.clear(); code_pos = 0; code_check = 0; msg.clear(); events.push_back("join with code"); }
         else { settings_back_tab = HT_PLAY; enter_settings(ST_NETCODE); say("Direct connection: Netcode > Rollback, start-up link, then Direct IP. Applies on the next start."); }
     }
 

@@ -71,6 +71,7 @@
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 #include "jsp_hook_chain.h"
+#include "jsp_region.h"      // ENHANCEMENT (layout B): jsp_game_is_us, as the online menus ask it
 #include "jsp_discord.h"
 #include "jsp_net_lobby.h"   // ENHANCEMENT (AUTO_ONLINE post-fight phase): jsp_net_lobby_phase for the over / run conditions
 #include "jsp_net_pick_flow.h"   // ENHANCEMENT (post-game / pick, JSP_ROLLBACK_PICK=1): the agreed pair's roster write (apply_pair)
@@ -1075,7 +1076,8 @@ extern "C" void jsp_register_native_online(void)
         char b[16] = {};
         const char* e = std::getenv("JSP_ONLINE_MENU_B");
         const bool set = jsp_setting_get("JSP_ONLINE_MENU_B", b, sizeof b) && b[0];
-        g_menu_b = (set ? std::strcmp(b, "1") == 0 : (e && std::strcmp(e, "1") == 0)) && std::getenv("PS3_NET_ONLINE") != nullptr;
+        g_menu_b = (set ? std::strcmp(b, "1") == 0 : (e && std::strcmp(e, "1") == 0)) && std::getenv("PS3_NET_ONLINE") != nullptr
+                   && jsp_game_is_us();   /* the menus themselves install only on the US build (jsp_online_menu.cpp) */
     }
     if (!g_trace && !g_role && !g_discord_nav && !g_versus && !g_pick && !g_1v1 && !g_menu_b) return;
     g_t0 = now_ms();

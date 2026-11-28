@@ -23,6 +23,18 @@
 
 #include <cstdio>
 #include <cstring>
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <psapi.h>
+#  undef near   // windows.h: the old near / far pointer words (this file has a near())
+#  undef far
+#endif
 #include <map>
 #include <string>
 #include <vector>
@@ -587,6 +599,24 @@ static void test_gate()
         CHECK(h.open_tick(1999, true, false, false) == Gate::FEED && h.open_tick(2000, true, false, false) == Gate::CLOSE_LIST);
         Gate s; s.opened(1000, false, false);
         CHECK(s.open_tick(1000, true, false, false) == Gate::FEED && s.open_tick(9000, true, false, false) == Gate::FEED);
+        // not on screen yet: Circle still leaves (a held Circle from before does not); after kDropMaxMs input counts anyway
+        Gate d; d.opened(1000, true, false);
+        CHECK(d.open_tick(1000, false, false, true, B_CIRCLE) == Gate::DROP);   // held since before the open: no press
+        CHECK(d.open_tick(1016, false, false, true, 0) == Gate::DROP && d.open_tick(1032, false, false, true, B_CROSS) == Gate::DROP);
+        CHECK(d.open_tick(1048, false, false, true, B_CIRCLE) == Gate::CLOSE_USER);
+        Gate e; e.opened(1000, true, false);
+        CHECK(e.open_tick(1000 + kDropMaxMs - 1, false, false, true) == Gate::DROP && e.open_tick(1000 + kDropMaxMs, false, false, true) == Gate::FEED);
+    }
+    // a filter that runs before the menus' own (JSP_ROLLBACK_PICK's) masks the report; the menus' filter then does not mask it twice
+    // (a second pass would see the masked report as "let go" and free the button)
+    {
+        Gate g; g.closed();
+        uint16_t b = B_CIRCLE, lx = 0x80, ly = 0x80;
+        g.release_first(0, &b, &lx, &ly); CHECK(b == 0);
+        g.release(0, &b, &lx, &ly); CHECK(b == 0 && g.holding(0));
+        b = B_CIRCLE; g.release_first(0, &b, &lx, &ly); g.release(0, &b, &lx, &ly); CHECK(b == 0 && g.holding(0));   // still held: still hidden
+        b = 0; g.release_first(0, &b, &lx, &ly); g.release(0, &b, &lx, &ly); CHECK(!g.holding(0));
+        b = B_CIRCLE; g.release_first(0, &b, &lx, &ly); g.release(0, &b, &lx, &ly); CHECK(b == B_CIRCLE);
     }
     // the join target: given up when the drive ends without joining, kept while it runs, never another request's room
     {
@@ -671,6 +701,19 @@ static void test_review_flow()
         CHECK(has(acts(f), Go::Leave) && io.text.find("JSP_ROLLBACK_BADGE=1") != std::string::npos);
         Flow p; p.be = &be; p.io = &io; p.open_settings_only(now); p.feed(0, now);
         Snap t = p.snap; t.now = now + kIdleLeaveMs; p.update(t); CHECK(has(acts(p), Go::BackToPortMenu));
+        // a text picker open (an address being typed): never cut off by the idle leave
+        Flow k; k.be = &be; k.io = &io; k.update(snap_with(rooms_r3(now), now)); k.open_hub(now); k.feed(0, now);
+        press(k, B_L1, now);
+        while (k.set.row() != jpm::ROW_NAME && k.set.sel < 5) press(k, B_DOWN, now);
+        press(k, B_CROSS, now); CHECK(k.set.editing());
+        Snap kv = k.snap; kv.now = now + 3 * kIdleLeaveMs; k.update(kv); CHECK(!has(acts(k), Go::Leave) && k.set.editing() && k.screen == S_SETTINGS);
+        // a change that fails the save check: the page stays open with it and says so (nothing dropped)
+        FakeBackend bb; bb.m = 0; FakeIO bi; bi.text = "JSP_ROLLBACK=1\nJSP_ROLLBACK_JOIN=1.2.3\n";
+        Flow u2; u2.be = &bb; u2.io = &bi; u2.update(snap_with(rooms_r3(now), now)); u2.open_hub(now); u2.feed(0, now);
+        press(u2, B_L1, now); press(u2, B_R1, now); press(u2, B_DOWN, now); press(u2, B_RIGHT, now); press(u2, B_LEFT, now);
+        CHECK(u2.set.edited());
+        Snap uv = u2.snap; uv.now = now + kIdleLeaveMs; u2.update(uv);
+        CHECK(!has(acts(u2), Go::Leave) && u2.open && u2.screen == S_SETTINGS && u2.dlg == D_UNSAVED && u2.set.edited() && bi.saves == 0);
         Flow q; q.idle_ms = 0; q.open_hub(now); q.feed(0, now);
         Snap u = q.snap; u.now = now + 10 * kIdleLeaveMs; q.update(u); CHECK(!has(acts(q), Go::Leave));   // 0 = never
     }
@@ -724,6 +767,14 @@ static void test_review_flow()
             Snap s = snap_with(list_with(now - 5000, false, ""), g.code_check + kCodeCheckMs - 1); g.update(s); CHECK(g.code_check);
             s.now = g.code_check + kCodeCheckMs; g.update(s);
             CHECK(!has(acts(g), Go::JoinRoom) && g.msg.find("did not answer") != std::string::npos && !g.code_check);
+        }
+        {   // a close during the wait (a drive, the main list gone) or a new visit to the Code screen forgets the question
+            Flow g; g.update(snap_with(list_with(now - 5000, false, ""), now)); g.open_hub(now); g.feed(0, now);
+            typed(g, code); press(g, B_CROSS, now); acts(g); CHECK(g.code_check);
+            g.close("test"); CHECK(!g.code_check);
+            g.open_hub(now); g.feed(0, now); typed(g, code); press(g, B_CROSS, now); acts(g); CHECK(g.code_check);
+            g.screen = S_HUB; g.hub_tab = HT_PLAY; g.zone = Z_MAIN; g.tile = T_CODE; press(g, B_CROSS, now);   // back on the hub without Circle
+            CHECK(g.screen == S_CODE && !g.code_check && g.code.empty());
         }
         {   // no room list in this build: joined unchecked, as before (the J step gives up safely on a gone room)
             Flow f; Snap s0 = snap_with(list_with(now - 5000, false, ""), now); s0.list_on = false; f.update(s0); f.open_hub(now); f.feed(0, now);
@@ -889,6 +940,25 @@ static bool private_out(const std::string& out, std::string& why)
     }
     return true;
 }
+static size_t after_bytes(const jpart::Art& a)   // the after-match art's pictures
+{
+    size_t n = a.font.atlas.px.size();
+    for (const jpart::Image* i : { &a.cursor, &a.cursorline, &a.rule, &a.band, &a.carsol, &a.halftone, &a.swirl, &a.busy, &a.dots, &a.title_plate }) n += i->px.size();
+    for (const jpart::Image& i : a.pl) n += i.px.size();
+    for (const jpart::Image& i : a.win) n += i.px.size();
+    for (const jpart::Image& i : a.guide) n += i.px.size();
+    for (const jpart::Image& i : a.note) n += i.px.size();
+    for (const jpart::Image& i : a.pad) n += i.px.size();
+    return n;
+}
+static size_t peak_mb()   // the process's peak working set (Windows; 0 elsewhere)
+{
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pm; pm.cb = sizeof pm;
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pm, sizeof pm)) return size_t(pm.PeakWorkingSetSize) >> 20;
+#endif
+    return 0;
+}
 static int render(const std::string& out, const char* jmf_path, const char* disc)
 {
     std::string pwhy;
@@ -911,16 +981,19 @@ static int render(const std::string& out, const char* jmf_path, const char* disc
         std::printf("\nafter-match art: font %s, cross %s, circle %s, busy %s\n", after.font.ok() ? "yes" : "NO", after.pad[jpart::PG_CROSS].ok() ? "yes" : "NO",
                     after.pad[jpart::PG_CIRCLE].ok() ? "yes" : "NO", after.busy.ok() ? "yes" : "NO");
         for (int p = 0; p < jponl::N_PIECES; p++) if (art.has(p)) std::printf("  %-22s %4dx%d\n", jponl::piece_name(p), art.im[p].w, art.im[p].h);
+        std::printf("process peak after loading the art: %zu MB (the packages are read and freed group by group)\n", peak_mb());
     }
     if (have) { std::printf("menu font: %d glyphs from 0x%02X, cap %d, planes %d\n", real.count, real.first, real.cap, real.nst); test_margins(&real); }
     std::vector<std::pair<int, int>> sizes = { { 1920, 1080 }, { 2560, 1080 } };
+    Canvas c; std::vector<uint8_t> rgba;
+    const size_t art_mb = (art.bytes() + (disc ? after_bytes(after) : 0)) >> 20;
     for (auto sz : sizes) {
         jpui::BackdropOpts o; o.w = sz.first; o.h = sz.second;
         const jpui::Canvas bc = jpui::compose_backdrop(&art, o);
         jpui::BackdropPage page; page.w = bc.w; page.h = bc.h; jpui::to_rgba(bc, page.pic);
         for (const auto& sv : screens(sz.first, sz.second)) {
             if (!disc && sz.first == 2560 && sv.first != "hub_play") continue;
-            Canvas c; c.make(sz.first, sz.second);
+            c.make(sz.first, sz.second);   // one canvas for every repaint, as the game's worker keeps it
             PaintCache pc; Res r; r.jmf = &font; r.online = &art; r.page = &page; if (disc) r.art = &after;
             Painter P(c, r, pc);
             const auto t0 = std::chrono::steady_clock::now();
@@ -928,11 +1001,15 @@ static int render(const std::string& out, const char* jmf_path, const char* disc
             const Rect b = busy_rect(sv.second, c.w, c.h);
             if (b.w) { Canvas bz; bz.make(b.w, b.h); paint_busy(bz, 2, disc ? &after : nullptr); jpui::blit(c, bz, b.x, b.y); }
             const double ms = jpui::ms_since(t0);
-            std::vector<uint8_t> rgba; c.straight(rgba);
+            c.straight(rgba);
             const std::string fn = out + "/" + sv.first + (sz.first == 2560 ? "_21x9" : "") + ".png";
             std::printf("%s  %dx%d  painted in %.0f ms%s\n", fn.c_str(), c.w, c.h, ms, write_png(fn, c.w, c.h, rgba) ? "" : "  (NOT WRITTEN)");
         }
+        if (sz.first == 1920)
+            std::printf("memory after the 1920x1080 screens: art %zu MB decoded, canvas %zu MB, picture %zu MB, backdrop page %zu MB; process peak %zu MB\n", art_mb,
+                        (c.c.capacity() * sizeof(float)) >> 20, rgba.capacity() >> 20, page.pic.capacity() >> 20, peak_mb());
     }
+    std::printf("process peak working set: %zu MB\n", peak_mb());
     return 0;
 }
 

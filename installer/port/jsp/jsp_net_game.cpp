@@ -113,6 +113,8 @@ static bool clock_diag() { static const bool v = [] { const char* e = std::geten
 #include "jsp_net_menu4.h"          // ENHANCEMENT (test13, JSP_ROLLBACK_PICK_MULTI=1): the menu's players, slots and send peers for 3-4 players; the leave rule (pure, host-tested)
 #include "jsp_net_pick_page.h"      // ENHANCEMENT (JSP_PICK_NATIVE_SELECT=1): Select character on the game's own page for every player (pure, host-tested)
 #include "jsp_pick_skin.h"         // ENHANCEMENT (after-match menu art): the game's own menu art from the player's archives, and the layouts (pure, host-tested)
+extern "C" __attribute__((weak)) void jsp_online_menu_pad_first(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);   // layout B: its held-button mask
+extern "C" __attribute__((weak)) const jpart::Art* jsp_online_menu_after_art(void);   // layout B: its after-match art (one copy)
 static_assert(jspf::kTagPostgame == jspnet::kLinkTagPostgame && jspf::kTagPick == jspnet::kLinkTagPick, "one set of link tags");
 #include "jsp_net_four.h"           // ENHANCEMENT (4-player online): pairing, slot claim, mesh factory, leaver rules (pure, host-tested)
 #include "jsp_session_reader.h"
@@ -467,6 +469,12 @@ void pk_art_start()
         const uint64_t t0 = GetTickCount64();
         jpart::DirIo io(dir);
         std::vector<std::string> log;
+        // ENHANCEMENT (layout B, JSP_ONLINE_MENU_B=1): the online menus' copy of the same art, when they have read it already (one copy)
+        if (const jpart::Art* shared = jsp_online_menu_after_art ? jsp_online_menu_after_art() : nullptr) {
+            std::fprintf(stderr, "[pickui] game art: shared with the online menus (%s)\n", shared->summary().c_str());
+            g_pk_art.store(shared, std::memory_order_release);
+            return;
+        }
         // FIX (review S1): a failure here (std::bad_alloc on an odd archive, anything else thrown) must not end the game on this detached
         // thread: g_pk_art stays null, so the layouts keep their fallback shapes, and one [pickui] line says so.
         try {
@@ -2404,6 +2412,8 @@ void load_diag()
 // ENHANCEMENT (native-room pairing / same-link rematch): main-thread steps of the boundary, defined after the connection code (below conn_close).
 void native_poll();
 void match_poll();
+// ENHANCEMENT (layout B): what redraw() skipped while the online menus held the layer, or what they wiped when they let it go, drawn again
+void menu_yield_poll() { if (g_menu_yield.load() && !(jsp_online_menu_overlay_held && jsp_online_menu_overlay_held())) { g_menu_yield = false; redraw(); } }
 void pick_frame();   // ENHANCEMENT (post-game / pick)
 // Boundaries in a row without a fight HUD draw (g_hud_calls unchanged): the fight scene is not on screen. Main thread.
 uint32_t g_hud_last = 0, g_hud_idle = 0;
@@ -2466,7 +2476,7 @@ void boundary(ppu_context* c)
     HitchScope hz;   // DIAGNOSTIC (per-hitch line): armed at the perf point below
     { const uint32_t hc = g_hud_calls; if (hc != g_hud_last) { g_hud_last = hc; g_hud_idle = 0; } else if (g_hud_idle < 0x7FFFFFFFu) g_hud_idle++; }
     g_fight_drawn.store(g_hud_idle < kHudIdleFrames, std::memory_order_relaxed);   // ENHANCEMENT (test14): for the client's Ack flag and the ranked host's decision
-    if (!g.bench) { native_poll(); match_poll(); pick_frame(); }   // may open, close or re-arm the link: the phase is read below
+    if (!g.bench) { menu_yield_poll(); native_poll(); match_poll(); pick_frame(); }   // may open, close or re-arm the link: the phase is read below
     JspTickState ts; jsp_fight_hash_get_state(&ts);
     g.ctx = c; g.done_now = ts.done;
     g_wp_tick.store(ts.done);
@@ -3113,7 +3123,6 @@ void native_poll()
     if (now < g_nat.next_poll) return;
     g_nat.next_poll = now + 100;
     one_poll(now);   // ENHANCEMENT (test14, online 1 vs 1): the host's wait notice and its give-up
-    if (g_menu_yield.load() && !(jsp_online_menu_overlay_held && jsp_online_menu_overlay_held())) { g_menu_yield = false; redraw(); }
     if (g_vmsg_until && (now >= g_vmsg_until || g_hud_idle == 0)) { g_vmsg_until = 0; if (g.shown == g_vmsg) show(""); }   // the version mismatch line: until the fight or its time
     uint64_t room = 0; int members = 0, max = 0, own = 0; char peer[64] = {};
     const int st = ps3_np_matching2_room(&room, &members, &max, &own, peer, (int)sizeof peer);
@@ -3272,6 +3281,8 @@ constexpr uint16_t kBtnCross = jspd::kBtnCross, kBtnCircle = jspd::kBtnCircle, k
 // The pad filter (patch 6501, port 0): never while a match runs (the rollback owns the fight's input).
 void pick_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
+    // ENHANCEMENT (layout B review): installed after the online menus' filter, so it runs first: their held-button mask applies here too
+    if (jsp_online_menu_pad_first) jsp_online_menu_pad_first(port, b, lx, ly);
     if (port == 0 && g.phase.load() != Phase::Running) {
         // capture: the prompt / picker holds the pad; block: no "Go to battle" before every PC committed the picks (by hand, AUTO_ONLINE or a press),
         // and no injected press either; else the injected press (jspd::pad_gate, host-tested)
@@ -3676,6 +3687,11 @@ void pick_frame()
 
 // The Training readout (jsp_game.cpp) asks before it draws: 1 while the message line or a status badge is on the shared overlay layer.
 extern "C" int jsp_net_overlay_held(void) { return g_layer_held.load() ? 1 : 0; }
+// ENHANCEMENT (layout B): the online menus closed the shared layer: what this glue had up (badge, ping, message line) is drawn again by
+// native_poll. Nothing up: nothing to draw (a redraw would close the layer the port menu draws its line on). Any thread.
+extern "C" void jsp_net_overlay_released(void) { if (g_layer_held.load()) g_menu_yield = true; }
+// ENHANCEMENT (layout B): the after-match art when this glue read it (JSP_ROLLBACK_PICK=1), so the online menus keep one copy. Any thread.
+extern "C" const jpart::Art* jsp_net_pick_art(void) { return g_pk_art.load(std::memory_order_acquire); }
 // The lobby start (decide_env: JSP_ROLLBACK=1 with no role key, NC_NATIVE): the Training / Arcade / Model Viewer files run outside its sessions (jsp_game.cpp jsp_session_on).
 extern "C" int jsp_net_boot_lobby(void) { return g_boot_lobby.load() ? 1 : 0; }
 
