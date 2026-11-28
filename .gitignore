@@ -196,6 +196,10 @@ __pycache__/
 !/installer/tools/online_code_test.sh
 !/installer/tools/online_recent_test.cpp
 !/installer/tools/online_recent_test.sh
+!/installer/tools/online_roomdata_test.cpp
+!/installer/tools/online_roomdata_test.sh
+!/installer/tools/np_room_tag_test.c
+!/installer/tools/np_room_tag_test.sh
 !/installer/tools/settings_test.cpp
 !/installer/tools/settings_test.sh
 !/installer/tools/port_overlay_test.c

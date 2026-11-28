@@ -56,6 +56,9 @@ posix   | installer/tools/discord_test.sh
 posix   | installer/tools/online_rooms_test.sh
 posix   | installer/tools/online_code_test.sh
 posix   | installer/tools/online_recent_test.sh
+posix   | installer/tools/online_roomdata_test.sh
+# toolkit patch 7943 (the room tag in the external data, the port's own room list, on_search's 32-byte entry bound): the real sceNpMatching2.c, psnr stubbed
+posix   | installer/tools/np_room_tag_test.sh {toolkit} {scratch}
 posix   | installer/tools/native_fight_test.sh
 posix   | installer/tools/fight_setup_rule_test.sh
 posix   | installer/tools/stall_rule_test.sh
@@ -120,6 +123,8 @@ exclude | installer/tools/discord_test.cpp | compiled and run by discord_test.sh
 exclude | installer/tools/online_rooms_test.cpp | compiled and run by online_rooms_test.sh
 exclude | installer/tools/online_code_test.cpp | compiled and run by online_code_test.sh
 exclude | installer/tools/online_recent_test.cpp | compiled and run by online_recent_test.sh
+exclude | installer/tools/online_roomdata_test.cpp | compiled and run by online_roomdata_test.sh
+exclude | installer/tools/np_room_tag_test.c | compiled and run by np_room_tag_test.sh
 exclude | installer/tools/native_fight_test.cpp | compiled and run by native_fight_test.sh
 exclude | installer/tools/fight_setup_rule_test.cpp | compiled and run by fight_setup_rule_test.sh
 exclude | installer/tools/stall_rule_test.cpp | compiled and run by stall_rule_test.sh

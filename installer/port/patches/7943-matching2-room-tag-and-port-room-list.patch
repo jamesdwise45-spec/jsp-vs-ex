@@ -1,0 +1,224 @@
+Patch 7943: the port's room tag in the room's external data, and the port's own room list, for the online menus (Rooms page, layout B).
+
+Why: the port's Rooms page lists the game's Friendly Match rooms with their mode, name, version and whether the fight gets rollback, and shows
+"updated N s ago" and a ping estimate. The game's rooms carry none of that, and only the title's own SearchRoom asks the server for rooms,
+straight into guest memory. The port must not read or change the title's requests or what the title sees.
+
+Now: ps3_np_matching2_set_advert_fn(fn) lets the port supply a short tag ("jsr=..." text, at most 200 bytes) that CreateJoinRoom and an owner's
+SetRoomDataExternal append as ONE bin attribute 0x4A53, LAST in the external pack (a former owner's tag is replaced; a title attribute with that
+id, or a full set of 16, gets none). The SDK's external attributes are 0x004C-0x0056 (11 at most), so every build's attrs_unpack (unchanged)
+keeps all of the title's and the tag; the title only ever sees attributes it asks for by id. No fn, or no tag: the room data is byte for byte
+the title's. ps3_np_matching2_list_rooms(start, max) sends the port's own SEARCH_ROOMS over the title's psnr connection (one in flight, a new
+list at most every 2 s, a lost one given up after 10 s); ps3_np_matching2_room_list() copies the last ROOM_LIST payload with a generation and
+that request's send-to-reply time. Neither touches a title request, a guest callback, the context or the join target of 7924.
+Also: on_search's entry bound is 32 bytes (was 34, which dropped a last room whose external blob had 0 or 1 bytes).
+Tested: installer/tools/np_room_tag_test.sh (the real sceNpMatching2.c with psnr stubbed).
+
+diff --git a/libs/network/sceNpMatching2.c b/libs/network/sceNpMatching2.c
+index 76e6b5d..fae6301 100644
+--- a/libs/network/sceNpMatching2.c
++++ b/libs/network/sceNpMatching2.c
+@@ -191,6 +191,8 @@ static u8 s_exhausted[SCE_NP_MATCHING2_CTX_MAX + 1];
+ /* J-Stars patch 7924: the room a Discord join asked for (0 = none) and what became of it (PS3_M2_JOIN_*). Under the state lock. */
+ static u64 s_join_target;
+ static int s_join_state;
++/* J-Stars patch 7943: the port's room tag provider (NULL = no tag: room data exactly as the title gave it). Set once at start. */
++static ps3_m2_advert_fn s_advert_fn;
+ static u32    s_next_req = 1;
+ static u32    s_next_key = 1;
+ 
+@@ -1138,7 +1140,7 @@ static void on_search(void* user, const psnr_msg* m)
+     rb_t img = {0};
+     u32 o = rb_alloc(&img, 16, 4);
+     u32 matched = 0, listed = 0, prev = 0;
+-    for (u16 i = 0; i < count && p + 34 <= end; i++) {
++    for (u16 i = 0; i < count && p + 32 <= end; i++) {   /* patch 7943: an entry is 32 bytes before its blob (was 34: a last room with a 0-1 byte blob was dropped) */
+         u64 room_id = psnr_get64(p);
+         char owner[17] = {0};
+         memcpy(owner, p + 8, 16);
+@@ -1290,6 +1292,41 @@ finished:
+     free(op);
+ }
+ 
++/* J-Stars patch 7943: the port's room tag. One bin attribute PS3_M2_ADVERT_ATTR, always LAST in the room's external pack, whose bytes
++ * start with "jsr=". Why it cannot reach the title or upset another build:
++ * - the SDK's external room attributes are 0x004C-0x0053 (searchable int), 0x0054 (searchable bin) and 0x0055-0x0056 (bin external), 11 at
++ *   most, so with the tag a room has at most 12 of ATTR_MAX (16): attrs_unpack (every build) keeps them all, finds attributes by id, and stops
++ *   only at ATTR_MAX or a blob over BIN_MAX (the tag is at most PS3_M2_ADVERT_MAX, under BIN_MAX); the tag comes last, so nothing the title
++ *   set is ever cut;
++ * - guest memory only ever gets the attributes a SearchRoom asks for by id (on_search: op->attr_ids) and the int filters by id: the title
++ *   asks for SDK ids, never this one. ROOM_JOINED's external pack is kept in c->room.ext and never written to the guest;
++ * - a title attribute that already uses the id (none can: it is outside the SDK range) is left alone and no tag is added;
++ * - a full set (ATTR_MAX attributes) gets no tag: it never displaces a title attribute.
++ * The tag is asked for BEFORE the state lock (the provider is port code). */
++static int advert_take(char* out, int cap)
++{
++    ps3_m2_advert_fn fn = s_advert_fn;
++    if (!fn) return 0;
++    const int n = fn(out, cap);
++    if (n < 4 || n > PS3_M2_ADVERT_MAX || n >= cap || memcmp(out, "jsr=", 4) != 0) return 0;
++    return n;
++}
++static void advert_apply(m2_attrs* ext, const char* tag, int n)
++{
++    for (int k = 0; k < ext->n; k++) {
++        if (ext->a[k].id != PS3_M2_ADVERT_ATTR) continue;
++        if (ext->a[k].kind != 1 || ext->a[k].len < 4 || memcmp(ext->a[k].bin, "jsr=", 4) != 0) return;   /* not ours: leave it, add none */
++        memmove(&ext->a[k], &ext->a[k + 1], (size_t)(ext->n - k - 1) * sizeof(m2_attr));   /* ours (perhaps a former owner's): replaced */
++        ext->n--;
++        break;
++    }
++    if (n <= 0 || ext->n >= ATTR_MAX) return;
++    m2_attr* a = &ext->a[ext->n++];
++    memset(a, 0, sizeof(*a));
++    a->id = PS3_M2_ADVERT_ATTR; a->kind = 1; a->len = (u16)n;
++    memcpy(a->bin, tag, (size_t)n);
++}
++
+ /* SceNpMatching2CreateJoinRoomRequest                                    112 bytes
+  *   0 worldId | 8 lobbyId u64 | 16 maxSlot | 20 flagAttr
+  *   24 roomBinAttrInternal* | 28 num | 32 roomSearchableIntAttrExternal* | 36 num
+@@ -1299,6 +1336,8 @@ finished:
+  *   92 roomMemberBinAttrInternal* | 96 num | 100 teamId | 104 sigOptParam* */
+ s32 sceNpMatching2CreateJoinRoom(u16 ctxId, u32 req, u32 opt, u32 reqId)
+ {
++    char tag[PS3_M2_ADVERT_MAX + 1];
++    const int tag_n = advert_take(tag, (int)sizeof(tag));   /* patch 7943: before the lock */
+     REQUIRE_STARTED(c, ctxId);
+     if (!req) M2_RETURN((s32)SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT);
+     u8* body = (u8*)malloc(3 * ATTR_MAX * (BIN_MAX + 8) + 32);
+@@ -1306,6 +1345,7 @@ s32 sceNpMatching2CreateJoinRoom(u16 ctxId, u32 req, u32 opt, u32 reqId)
+     attrs_read_int(&ext, vm_read32(req + 32), vm_read32(req + 36));
+     attrs_read_bin(&ext, vm_read32(req + 40), vm_read32(req + 44));
+     attrs_read_bin(&ext, vm_read32(req + 48), vm_read32(req + 52));
++    advert_apply(&ext, tag, tag_n);   /* patch 7943: no provider or no tag -> ext unchanged */
+     attrs_read_bin(&in, vm_read32(req + 24), vm_read32(req + 28));
+     attrs_read_bin(&mine, vm_read32(req + 92), vm_read32(req + 96));
+ 
+@@ -1409,12 +1449,15 @@ s32 sceNpMatching2KickoutRoomMember(u16 ctxId, u32 req, u32 opt, u32 reqId)
+  *   searchableBin*, num; binExternal*, num }. Attrs merge into what's there. */
+ s32 sceNpMatching2SetRoomDataExternal(u16 ctxId, u32 req, u32 opt, u32 reqId)
+ {
++    char tag[PS3_M2_ADVERT_MAX + 1];
++    const int tag_n = advert_take(tag, (int)sizeof(tag));   /* patch 7943: before the lock */
+     REQUIRE_STARTED(c, ctxId);
+     if (!req || !c->room.in) M2_RETURN((s32)SCE_NP_MATCHING2_ERROR_INVALID_ARGUMENT);
+     u8* body = (u8*)malloc(ATTR_MAX * (BIN_MAX + 8) + 16);
+     attrs_read_int(&c->room.ext, vm_read32(req + 8), vm_read32(req + 12));
+     attrs_read_bin(&c->room.ext, vm_read32(req + 16), vm_read32(req + 20));
+     attrs_read_bin(&c->room.ext, vm_read32(req + 24), vm_read32(req + 28));
++    if (s_advert_fn) advert_apply(&c->room.ext, tag, tag_n);   /* patch 7943: this game's tag, last again (a former owner's is replaced) */
+     u8* p = psnr_put64(body, c->room.id);
+     *p++ = 0;
+     u32 l = attrs_pack(&c->room.ext, p + 2); psnr_put16(p, (u16)l); p += 2 + l;
+@@ -1591,6 +1634,79 @@ int ps3_np_matching2_join_target(u64* room)
+     return st;
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * J-Stars patch 7943 (port, the online menus): the room tag provider and the
++ * port's OWN room list. The list request is not a title request: no op, no
++ * callback to the guest, no join target, no context state; its reply runs on
++ * np_psnr's pump thread into a buffer of its own under a leaf lock.
++ * -----------------------------------------------------------------------*/
++
++#ifdef _WIN32
++static SRWLOCK s_list_lock = SRWLOCK_INIT;
++#  define LIST_LOCK()   AcquireSRWLockExclusive(&s_list_lock)
++#  define LIST_UNLOCK() ReleaseSRWLockExclusive(&s_list_lock)
++#else
++static pthread_mutex_t s_list_lock = PTHREAD_MUTEX_INITIALIZER;
++#  define LIST_LOCK()   pthread_mutex_lock(&s_list_lock)
++#  define LIST_UNLOCK() pthread_mutex_unlock(&s_list_lock)
++#endif
++static int s_list_busy, s_list_ok, s_list_rtt = -1, s_list_start;
++static u64 s_list_sent, s_list_last0;
++static u32 s_list_gen, s_list_len;
++static u8* s_list_buf;
++
++void ps3_np_matching2_set_advert_fn(ps3_m2_advert_fn fn) { s_advert_fn = fn; }
++
++static void on_port_list(void* user, const psnr_msg* m)
++{
++    (void)user;
++    const u64 now = now_ms();
++    int failed = 0;
++    LIST_LOCK();
++    s_list_busy = 0;
++    if (m->type == PSNR_ROOM_LIST && m->len >= 4 && m->len <= 65535) {
++        u8* b = (u8*)realloc(s_list_buf, m->len);
++        if (b) { s_list_buf = b; memcpy(b, m->data, m->len); s_list_len = m->len; s_list_ok = 1; s_list_rtt = (int)(now - s_list_sent); }
++        else { s_list_ok = 0; failed = 1; }
++    } else { s_list_ok = 0; failed = 1; }
++    s_list_gen++;
++    LIST_UNLOCK();
++    if (failed) printf("[sceNpMatching2] port room list: no list (reply 0x%02X)\n", m->type);
++}
++
++int ps3_np_matching2_list_rooms(int start, int max)
++{
++    if (start < 0 || start > 65535 || !np_psnr_connected()) return 0;
++    if (max <= 0 || max > 100) max = 100;
++    const u64 now = now_ms();
++    LIST_LOCK();
++    if (s_list_busy && now - s_list_sent < PS3_M2_LIST_LOST_MS) { LIST_UNLOCK(); return 0; }       /* one in flight (a lost one expires) */
++    if (start == 0 && s_list_last0 && now - s_list_last0 < PS3_M2_LIST_MIN_MS) { LIST_UNLOCK(); return 0; }   /* a new refresh: 2 s apart */
++    s_list_busy = 1; s_list_sent = now; s_list_start = start;
++    if (start == 0) s_list_last0 = now;
++    LIST_UNLOCK();
++    u8 body[4];
++    psnr_put16(psnr_put16(body, (u16)start), (u16)max);
++    if (!np_psnr_request(PSNR_SEARCH_ROOMS, body, 4, on_port_list, NULL)) {
++        LIST_LOCK(); s_list_busy = 0; LIST_UNLOCK();
++        return 0;
++    }
++    return 1;
++}
++
++int ps3_np_matching2_room_list(u8* buf, int cap, int* len, int* start, int* rtt_ms)
++{
++    LIST_LOCK();
++    const int gen = (int)(s_list_gen & 0x7FFFFFFF);
++    if (len) *len = !s_list_gen ? 0 : !s_list_ok ? -1 : (int)s_list_len;
++    if (start) *start = s_list_start;
++    if (rtt_ms) *rtt_ms = s_list_ok ? s_list_rtt : -1;
++    if (s_list_ok && buf && cap >= (int)s_list_len) memcpy(buf, s_list_buf, s_list_len);
++    else if (s_list_ok && len) *len = -2;   /* the buffer is too small */
++    LIST_UNLOCK();
++    return gen;
++}
++
+ s32 sceNpMatching2SignalingGetConnectionStatus(u16 ctxId, u64 roomId, u16 memberId,
+                                                u32 connStatus, u32 peerAddr, u32 peerPort)
+ {
+diff --git a/libs/network/sceNpMatching2.h b/libs/network/sceNpMatching2.h
+index 14508f9..7fc735c 100644
+--- a/libs/network/sceNpMatching2.h
++++ b/libs/network/sceNpMatching2.h
+@@ -109,6 +109,26 @@ int  ps3_np_matching2_room(u64* room, int* members, int* max, int* is_owner, cha
+ void ps3_np_matching2_set_join_target(u64 room);
+ int  ps3_np_matching2_join_target(u64* room);
+ 
++/* J-Stars patch 7943 (port, the online menus' room list and room tag). Not SDK exports.
++ * ps3_np_matching2_set_advert_fn(fn): fn(out, cap) writes the room tag (text starting "jsr=", at most PS3_M2_ADVERT_MAX bytes)
++ *   and returns its length, 0 for none. It is asked (outside every lock) when this game creates a room and when it re-sends the
++ *   room's external data as owner, and is added as one bin attribute PS3_M2_ADVERT_ATTR, last. No fn or 0: the room data is
++ *   exactly what the title gave. Set it once at start.
++ * ps3_np_matching2_list_rooms(start, max): one SEARCH_ROOMS of the port's own over the title's psnr connection (max 1..100).
++ *   1 sent; 0 not: not connected, one still in flight (a lost one is given up after PS3_M2_LIST_LOST_MS), or a new list
++ *   (start 0) less than PS3_M2_LIST_MIN_MS after the last. It touches no title request, callback, context or join target.
++ * ps3_np_matching2_room_list(buf, cap, &len, &start, &rtt_ms): the last answer, as the ROOM_LIST payload (total u16 | count u16 |
++ *   entries). Returns a generation that counts answers (0 = none yet); len -1 = the last request failed, -2 = cap too small;
++ *   rtt_ms = that request's send-to-reply time (this game's round trip to the server). Any thread. */
++#define PS3_M2_ADVERT_ATTR   0x4A53
++#define PS3_M2_ADVERT_MAX    200
++#define PS3_M2_LIST_MIN_MS   2000
++#define PS3_M2_LIST_LOST_MS  10000
++typedef int (*ps3_m2_advert_fn)(char* out, int cap);
++void ps3_np_matching2_set_advert_fn(ps3_m2_advert_fn fn);
++int  ps3_np_matching2_list_rooms(int start, int max);
++int  ps3_np_matching2_room_list(u8* buf, int cap, int* len, int* start, int* rtt_ms);
++
+ #ifdef __cplusplus
+ }
+ #endif

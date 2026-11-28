@@ -12,7 +12,9 @@
 //           and every swap of two neighbouring symbols is refused as a typo.
 // No address of a player is in it. Reading is lenient as re-psn's is: case does not matter, '-' and spaces are ignored, O reads as 0, I and L as 1.
 // An 8-symbol code is re-psn's own invite-only room code (SET_ROOM_ACCESS / JOIN_BY_CODE): Kind::ServerInvite, handed on as it is (the toolkit's
-// Matching2 has no JOIN_BY_CODE path yet). Joining a port code reuses the Discord Join path: the runtime's join target (patch 7924) and the
+// Matching2 has no JOIN_BY_CODE path yet), but only when typed plain or as 4-4 (the server's form). 8 symbols in any other grouping (3-3-2,
+// 3-2-3, 2-3-3: one of ours with a character dropped) is Kind::MissingChar, so a typo never reaches the server's miss limits (re-psn closes a
+// connection after 5 wrong codes in 60 s). Joining a port code reuses the Discord Join path: the runtime's join target (patch 7924) and the
 // menu drive (jsp_net_native.cpp), exactly as jsp_discord_state.h decode_join's JoinReq.
 #ifndef JSP_ONLINE_CODE_H
 #define JSP_ONLINE_CODE_H
@@ -20,6 +22,7 @@
 #include "jsp_online_rooms.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace jocode {
 
@@ -73,7 +76,7 @@ inline bool normalise(const std::string& in, std::string* out)
     *out = s; return true;
 }
 
-enum class Kind { Room, ServerInvite, Empty, BadChar, BadLength, Typo, NewerFormat, BadRoom, WrongServer };
+enum class Kind { Room, ServerInvite, Empty, BadChar, BadLength, Typo, NewerFormat, BadRoom, WrongServer, MissingChar };
 inline const char* kind_text(Kind k)
 {
     switch (k) {
@@ -86,6 +89,7 @@ inline const char* kind_text(Kind k)
     case Kind::NewerFormat: return "that code is from a newer version of the game";
     case Kind::BadRoom: return "that code names no room";
     case Kind::WrongServer: return "that room is on another server (Online Settings)";
+    case Kind::MissingChar: return "a character is missing: a room code has 9 (ABC-DEF-GHJ)";
     }
     return "?";
 }
@@ -98,7 +102,13 @@ inline Decoded decode(const std::string& typed, const std::string& my_server)
     if (!normalise(typed, &s)) { d.kind = Kind::BadChar; return d; }
     d.code = s;
     if (s.empty()) { d.kind = Kind::Empty; return d; }
-    if (s.size() == (size_t)kInviteSymbols) { d.kind = Kind::ServerInvite; return d; }
+    if (s.size() == (size_t)kInviteSymbols) {
+        std::vector<size_t> g; size_t run = 0;   // the typed grouping: runs of symbols between '-' and spaces
+        for (char c : typed) { if (c == '-' || c == ' ' || c == '	') { if (run) g.push_back(run); run = 0; } else run++; }
+        if (run) g.push_back(run);
+        d.kind = (g.size() == 1 || (g.size() == 2 && g[0] == 4 && g[1] == 4)) ? Kind::ServerInvite : Kind::MissingChar;
+        return d;
+    }
     if (s.size() != (size_t)kSymbols) { d.kind = Kind::BadLength; return d; }
     uint64_t w = 0;
     for (char c : s) { uint64_t v = 0; for (; kAlphabet[v] != c; v++) {} w = w << 5 | v; }

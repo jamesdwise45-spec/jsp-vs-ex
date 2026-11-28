@@ -35,6 +35,18 @@ int main()
     CHECK(decode("", srv).kind == Kind::Empty && decode(" - ", srv).kind == Kind::Empty);
     CHECK(decode("ABCDEFG", srv).kind == Kind::BadLength && decode("ABCDEFGHJK", srv).kind == Kind::BadLength);
     CHECK(decode("ABCD-EFGH", srv).kind == Kind::ServerInvite && decode("abcd efgh", srv).code == "ABCDEFGH");
+    CHECK(decode("ABCDEFGH", srv).kind == Kind::ServerInvite && decode("abcd efgh", srv).kind == Kind::ServerInvite);
+    // one of ours with a character dropped, typed in our 3-3-3 grouping: "a character is missing", never sent to the server as an invite
+    {
+        const std::string c = pretty(encode(srv, 4242, "Alice"));   // "ABC-DEF-GHJ"
+        for (size_t i = 0; i < c.size(); i++) {
+            if (c[i] == '-') continue;
+            const std::string t = c.substr(0, i) + c.substr(i + 1);   // 3-3-2, 3-2-3 or 2-3-3
+            CHECK(decode(t, srv).kind == Kind::MissingChar);
+        }
+        CHECK(decode("ABC-DEF-GH", srv).kind == Kind::MissingChar && decode("AB CDE FGH", srv).kind == Kind::MissingChar && decode("ABCDE-FGH", srv).kind == Kind::MissingChar);
+        CHECK(std::string(kind_text(Kind::MissingChar)).find("missing") != std::string::npos);
+    }
     // every single wrong symbol and every neighbour swap is a typo (exhaustive over the symbols, for many codes)
     long tried = 0, caught = 0;
     for (uint64_t id = 1; id < 3000000; id += 7919) {

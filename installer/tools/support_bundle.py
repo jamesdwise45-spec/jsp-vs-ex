@@ -60,6 +60,8 @@ TEXT_KINDS = {".log", ".txt", ".ini", ".cmd"}
 # .sav: saves. They are never read, whatever folder they are in.
 DENIED_KINDS = {".elf", ".bin", ".sfo", ".psarc", ".edat", ".self", ".sprx", ".sav"}
 DENIED_DIRS = {"hdd0", "dev_hdd0", "dev_flash", "savedata", "shadercache", "shader_cache", "shaders"}
+# ENHANCEMENT (online menus, Recent opponents: installer/port/jsp/jsp_online_recent.h): other players' online names, kept on this PC only. Never read.
+DENIED_NAMES = {"recent_opponents.txt": "other players' online names (Recent opponents), never collected"}
 SETTINGS_NAMES = ("play_settings.txt", "settings_here.txt")
 REPORTS_KEPT = 10   # newest match reports taken from game\run\reports
 NOTE = "[support_bundle: the oldest {n} lines ({b} bytes) of this file were cut to keep the bundle under {cap} MB]\n"
@@ -75,6 +77,8 @@ def denied(rel):
         return "game data or save kind"
     if name.startswith("eboot"):
         return "EBOOT"
+    if name in DENIED_NAMES or name.startswith("recent_opponents.txt"):   # also its .tmp<pid> of an interrupted save
+        return DENIED_NAMES["recent_opponents.txt"]
     return ""
 
 
