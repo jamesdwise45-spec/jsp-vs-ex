@@ -2261,12 +2261,19 @@ static void pass_end_impl(uint32_t k, ppu_context* c)
 extern "C" int jsp_snapshot_ext_active(void) { return g_on && g_ext && g_ww; }
 // FIX (rollback determinism, jsp_net_game.cpp background barrier): SPU work in flight right now, threads running (racy, read-only): SPURS job-chain jobs + the HLE
 // queue (ps3_spurs_census out[0] + out[1]) + the job server's dispatched records and its busy word (sample_jobserver; 0 until the manager was learned at a gate).
-extern "C" uint32_t jsp_snapshot_spu_busy(void)
+// FIX (test14, the sound barrier's causes): the three parts of jsp_snapshot_spu_busy. out[0] SPURS job-chain jobs in flight, out[1] HLE job-queue jobs
+// pending, out[2] the game's job server (busy bits set: 1, plus its dispatched records); the sum is jsp_snapshot_spu_busy.
+extern "C" void jsp_snapshot_spu_busy_parts(uint32_t* out)
 {
     uint32_t sp[7] = {0, 0, 0, 0, 0, 0, 0};
     ps3_spurs_census(sp);
     jsy::View v; sample_jobserver(&v);
-    return sp[0] + sp[1] + (v.js_valid ? (v.js_bits != 0 ? 1u : 0u) + v.js_state2 : 0u);
+    out[0] = sp[0]; out[1] = sp[1]; out[2] = v.js_valid ? (v.js_bits != 0 ? 1u : 0u) + v.js_state2 : 0u;
+}
+extern "C" uint32_t jsp_snapshot_spu_busy(void)
+{
+    uint32_t p[3]; jsp_snapshot_spu_busy_parts(p);
+    return p[0] + p[1] + p[2];
 }
 static uint32_t ext_hash_of(uint32_t k) { return g_ext_hash_tick == k ? g_ext_hash : 0; }
 extern "C" int jsp_snapshot_ext_commit(uint32_t k, ppu_context* c, uint32_t* hash)

@@ -6,7 +6,8 @@
 Per patch: its line (from the number: x001-x499 fix, x500-x899 feature, x900-x999 experiment), what it does (the
 patch's own first line), the files and functions it touches (from the diff's hunk headers), its switches (environment
 variables the added lines read), and its upstream status from installer/port/patches/upstream.tsv (patch number, tab,
-status; a patch not listed there is "J-Stars"). --check exits 1 when INDEX.md is not up to date, without writing it.
+status; a patch not listed there is "J-Stars"). A "Functions: a, b, c" line in a patch's description replaces the hunk contexts.
+--check exits 1 when INDEX.md is not up to date, without writing it.
 Standard library only.
 """
 import pathlib
@@ -41,6 +42,11 @@ def describe(path):
     m = re.match(r"Patch \d+:\s*(.*)", first)
     what = (m.group(1) if m else first).strip()
     files, funcs, envs = [], [], []
+    # A "Functions: a, b, c" line in the patch's description (before its first diff) names the functions it adds or changes; it replaces the
+    # hunk contexts, which name the function BEFORE each hunk (for a patch that mostly adds functions, the wrong ones).
+    head_part = re.split(r"^diff --git ", text, maxsplit=1, flags=re.M)[0]
+    m3 = re.search(r"^Functions:\s*(.+)$", head_part, re.M)
+    named = [f.strip() for f in m3.group(1).split(",") if f.strip()] if m3 else []
     for ln in text.splitlines():
         if ln.startswith("+++ b/"):
             f = ln[6:].strip()
@@ -56,7 +62,7 @@ def describe(path):
             for e in re.findall(r'getenv\("([A-Z0-9_]+)"\)', ln):
                 if e not in envs:
                     envs.append(e)
-    return what, files, funcs, envs
+    return what, files, (named or funcs), envs
 
 
 def build():
