@@ -151,6 +151,14 @@ inline MapErr net_ports(const int32_t net[kPlayers], const uint16_t pmember[kPla
     if ((humans & seats) != seats || (used & seats) != seats) return MAP_MISSING;
     return MAP_OK;
 }
+// FIX (swapped controls), the session-start test for every room kind (test14: Friendly and Ranked Match alike): this PC's own fighter (battle player
+// `me`, *(G + 0x48158)) must have a net slot whose mapped rollback slot is this PC's own (local_slot), so its own pad drives its own fighter.
+inline bool own_pad_ok(const int8_t port[kRecCount], const int32_t net[kPlayers], int32_t me, int local_slot)
+{
+    const int32_t me_net = me >= 0 && me < (int32_t)kPlayers ? net[me] : -1;
+    const int me_port = me_net >= 0 && me_net < (int32_t)kRecCount ? port[me_net] : -1;
+    return me_port >= 0 && me_port == local_slot;
+}
 
 // Target of a PowerPC `bl` word at `site` (I-form, LK=1, AA=0), 0 when the word is not one.
 inline uint32_t bl_target(uint32_t site, uint32_t word)
