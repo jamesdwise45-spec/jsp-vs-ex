@@ -77,6 +77,7 @@ extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 #include "jsp_net_pick_drive.h"  // FIX (pick8 run s1a): jspd::autopilot_pad, the after-match drive's press kept outside a match
 #include "jsp_net_pick_own.h"    // FIX (pick7): the fighter map the coming session will build (predict_map, the planned seats)
 #include "jsp_net_pick_page.h"   // ENHANCEMENT (JSP_PICK_NATIVE_SELECT=1): the Battle settings page's update targets
+#include "jsp_net_1v1.h"         // ENHANCEMENT (test14, online 1 vs 1): the room write and the world write at the builder, the agreed mode (jsp_online_1v1_*)
 extern "C" int jsp_setting_get(const char* key, char* out, int n);
 /* jsp_net_game.cpp (ENHANCEMENT, post-game / pick): the pair the coming build applies, whether one is active, the switch, and the AUTO_ONLINE steps */
 extern "C" int jsp_pick_pair(jspf::PairOut* out);
@@ -239,6 +240,12 @@ int g_pick_trace = 0, g_pick_scene = 0;
 uint32_t g_room_tg[4] = { 0x00292090u, 0x00290FF4u, 0, 0 };
 std::atomic<unsigned long long> g_room_ms{0};
 std::atomic<unsigned long long> g_load_ms{0};   /* FIX (mapping run U4): when the online loading scene's update 0x002ECD30 last ran */
+/* ENHANCEMENT (test14, online 1 vs 1; jsp_net_1v1.h): g_1v1 = JSP_ONLINE_1V1 not 0 and the game's own online on. g_one_room_ms: when the room scene's
+ * update 0x00292090 last ran (the host's start gate swallows its Cross only on the room page). g_one_build: the builder's entry decided 1 vs 1 and the
+ * room write was made, so its leave writes the world (one builder call at a time: enter, body, leave on one guest thread). */
+bool g_1v1 = false;
+std::atomic<unsigned long long> g_one_room_ms{0};
+int g_one_build = 0;
 /* ENHANCEMENT (JSP_PICK_NATIVE_SELECT=1): the room's Battle settings page (the game's own character select in the room): its per-frame update
  * targets (jsps::kPageTg, JSP_PICK_PAGE_TG) and when one last ran. With JSP_PICK_TRACE=1 the room scene object's state words (+0x84, +0x8C)
  * are logged on change, for the mapping run (TODO-MAPPING P1: a state value that marks the page would be a second signal). */
@@ -257,10 +264,11 @@ void room_dump(const char* tag, uint32_t R)
 /* The agreed pair (jsp_pick_pair) written into the room data R, the same code on every PC: at the battle builder's entry 0x002EEE90 (lift hook
  * jsp_pick_build_enter) and, with JSP_PICK_SCENE_APPLY=1, on every loading-scene update too (idempotent; TODO-MAPPING U6b: needed only if the loading
  * scene's record upsert 0x002EE96C runs after the builder's entry). Only the bytes that change are written. A refusal leaves the native roster. */
-void pick_roster_apply(const char* where, bool quiet_if_same)
+void pick_roster_apply(const char* where, bool quiet_if_same, bool one = false)
 {
     jspf::PairOut p;
     if (!jsp_pick_pair(&p)) return;
+    if (one) jsp1::force_versus(p.pick);   // ENHANCEMENT (test14, online 1 vs 1): one human a team, whatever the host's Teams row said (the same on every PC)
     const uint32_t R = vm_read32(0x0095839Cu);
     if (!plausible_obj(R)) { NLOG("[online] pick roster (%s): no room data\n", where); return; }
     uint8_t img[jspk::kRoomSize], before[jspk::kRoomSize];
@@ -374,6 +382,7 @@ int icall(uint32_t target, uint64_t* gpr)
     const uint32_t r3 = (uint32_t)gpr[3];
     const unsigned long long t = now_ms();
     if (g_versus && (target == 0x002ECD30u || target == 0x00292090u)) versus_apply();   /* loading / room scene updates */
+    if (g_1v1 && target == 0x00292090u) g_one_room_ms = t;   /* ENHANCEMENT (test14, online 1 vs 1): the room page is up (the start gate) */
     if (g_pick) {   /* ENHANCEMENT (post-game / pick): the room page's update ran (jsp_native_room_seen_ms); the loading-scene re-apply (JSP_PICK_SCENE_APPLY=1) */
         for (uint32_t k : g_room_tg) if (k && target == k) g_room_ms = t;
         if (target == 0x002ECD30u) g_load_ms = t;   /* FIX (mapping run U4): the online loading scene runs: the next fight is on its way */
@@ -383,7 +392,7 @@ int icall(uint32_t target, uint64_t* gpr)
             const uint32_t a = vm_read32(r3 + 0x84u), b = vm_read32(r3 + 0x8Cu);
             if ((a != last84 || b != last8c) && said < 400) { said++; last84 = a; last8c = b; NLOG("[ptrace] f=%u t=%.1f room scene %08X state +84 %08X +8C %08X\n", flips(), secs(), r3, a, b); }
         }
-        if (g_pick_scene && target == 0x002ECD30u) pick_roster_apply("loading scene", true);
+        if (g_pick_scene && target == 0x002ECD30u) pick_roster_apply("loading scene", true, jsp_online_1v1_applied() != 0);
     }
     if (target == 0x001DE098u) { g_main_obj = r3; g_main_ms = t; if (!g_menu_seen && plausible_obj(r3) && vm_read32(r3) == 0x0087D600u) g_menu_seen = true; }
     else if (target == 0x00085CECu) {
@@ -766,6 +775,23 @@ void discord_poll(unsigned long long now, uint16_t held, bool stick_centred)
     NLOG("[auto-online] discord join request (room %llX on %s): %s\n", (unsigned long long)room, srv, k_discord_script);
 }
 
+/* ENHANCEMENT (test14, online 1 vs 1): the host's start gate. While jsp_online_1v1_block_start() (1 vs 1 offered on the rollback link and not
+ * confirmed by the other PC yet, or the cooldown after such a link closed) the host's Cross is taken out of port 0 while the room page runs (its
+ * update 0x00292090 in the last 500 ms, no fight HUD for 1.5 s): there Cross is "Go to battle", and a fight started now could be 1 vs 1 on one PC
+ * and 2 vs 2 on the other. Applied AFTER the filters behind it (an injected Cross of the after-match drive cannot pass either). Never in a running
+ * rollback match. Normally the answer takes one round trip; the log says when a press was held. */
+void (*g_one_prev_pad)(uint32_t, uint16_t*, uint16_t*, uint16_t*) = nullptr;
+void one_gate_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
+{
+    if (g_one_prev_pad) g_one_prev_pad(port, b, lx, ly);
+    if (port != 0 || !(*b & 0x4000u) || jsp_net_lobby_phase() == JSP_LOBBY_RUNNING) return;
+    const unsigned long long t = now_ms();
+    if (t - g_one_room_ms.load() >= 500 || t - g_hud_ms.load() < 1500 || !jsp_online_1v1_block_start()) return;
+    *b = (uint16_t)(*b & ~0x4000u);
+    static unsigned long long said = 0;
+    if (t - said > 5000) { said = t; NLOG("[online] 1v1: the start (Cross on the room page) waits: the other PC has not confirmed 1 vs 1 yet\n"); }
+}
+
 /* FIX (two-page Main Menu): the scripted presses are written BEFORE the filters this one chains behind (jsp_game.cpp's game_pad_filter with
  * feat_menu_pages.cpp's mp_pad, and the rest), so the port's menu code sees them as it sees a player's. Written after them (as before), a
  * Cross on the top page's Battle Modes row reached the game as its row 0 (J-Adventure), and Down to row 4 there opened Online Battle under a
@@ -791,18 +817,89 @@ extern "C" unsigned long long jsp_native_page_seen_ms(void) { return g_pick ? g_
 /* Lift hooks on the battle builder 0x002EEE90..0x002EF788 (lift_game_hooks.json; every PC builds the fight from its own room data R). Enter: the agreed
  * pair's roster write (nothing without JSP_ROLLBACK_PICK=1 or without a pair). JSP_PICK_TRACE=1 dumps R at enter (before and after the write) and at
  * leave, for the mapping run (TODO-MAPPING U6: the records and +0x44 / +0x48 / +0x56.. byte-equal on every PC at the entry; U6b: unchanged at the leave). */
+/* ENHANCEMENT (test14, online 1 vs 1; jsp_net_1v1.h 3 / 4): the room write at the entry (after the pick write) and the world write at the leave. Both
+ * are functions of the room data R (the host's broadcast) and the world the builder made from it, so every PC writes the same bytes; a refusal
+ * leaves the room's 2 vs 2 on every PC. JSP_PICK_TRACE=1 (or JSP_1V1_TRACE=1) dumps R and the world's team lists and units. */
+namespace {
+uint32_t one_world()
+{
+    const uint32_t p = vm_read32(0x008D3888u - 0x7A90u);
+    const uint32_t w = plausible_obj(p) ? vm_read32(p) : 0;
+    return w >= 0x10000000u && w < 0x20000000u ? w : 0;
+}
+bool g_one_trace = false;
+void one_world_dump(const char* tag, uint32_t w)
+{
+    NLOG("[online] 1v1 %s world %08X:", tag, w);
+    if (!w) { NLOG(" none\n"); return; }
+    for (uint32_t t = 0; t < 2; t++) {
+        NLOG(" | team %u [", t);
+        for (uint32_t j = 0; j < jsp1::kTeamSlots; j++) NLOG("%s%d", j ? " " : "", (int32_t)vm_read32(w + jsp1::kWTeams + jsp1::kTeamSize * t + jsp1::kTeamList + 4 * j));
+        NLOG("]");
+    }
+    for (uint32_t k = 0; k < jsp1::kUnits; k++) {
+        const uint32_t u = w + jsp1::kWUnits + jsp1::kUnitSize * k;
+        NLOG(" | u%u ch %03X role %u team %d drv %u net %d mem %u", k, vm_read16(u), vm_read32(u + jsp1::kURole), (int32_t)vm_read32(u + jsp1::kUTeam), vm_read32(u + jsp1::kUDriver),
+             (int32_t)vm_read32(u + jsp1::kUNet), vm_read16(u + jsp1::kUMember));
+    }
+    NLOG(" | settings +00 %08X +04 %08X +08 %08X\n", vm_read32(w), vm_read32(w + 4), vm_read32(w + 8));
+}
+bool one_room_write()
+{
+    const uint32_t R = vm_read32(0x0095839Cu);
+    if (!plausible_obj(R)) { NLOG("[online] 1v1: no room data at the builder: this fight is 2 vs 2 on every PC\n"); return false; }
+    uint8_t img[jspk::kRoomSize], before[jspk::kRoomSize];
+    for (uint32_t i = 0; i < jspk::kRoomSize; i++) img[i] = before[i] = vm_read8(R + i);
+    jsp1::PrepInfo pi;
+    const jsp1::Prep res = jsp1::prepare_room(img, &pi);
+    if (res != jsp1::Prep::Ok) { NLOG("[online] 1v1 refused at the builder: %s; this fight is 2 vs 2 on every PC\n", jsp1::prep_text(res)); return false; }
+    int written = 0;
+    for (uint32_t i = 0; i < jspk::kRoomSize; i++) if (img[i] != before[i]) { vm_write8(R + i, img[i]); written++; }
+    NLOG("[online] 1v1 room write: humans in records %d (team %u) and %d (team %u), COM partners records %d and %d (taken out at the builder's end), %d record(s) moved, %d byte(s) written\n",
+         pi.human[0], pi.team[0], pi.human[1], pi.team[1], pi.com_with[0], pi.com_with[1], pi.moved, written);
+    for (int r = 0; r < 4; r++) {
+        const uint8_t* q = img + jspk::kOffRecords + jspk::kRecSize * (uint32_t)r;
+        NLOG("[online]   rec %d member %u team %u fighter %03X com %u\n", r, jspk::be16(q + jspk::kRecMember), q[jspk::kRecTeam], jspk::be16(q + jspk::kRecFighter), q[jspk::kRecCom]);
+    }
+    return true;
+}
+void one_world_write()
+{
+    const uint32_t w = one_world();
+    if (!w) { NLOG("[online] 1v1: no battle world at the builder's end: the fight stays 2 vs 2 (the room write made it human + COM against human + COM)\n"); return; }
+    if (g_one_trace) one_world_dump("before", w);
+    static uint8_t img[jsp1::kWorldSpan], before[jsp1::kWorldSpan];
+    for (uint32_t i = 0; i < jsp1::kWorldSpan; i++) img[i] = before[i] = vm_read8(w + i);
+    jsp1::DropInfo di;
+    const jsp1::Drop res = jsp1::drop_partners(img, &di);
+    if (res == jsp1::Drop::BadLayout) { NLOG("[online] 1v1: the world write refused (%s): the fight stays 2 vs 2 with COM partners on every PC\n", di.why); one_world_dump("as built", w); return; }
+    int written = 0;
+    for (uint32_t i = 0; i < jsp1::kWorldSpan; i++) if (img[i] != before[i]) { vm_write8(w + i, img[i]); written++; }
+    NLOG("[online] 1v1 world write (%s): team 0 fighter unit %d, team 1 fighter unit %d, partner units %d and %d taken out, %d byte(s) written: 1 vs 1\n",
+         jsp1::drop_text(res), di.leader[0], di.leader[1], di.dropped[0], di.dropped[1], written);
+    if (g_one_trace) one_world_dump("after", w);
+}
+}  // namespace
 extern "C" void jsp_pick_build_enter(ppu_context*)
 {
-    if (!g_pick) return;
-    if (g_pick_trace) room_dump("builder enter, before the pick write:", vm_read32(0x0095839Cu));
-    pick_roster_apply("builder", false);
-    if (g_pick_trace) room_dump("builder enter, after the pick write:", vm_read32(0x0095839Cu));
+    g_one_build = 0;
+    const bool one = jsp_online_1v1_applied() != 0;   // once per build: the pick write and the room write use the same answer (it holds g_1v1, below)
+    if (g_pick) {
+        if (g_pick_trace) room_dump("builder enter, before the pick write:", vm_read32(0x0095839Cu));
+        pick_roster_apply("builder", false, one);
+        if (g_pick_trace) room_dump("builder enter, after the pick write:", vm_read32(0x0095839Cu));
+    }
+    if (one) g_one_build = one_room_write() ? 1 : 0;
 }
 extern "C" void jsp_pick_build_leave(ppu_context*)
 {
     if (g_pick && g_pick_trace) room_dump("builder leave:", vm_read32(0x0095839Cu));
+    if (g_one_build) { g_one_build = 0; one_world_write(); }
 }
 
+/* ENHANCEMENT (test14, online 1 vs 1): this PC's switch, read once at start (JSP_ONLINE_1V1 not 0 and the game's own online on). jsp_net_game.cpp opens
+ * every link's agreement with it, so the PC that answers "on" is the PC whose start gate and room-page clock run (one source for both). */
+extern "C" int jsp_native_1v1_on(void) { return g_1v1 ? 1 : 0; }
 /* Called from stubs.cpp after the other pad filters and the icall hook are set (it chains behind them). */
 extern "C" void jsp_register_native_online(void)
 {
@@ -842,7 +939,18 @@ extern "C" void jsp_register_native_online(void)
             NLOG("[online] Battle settings page targets %X %X %X %X\n", g_page_tg[0], g_page_tg[1], g_page_tg[2], g_page_tg[3]);
         }
     }
-    if (!g_trace && !g_role && !g_discord_nav && !g_versus && !g_pick) return;
+    {   /* ENHANCEMENT (test14, online 1 vs 1): only with the game's own online on; the mode itself is agreed per rollback link (jsp_net_game.cpp) */
+        char b[16] = {};
+        g_1v1 = jsp1::switch_on(jsp_setting_get(jsp1::kSwitchKey, b, sizeof b) ? b : nullptr) && std::getenv("PS3_NET_ONLINE") != nullptr;
+        g_one_trace = g_pick_trace || (jsp_setting_get("JSP_1V1_TRACE", b, sizeof b) && b[0] == '1');
+        if (g_1v1) {
+            char m[16] = {};
+            jsp_setting_get(jsp1::kModeKey, m, sizeof m);
+            NLOG("[online] 1 vs 1 available (JSP_ONLINE_1V1=0 turns it off): as host this PC offers %s (JSP_ONLINE_MODE=%s); a rollback link agrees on it before each fight\n",
+                 jsp1::mode_text(jsp1::mode_from(m)), m[0] ? m : "unset");
+        }
+    }
+    if (!g_trace && !g_role && !g_discord_nav && !g_versus && !g_pick && !g_1v1) return;
     g_t0 = now_ms();
     if (g_trace) {
         if (std::getenv("PS3_NET_ONLINE")) {
@@ -874,6 +982,7 @@ extern "C" void jsp_register_native_online(void)
         NLOG("[auto-online] %s: %zu steps: %s\n", g_role == 1 ? "host" : "join", g_steps.size(), script.c_str());
         if (!g_steps.empty()) NLOG("[auto-online] step 0 '%s' at 0.0 s\n", g_steps[0].c_str());
     }
+    if (g_1v1) { g_one_prev_pad = g_cellpad_filter; g_cellpad_filter = one_gate_pad; }   /* ENHANCEMENT (test14): before pad(), so it sees the autopilot's Cross too */
     if (g_role || g_discord_nav) {
         g_prev_pad = g_cellpad_filter;
         g_cellpad_filter = pad;

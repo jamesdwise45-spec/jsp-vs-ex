@@ -242,6 +242,8 @@ __pycache__/
 !/installer/tools/net_online_test.sh
 !/installer/tools/net_postgame_test.cpp
 !/installer/tools/net_postgame_test.sh
+!/installer/tools/net_1v1_test.cpp
+!/installer/tools/net_1v1_test.sh
 !/installer/tools/net_pick_test.cpp
 !/installer/tools/net_pick_test.sh
 !/installer/tools/net_pick_flow_test.cpp
