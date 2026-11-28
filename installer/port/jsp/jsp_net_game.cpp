@@ -90,6 +90,7 @@ static bool clock_diag() { static const bool v = [] { const char* e = std::geten
 #include "jsp_session_handshake.h"
 #include "jsp_net_match.h"   // ENHANCEMENT (same-link rematch): the match counter's session ids
 #include "jsp_net_native_fight.h"   // ENHANCEMENT (native fight takeover): arm / disarm around the rollback session
+#include "jsp_net_ranked.h"         // ENHANCEMENT (test14, Ranked Match): room kind, ranked rules, score upload hold
 #include "jsp_net_pick_flow.h"      // ENHANCEMENT (post-game / pick, JSP_ROLLBACK_PICK=1): the prompt, the pick round, the pair for the builder (pure, host-tested)
 #include "jsp_net_pick_drive.h"     // ENHANCEMENT (post-game / pick): the pad gate, the notice-box Cross, the joiner's Ready Cross (pure, host-tested)
 #include "jsp_net_pick_own.h"       // FIX (pick7): the planned seats, the predicted fighter map, the match-end rule (pure, host-tested)
@@ -1197,6 +1198,66 @@ void save_replay(bool final = true)
     if (final) g_replay_path.clear();
 }
 
+// ---- ENHANCEMENT (test14, Ranked Match: jsp_net_ranked.h, EXPERIMENTAL, JSP_ROLLBACK_RANKED=1) ------------------------------------------------------------------
+// The native room's kind from the scene that drives the game's matching (an indirect-call observer timestamps the two scenes' updates), the ranked rules
+// native_poll / boundary / end_with apply, and the score upload hold of toolkit patch 7960 while a session runs. Main thread except rk_icall (guest threads,
+// two atomic stores).
+extern "C" int (*g_ppu_icall_hook)(uint32_t target, uint64_t* gpr);   // the runtime's indirect-call observer (patch 0500; jsp_net_native.cpp chains on it too)
+extern "C" void ps3_np_score_hold(int on);                             // toolkit patch 7960: while on, sceNpScoreRecordScore[Async] sends nothing (refused)
+struct Ranked {
+    bool on = false;        // JSP_ROLLBACK_RANKED=1
+    bool detect = false;    // the observer is installed (native pairing on and JSP_ROLLBACK_RANKED_DETECT not 0)
+    bool gate = true;       // JSP_ROLLBACK_SCORE_GATE not 0
+    jrk::Targets tg;        // read-only once installed
+    jrk::RoomKind rk;       // the kind of the native room this game is in
+    bool link = false;      // the open native link belongs to a ranked room: no after-match menu, no re-arm, no late arm
+    bool held = false;      // the patch 7960 hold is on
+    bool rearm_said = false;
+    uint64_t off_said = 0;  // the room the "rollback off for ranked" line was logged for
+} g_rk;
+std::atomic<uint64_t> g_rk_ranked_ms{0}, g_rk_friendly_ms{0};
+int (*g_rk_prev_icall)(uint32_t, uint64_t*) = nullptr;
+int rk_icall(uint32_t t, uint64_t* gpr)
+{
+    const jrk::Targets& tg = g_rk.tg;
+    if (t == tg.ranked[0] || t == tg.ranked[1]) g_rk_ranked_ms.store(GetTickCount64(), std::memory_order_relaxed);
+    else if (t == tg.friendly[0] || t == tg.friendly[1]) g_rk_friendly_ms.store(GetTickCount64(), std::memory_order_relaxed);
+    return g_rk_prev_icall ? g_rk_prev_icall(t, gpr) : 0;
+}
+void rk_install(bool native_on)
+{
+    char b[96] = {};
+    g_rk.on = jsp_setting_get(jrk::kKeyRanked, b, sizeof b) && jrk::on_flag(b);
+    b[0] = 0; g_rk.gate = !(jsp_setting_get(jrk::kKeyScoreGate, b, sizeof b) && jrk::off_flag(b));
+    b[0] = 0; const bool detect = native_on && !(jsp_setting_get(jrk::kKeyDetect, b, sizeof b) && jrk::off_flag(b));
+    b[0] = 0;
+    if (jsp_setting_get(jrk::kKeyTargets, b, sizeof b) && b[0] && !jrk::parse_targets(b, &g_rk.tg))
+        std::fprintf(stderr, "[net] ranked: %s='%s' not understood (\"r1,r2;f1,f2\", hex): the default scene targets stay\n", jrk::kKeyTargets, b);
+    if (detect) { g_rk_prev_icall = g_ppu_icall_hook; g_ppu_icall_hook = rk_icall; g_rk.detect = true; }
+    std::fprintf(stderr, "[net] ranked: detection %s (scene targets ranked %X %X, friendly %X %X); rollback in Ranked Match %s; score uploads %s while a rollback session runs\n",
+                 g_rk.detect ? "on" : "off", g_rk.tg.ranked[0], g_rk.tg.ranked[1], g_rk.tg.friendly[0], g_rk.tg.friendly[1],
+                 g_rk.on ? "ON (JSP_ROLLBACK_RANKED=1, EXPERIMENTAL)" : "off (JSP_ROLLBACK_RANKED=1 turns it on)", g_rk.gate ? "held (patch 7960)" : "NOT held (JSP_ROLLBACK_SCORE_GATE=0)");
+}
+// The kind of the room the game is in now (0 = none); one line when it changes.
+jrk::Kind rk_see(uint64_t room, uint64_t now)
+{
+    if (!g_rk.detect) return jrk::Kind::Unknown;
+    const uint64_t rm = g_rk_ranked_ms.load(std::memory_order_relaxed), fm = g_rk_friendly_ms.load(std::memory_order_relaxed);
+    if (g_rk.rk.see(room, jrk::kind_now(now, rm, fm)))
+        std::fprintf(stderr, "[net] ranked: native room %llu is a %s room (ranked scene %s, friendly scene %s)\n", (unsigned long long)room, jrk::kind_text(g_rk.rk.kind),
+                     rm ? (std::to_string(now - rm) + " ms ago").c_str() : "never", fm ? (std::to_string(now - fm) + " ms ago").c_str() : "never");
+    return room ? g_rk.rk.kind : jrk::Kind::Unknown;
+}
+// Score uploads held exactly while a session runs (jrk::hold_uploads); idempotent, one line per change.
+void rk_hold(bool running)
+{
+    const bool want = jrk::hold_uploads(g_rk.gate, running);
+    if (want == g_rk.held) return;
+    g_rk.held = want;
+    ps3_np_score_hold(want ? 1 : 0);
+    std::fprintf(stderr, "[net] score uploads %s\n", want ? "held while the rollback session runs (patch 7960: a ranked result is never sent from a predicted frame)" : "released (no rollback session)");
+}
+
 // ENHANCEMENT (lobby): the per-match state back to what a fresh process has, so another session can start in this process (a second jsp_net_lobby_open, or a
 // rematch later). Main thread; the audio / clock / sound-server locks are already ended (end_with runs their end functions first). The GekkoNet session itself
 // is stopped separately (kLingerMs, boundary / conn_close / the next start), so the other PC can still confirm the last ticks.
@@ -1217,6 +1278,7 @@ void reset_match()
     g_regs_saved = g_regs_restored = g_regs_skipped = 0; g_regs_skip_lines = 0;
     if (g_regs) for (int i = 0; i < kRegRing; i++) { g_regs[i].tick = 0xFFFFFFFFu; g_regs[i].mask = 0; }   // tick numbers repeat in the next fight
     g_ko_track = 0;   // the offline game as before (set again by start_session)
+    rk_hold(false);   // ENHANCEMENT (test14): no session runs: score uploads go through again (patch 7960)
     // ENHANCEMENT (native fight takeover): the game's own online fight code runs as before (arm(0) is a no-op when not armed). DECISION (changed by the native
     // fight fix): the disarm restores share pad +0x6D8 and +0x6DC to what they held when armed, when the share pad object is still the same one (a new object
     // is left alone). The fix chose this over calling 0x454EE8 from the main thread. Unverified in a game run.
@@ -1265,7 +1327,12 @@ void end_with(const std::string& text, bool quiet = false)
     jsp_native_fight_arm(0);   // ENHANCEMENT (native fight takeover): after the last tick (reset_match below does it again; a no-op when not armed)
     { std::lock_guard<std::mutex> lk(g.pump.mutex()); if (g.host && g.mh) g.mh->end_match(); else if (!g.host && g.mc) g.mc->match_ended(); }
     log("ended", text);
-    if (er.prompt) {   // ENHANCEMENT (post-game / pick): a normal end of a native-room link opens the prompt (seq = this match, the same on every PC)
+    rk_hold(false);   // ENHANCEMENT (test14): the session's last tick is behind us: the game's own result scene may upload its (confirmed) result
+    if (er.prompt && g_rk.link) {   // ENHANCEMENT (test14, Ranked Match): no Fight again / Select character there: the game's own ranked flow continues
+        std::lock_guard<std::mutex> lk(g.pump.mutex());
+        if (g.flow.is_open()) g.flow.decline((uint16_t)g.match_k);
+        std::fprintf(stderr, "[net] ranked: match %u ended normally: no after-match menu in Ranked Match, the game's own ranked flow continues\n", g.match_k);
+    } else if (er.prompt) {   // ENHANCEMENT (post-game / pick): a normal end of a native-room link opens the prompt (seq = this match, the same on every PC)
         std::lock_guard<std::mutex> lk(g.pump.mutex());
         // FIX (pick7): only when every PC has JSP_ROLLBACK_PICK=1 (the switch handshake, jsp_net_pick_flow.h 1b); else both PCs behave as off
         if (g.flow.is_open()) {
@@ -1948,6 +2015,7 @@ void start_session(ppu_context* c)
     g.fight_seen = false; g.hud_mark = 0;
     g_ko_track = 1;   // ENHANCEMENT (online match end): the KO counters are found even with the default KO count (jsp_fight_ko_winner, GameGlue::confirmed)
     g.stall_ended = false;   // FIX (review of PR 248): the pump's frame clock watchdog, per match
+    rk_hold(true);   // ENHANCEMENT (test14): from the session's first tick no score upload leaves this PC until the session ended (patch 7960)
     g.phase = Phase::Running; g.last_run_ms = GetTickCount64(); g.started_ms = g.last_run_ms;
     log("session started", std::string(start_at_anchor() ? "at the camera anchor, " : "at the fight scene, ") + "base tick " + std::to_string(g.done_now) + " slots " + std::to_string(g.plan.local_first) + " of " + std::to_string(g.plan.total_players));
     task_watch_start();   // DIAGNOSTIC (JSP_NET_TASK_WATCH=1)
@@ -2131,7 +2199,17 @@ void boundary(ppu_context* c)
         if (ph == Phase::Running) g.sess.abort("settings layer ended: " + t);
         end_with(t, quiet); return;
     }
-    if (ph == Phase::Handshake && g.m2_started.load()) { g.phase = Phase::Armed; ph = Phase::Armed; log("phase", "armed (settings agreed, waiting for the first fight tick)"); }
+    if (ph == Phase::Handshake && g.m2_started.load()) {
+        // ENHANCEMENT (test14, Ranked Match): a ranked room goes to its fight in seconds; a match that is agreed only once that fight is already drawn would start
+        // the session mid-fight at a different tick on each PC. Cancelled on both PCs instead (the handshake Cancel); the game's own netcode plays this fight.
+        if (g_rk.link && !jrk::arm_ok(jrk::policy(jrk::Kind::Ranked, g_rk.on), g_hud_idle < kHudIdleFrames)) {
+            std::fprintf(stderr, "[net] ranked: the settings were agreed while the fight was already on screen (HUD idle %u frames): this fight is not taken over\n", g_hud_idle);
+            { std::lock_guard<std::mutex> lk(g.pump.mutex()); if (g.host && g.mh) g.mh->cancel(jpsm::Reason::SessionRefused); else if (!g.host && g.mc) g.mc->abort(jpsm::Reason::SessionRefused); }
+            end_with(jrk::late_text());
+            return;
+        }
+        g.phase = Phase::Armed; ph = Phase::Armed; log("phase", "armed (settings agreed, waiting for the first fight tick)");
+    }
     // ENHANCEMENT (same-link rematch): a match re-armed after a fight waits until that fight is off the screen, then forgets it (the hash anchored again on the ended
     // fight's scene would freeze the next fight's count), so the session starts at the NEXT fight's anchor. jsp_net_match_begin releases it at once.
     if (ph == Phase::Armed && g.fresh_gate) {
@@ -2592,6 +2670,7 @@ void conn_close()
     g.match_k = 0; g.match_jump = 0; g.beacon_next = 0; g.fresh_gate = false;   // ENHANCEMENT (same-link rematch): the counter belongs to the link
     g_ad_carry = jpdr::Carry();   // ENHANCEMENT (rematch carry): so does the carried input delay
     g.flow.close(); g.menu_nto = 0; g.pick_link = false; g_pick_active = 0;   // ENHANCEMENT (post-game / pick): a new link never reuses a pair (the pump thread is stopped)
+    g_rk.link = false; g_rk.rearm_said = false; rk_hold(false);   // ENHANCEMENT (test14): the ranked rules belong to the link
     g.phase = Phase::Off;
     show(""); badge(""); ping_hide();
 }
@@ -2690,6 +2769,12 @@ void native_maintain(uint64_t now)
     // FIX (test10 friends: 5 cancelled matches in one fight): a session refused because the fight's players do not fit the plan is not re-armed into the
     // same fight (each re-arm met the same fight and was refused again); native_poll plans the link again once the fight is over. Not counted as a failure.
     if (g_nat.replan_next) { g_nat.rearm_at = 0; return; }
+    // ENHANCEMENT (test14, Ranked Match): one fight per ranked room, then the game's own ranked flow (results, the next search): no match is armed again on
+    // this link (an unexpected second fight in the same room plays on the game's own netcode); the link closes when the room is left.
+    if (g_rk.link) {
+        if (!g_rk.rearm_said) { g_rk.rearm_said = true; log("ranked", "the ranked match on this link is over: no further match is armed in this room"); }
+        g_nat.rearm_at = 0; return;
+    }
     // ENHANCEMENT (post-game / pick): the next match is not armed while the prompt is open or the pick round runs (pick_frame acts on the outcome)
     { std::lock_guard<std::mutex> lk(g.pump.mutex()); if (g.flow.hold()) { g_nat.rearm_at = 0; return; } }
     if (!g_nat.rearm_at) { if (g.last_end_ok) g_nat.fails = 0; else g_nat.fails++; g_nat.rearm_at = now + (g.last_end_ok ? 300 : 2000); return; }
@@ -2708,6 +2793,17 @@ void native_poll()
     uint64_t room = 0; int members = 0, max = 0, own = 0; char peer[64] = {};
     const int st = ps3_np_matching2_room(&room, &members, &max, &own, peer, (int)sizeof peer);
     const int mp = max_players(), want = st == 2 ? jsp4::link_players(members, test_bots(), mp) : 0;   // ENHANCEMENT (4-player online): 2..4, 0 = no link
+    // ENHANCEMENT (test14, Ranked Match, jsp_net_ranked.h): the room's kind (from the scene that drives the matching) and what a link may do in it
+    const jrk::Kind rkind = rk_see(st == 2 ? room : 0, now);
+    const jrk::Policy rpol = jrk::policy(rkind, g_rk.on);
+    if (g_nat.link && st == 2 && room == g_nat.room && rkind == jrk::Kind::Ranked && !g_rk.link && rpol.link) {
+        g_rk.link = true; log("ranked", "the link's room is a ranked room: no after-match menu, no re-arm, never started in a fight already on screen");
+    }
+    if (g_nat.link && st == 2 && room == g_nat.room && !rpol.link && g.phase.load() != Phase::Running) {   // found to be ranked after the link opened
+        const uint64_t r = g_nat.room;
+        native_close(jrk::off_text()); g_nat.given_up = r; g_rk.off_said = r;
+        return;
+    }
     if (g_nat.link && g.phase.load() == Phase::Off && !g.mux.is_open()) {   // closed by someone else (jsp_net_lobby_close): not reopened in this room
         log("native room", "the rollback link was closed by the lobby API: not reopened in this room");
         g_nat.given_up = g_nat.room; g_nat.link = false; g_nat.room = 0; g_nat.away_since = 0; g_nat.rearm_at = 0;
@@ -2763,6 +2859,10 @@ void native_poll()
     }
     if (g.phase.load() != Phase::Off || g.mux.is_open()) return;   // a link of the lobby API: not ours
     if (st != 2 || !want || !room || room == g_nat.given_up) { if (st != 2 || room != g_nat.seen_room) g_nat.seen_room = 0; return; }
+    if (!rpol.link) {   // ENHANCEMENT (test14): a ranked room with JSP_ROLLBACK_RANKED off: no link (the other PC's rendezvous gives up; the game's own netcode plays)
+        if (g_rk.off_said != room) { g_rk.off_said = room; std::fprintf(stderr, "[net] native room %llu: %s\n", (unsigned long long)room, jrk::off_text()); }
+        return;
+    }
     // ENHANCEMENT (test13, 3-4 players): after a player left the menu's link, no new plan while the room still has the old count (the leaver is still in it)
     {
         const jspm4::Gate lg = jspm4::leave_gate(g_nat_leave, room, want, now);
@@ -2798,6 +2898,10 @@ void native_poll()
         if (peer[0]) expect.push_back(rollback_name(peer));   // ASSUMPTION: patch 7924 names only the first other member; the others stay unnamed in a give-up text
     }
     native_open(room, own != 0, want, claim, expect);
+    if (g_nat.link) {   // ENHANCEMENT (test14): the ranked rules follow the room's kind at the open (and later, above, if the kind is learned afterwards)
+        g_rk.link = rkind == jrk::Kind::Ranked; g_rk.rearm_said = false;
+        if (g_rk.link) log("ranked", "rollback link for a ranked room (JSP_ROLLBACK_RANKED=1, EXPERIMENTAL): one fight, no after-match menu, never started in a fight already on screen");
+    }
 }
 // A newer match of the other side was seen (the pump's match_peek): follow it while this side is armed or waiting. An ended match follows only on a link that
 // re-arms by itself (native); a start-up or lobby link that ended stays ended (unchanged) unless jsp_net_match_begin arms it.
@@ -2808,6 +2912,7 @@ void match_poll()
     // FIX (review R1): a session this PC refused on the player count or the places (replan_next) waits for the fight to end and the re-plan; following another
     // PC's next match here would arm it into the same fight (native_maintain holds for the same reason)
     if (g_nat.replan_next) return;
+    if (g_rk.link) return;   // ENHANCEMENT (test14, Ranked Match): no re-arm on a ranked link (native_maintain), not even following the other PC
     const Phase ph = g.phase.load();
     if (ph == Phase::Off || ph == Phase::Running || (ph == Phase::Ended && !g_nat.link)) return;
     if (ph == Phase::Ended && g_nat.away_since) return;   // leaving the native room: native_poll closes the link
@@ -3282,6 +3387,7 @@ extern "C" void jsp_net_game_install(void)
             // FIX (EU disc guard): the native fight takeover knows the US 1.00 addresses only; other discs get the menu notice instead of a broken pairing
             if (g_nat.on && !jsp_native_fight_supported()) { g_nat.on = false; note_off(jpno::Refusal::NativeUsOnly); }
             std::fprintf(stderr, "[net] native-room pairing: %s (JSP_ROLLBACK_NATIVE)\n", g_nat.on ? "on: a rollback link opens when the game's own Online Battle room has 2 players" : "off");
+            rk_install(g_nat.on);   // ENHANCEMENT (test14, Ranked Match): the room kind observer, JSP_ROLLBACK_RANKED, the score upload hold
         }
         std::fprintf(stderr, "[net] rollback lobby: build %08x, hooks installed, no session until the lobby opens one\n", net_build);
         std::fprintf(stderr, "[net] status badge: %s\n", g.badge_on ? "on" : "off");

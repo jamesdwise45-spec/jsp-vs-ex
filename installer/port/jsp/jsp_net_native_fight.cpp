@@ -660,7 +660,7 @@ extern "C" int jsp_native_fight_map(int local_slot, unsigned seats, char* msg, i
     for (uint32_t i = 0; i < jnf::kPlayers && p > 0 && p < n; i++)
         if (net[i] >= 0) p += std::snprintf(msg + p, (size_t)(n - p), "; player %u net %d member %u", i, net[i], (unsigned)pm[i]);
     for (uint32_t r = 0; r < 4 && p > 0 && p < n; r++) p += std::snprintf(msg + p, (size_t)(n - p), "; record %u member %u team %u%s", r, (unsigned)rm[r], rt[r], rc[r] ? " COM" : "");
-    if (!ok || me_port != local_slot) {
+    if (!ok || !jnf::own_pad_ok(port, net, me, local_slot)) {   // test14: the same test for Friendly and Ranked Match (jsp_net_ranked.h)
         if (p > 0 && p < n) std::snprintf(msg + p, (size_t)(n - p), " -> MISMATCH (%s; planned seats 0x%X)", !ok ? jnf::map_err_text(me_err) : "my fighter is not on my rollback slot", seats);
         return 0;
     }
