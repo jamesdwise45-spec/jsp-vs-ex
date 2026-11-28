@@ -245,7 +245,7 @@ public:
     static const char* restore_text(int t)
     {
         return t == ST_CONNECTION ? "Relay if direct fails goes Off. Your server, online name and netcode stay."
-             : t == ST_NETCODE ? "Ping counter On, netcode badge Off, the rollback link's connection, role and port as new. The netcode choice stays."
+             : t == ST_NETCODE ? "Ping counter On, netcode badge Off, the start-up link back to hosting. The netcode choice, Direct IP address and port stay."
              : t == ST_DISCORD ? "Discord Rich Presence On, Join from Discord On, Recent opponents Off."
              : "Nothing to restore here.";
     }
@@ -254,7 +254,7 @@ public:
         if (t == ST_CONNECTION && m.net_on) { if (m.rb.relay) { m.rb.relay = false; m.edited = true; } }
         else if (t == ST_NETCODE) {
             if (m.net_on) {
-                jpno::Rollback d; d.relay = m.rb.relay;
+                jpno::Rollback d; d.relay = m.rb.relay; d.join = m.rb.join; d.port = m.rb.port;   // the Direct IP address and the port stay
                 if (d.host != m.rb.host || d.port != m.rb.port || d.join != m.rb.join || d.repsn != m.rb.repsn) { d.both_set = m.rb.both_set; m.rb = d; m.edited = true; }
             }
             ex[extra_index(SR_PING)] = true; ex[extra_index(SR_BADGE)] = false;

@@ -178,6 +178,7 @@ GameSettingsIO g_settings_io;
 uint32_t g_obj = 0;            // the main-menu object (r3 of @0x001E0830)
 int g_last_panel = -1, g_last_open = -1, g_last_cursor = -1, g_last_top = -1;
 std::atomic<bool> g_drawn{false};   // this file holds the overlay layer (read by the Training readout, jsp_game.cpp)
+std::atomic<bool> g_redraw_req{false};   // FIX (layout B review): the online menus let the layer go (they cleared it): draw ours again
 bool g_help = false;   // the help line for row 5 is up (overlay)
 
 constexpr uint32_t k_build_options = 0x001E0830u;   // builds the Options panel (menu id 8), cursor struct at the main-menu object (cursor struct at +0xF4)
@@ -398,6 +399,7 @@ int flow_state() { const uint32_t s = vm_read32(k_flow_ptr); return s ? (int)vm_
 void ver_refresh()
 {
     if (!top_items()) return;
+    if (g_redraw_req.exchange(false)) { g_drawn = false; draw_page(); }   // the version line and the notice, after the online menus closed the layer
     const uint32_t now = (uint32_t)cellGcm_flip_request_count();
     const bool alive = g_obj && g_obj_vt && vm_read32(g_obj) == g_obj_vt;
     const int fs = flow_state(), mode = (int)vm_read32(k_mode_g + 0x10);
@@ -713,6 +715,8 @@ bool install(uint32_t addr, fn_t wrapper, fn_t* orig)
 
 // The overlay layer is shared: the Training readout (jsp_game.cpp) yields while this file's page, version line or join prompt is drawn.
 extern "C" int jsp_port_menu_overlay_held(void) { return g_drawn ? 1 : 0; }
+// jsp_online_menu.cpp (layout B), after its page closed the shared layer: the next refresh draws this file's line again (any thread).
+extern "C" void jsp_port_menu_overlay_released(void) { g_redraw_req = true; }
 // ENHANCEMENT (layout B): the new Online Settings page closed: back on this page's main list, on Online (the held Circle is no press here).
 extern "C" void jsp_port_menu_back_from_online(void)
 {

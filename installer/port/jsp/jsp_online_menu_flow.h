@@ -86,7 +86,6 @@ struct Snap {
     int offer_mode = 2;                // jsp_online_1v1_room_mode(): what this PC offers when it hosts (1 = 1 vs 1, 2 = 2 vs 2)
     bool rollback = true;              // the badge: this session can play rollback
     std::string version;               // the legend's right-hand text
-    bool lobby_busy = false;           // a rollback match or link is under way (hand-offs wait)
 };
 
 // ---- the switch and the entry -------------------------------------------------------------------------------------------------------
@@ -125,18 +124,28 @@ inline QP quick_play(const Snap& s, uint64_t since, uint64_t now, jor::RoomEntry
     if (now - since >= kQuickWaitMs) return QP::NoRoom;
     return QP::Wait;
 }
+inline constexpr uint64_t kCodeCheckMs = 12000;   // Join with Code waits this long for the server's answer about an unlisted room
 // Join with Code: the decision for a typed code (room = the room to join on Go::JoinRoom); why = the player-facing line otherwise.
-inline Go code_decision(const std::string& typed, const std::string& server, const jor::RoomList& list, uint64_t* room, std::string* why)
+// listed_only: the list is the server's answer asked for after the code was typed: a room that is not in it is not joined (Go::None);
+// otherwise a room missing from the list gives Go::Refresh (ask the server first).
+inline Go code_decision(const std::string& typed, const std::string& server, const jor::RoomList& list, uint64_t* room, std::string* why,
+                        bool listed_only = false)
 {
     const jocode::Decoded d = jocode::decode(typed, server);
     if (d.kind != jocode::Kind::Room) {
         *why = d.kind == jocode::Kind::ServerInvite ? "That is a re-psn invite code: this build cannot join those yet." : jocode::kind_text(d.kind);
         return Go::None;
     }
-    for (const jor::RoomEntry& e : list.rooms(jor::Tab::All))
-        if (e.id == d.room && !jocode::host_matches(d, e.host)) { *why = "That room now belongs to someone else (the server restarted?). Ask for a new code."; return Go::None; }
+    bool listed = false;
+    for (const jor::RoomEntry& e : list.rooms(jor::Tab::All)) {
+        if (e.id != d.room) continue;
+        if (!jocode::host_matches(d, e.host)) { *why = "That room now belongs to someone else (the server restarted?). Ask for a new code."; return Go::None; }
+        listed = true;
+    }
     *room = d.room;
-    return Go::JoinRoom;
+    if (listed) return Go::JoinRoom;
+    if (listed_only) { *why = "That room is not open on the server now (closed or full). Ask for a new code."; return Go::None; }
+    return Go::Refresh;
 }
 
 // ---- the view ------------------------------------------------------------------------------------------------------------------------
@@ -186,7 +195,7 @@ public:
     bool from_port_menu = false;                     // the settings page was opened from Port Settings > Online
     int settings_back_tab = HT_PLAY;
     Settings set;
-    std::string code; int code_pos = 0;
+    std::string code; int code_pos = 0; uint64_t code_check = 0;   // code_check: when the server was asked about the typed code (0 = not asking)
     int dlg = D_NONE, dlg_btn = 0; uint64_t dlg_since = 0; int dlg_from_tile = T_QUICK; std::string dlg_why;
     std::string msg; bool msg_err = false;
     uint16_t prev = 0;
@@ -222,7 +231,7 @@ public:
         if (screen == S_HUB) feed_hub(edge, now);
         else if (screen == S_ROOMS) feed_rooms(edge);
         else if (screen == S_SETTINGS) feed_settings(edge);
-        else feed_code(edge);
+        else feed_code(edge, now);
     }
     // Every frame (the data and the clock): Quick Play's wait, the idle leave.
     void update(const Snap& s)
@@ -239,9 +248,8 @@ public:
             else if (q == QP::NoRoom) { dlg = D_NOROOM; dlg_btn = 0; events.push_back("quick play: no room in 30 s"); }
             return;
         }
-        if (idle_ms && dlg == D_NONE && (screen == S_HUB || screen == S_ROOMS) && now - last_input >= idle_ms) {
-            go(Go::Leave, "idle " + std::to_string(idle_ms / 1000) + " s");
-        }
+        if (code_check && screen == S_CODE) code_tick(now);
+        if (idle_ms && dlg != D_LOADING && now - last_input >= idle_ms) idle_leave(now);   // Quick Play's wait has its own 30 s
     }
     std::vector<Action> take() { std::vector<Action> a; a.swap(out); return a; }
 
@@ -268,6 +276,38 @@ private:
     }
     void join(uint64_t room, const std::string& why) { last_joined = room; go(Go::JoinRoom, why, room); }
     void say(const std::string& m, bool err = false) { msg = m; msg_err = err; }
+    // 180 s without input on any screen or dialog (not Quick Play's wait): the page closes. Settings are saved as on Circle; a copy that
+    // cannot be saved is dropped (no one is there to answer) and the log says so.
+    void idle_leave(uint64_t now)
+    {
+        const std::string why = "idle " + std::to_string(idle_ms / 1000) + " s";
+        last_input = now;
+        const bool in_settings = screen == S_SETTINGS || dlg == D_UNSAVED || dlg == D_RESTORE;
+        dlg = D_NONE; code_check = 0;
+        if (in_settings) {
+            const Settings::Leave L = set.leave();
+            pull_settings();
+            if (!L.ok) { set.drop(); pull_settings(); events.push_back("idle: the settings could not be saved (" + L.msg + "): not kept"); }
+            go(from_port_menu ? Go::BackToPortMenu : Go::Leave, why);
+            return;
+        }
+        go(Go::Leave, why);
+    }
+    // the server's answer about a typed code that was not in the list
+    void code_tick(uint64_t now)
+    {
+        const jor::RoomList& L = snap.list;
+        const bool fresh = L.has_data() && now - L.age_ms(now) >= code_check;
+        if (fresh) {
+            code_check = 0;
+            uint64_t room = 0; std::string why;
+            if (code_decision(code, snap.server, L, &room, &why, true) == Go::JoinRoom) join(room, "Join with Code " + jocode::pretty(code) + " (checked with the server)");
+            else say(why, true);
+        } else if ((!L.error().empty() && !L.in_flight() && now - code_check >= kQuickErrorMs) || now - code_check >= kCodeCheckMs) {
+            code_check = 0;
+            say("The server did not answer about that room. Try again.", true);
+        }
+    }
 
     void switch_hub_tab(int t)
     {
@@ -411,11 +451,12 @@ private:
         else if (r == Settings::ASK_RESTORE) { dlg = D_RESTORE; dlg_btn = 1; }
     }
     void pull_settings() { for (auto& x : set.events) events.push_back(x); set.events.clear(); }
-    void feed_code(uint16_t e)
+    void feed_code(uint16_t e, uint64_t now)
     {
         const char* a = jocode::kAlphabet;
         const int n = int(std::strlen(a));
-        if (e & B_CIRCLE) { screen = S_HUB; hub_tab = HT_PLAY; zone = Z_MAIN; tile = T_CODE; msg.clear(); return; }
+        if (e & B_CIRCLE) { screen = S_HUB; hub_tab = HT_PLAY; zone = Z_MAIN; tile = T_CODE; msg.clear(); code_check = 0; return; }
+        if (code_check) return;   // asking the server: the code stays as typed
         int step = (e & B_DOWN) ? 1 : (e & B_UP) ? -1 : 0;
         if (step) {
             if (code_pos >= int(code.size())) { if (int(code.size()) < jocode::kSymbols) code.push_back(a[step > 0 ? 0 : n - 1]); }
@@ -429,7 +470,13 @@ private:
             uint64_t room = 0; std::string why;
             const Go g = code_decision(code, snap.server, snap.list, &room, &why);
             if (g == Go::JoinRoom) join(room, "Join with Code " + jocode::pretty(code));
-            else say(why.empty() ? std::string("Type the 9-character code.") : why, true);
+            else if (g == Go::Refresh && !snap.list_on) join(room, "Join with Code " + jocode::pretty(code) + " (no room list: not checked)");
+            else if (g == Go::Refresh) {   // not in the list: ask the server, then decide on its answer
+                code_check = now ? now : 1;
+                go(Go::Refresh, "Join with Code: checking the room");
+                say("Asking the server about that room...");
+                events.push_back("join with code: room not listed, asking the server");
+            } else say(why.empty() ? std::string("Type the 9-character code.") : why, true);
         }
     }
     void feed_dialog(uint16_t e, uint64_t now)

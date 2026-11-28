@@ -15,9 +15,14 @@
 //   - The room list is lane G's own request (jrd::poll, from this pad filter while the hub is open: the game's main thread).
 // With the switch off (the default) nothing here installs: the pad chain, the overlay and the game's menus are exactly as before.
 //
-// Threads: the pad filter (the game's thread that reads the pads) feeds the flow and builds the view under g_mu; ONE worker thread (below
-// normal priority) loads the art once (the game's online art and after-match art from the disc copy, menu_font.jmf), owns the
-// BackdropCache, paints the view and publishes it (jsp_overlay_begin ... end: one blit). Nothing is painted on the render thread.
+// Threads: the pad filter (the game's thread that reads the pads) feeds the flow and builds the view under g_mu; a loader thread (below
+// normal, started at registration) reads the art once (the game's online art and after-match art from the disc copy, menu_font.jmf); ONE
+// worker thread (below normal) owns the BackdropCache, paints the view and publishes it (jsp_overlay_begin ... end: one blit, under its own
+// lock, never g_mu). Before the art is in, an open page shows a dark frame with the spinner and its input does nothing; the same until the
+// page is first on screen. Nothing is painted on the render thread.
+// Safety (jsp_online_menu_gate.h): a page that closes keeps every held button from the game until it is let go; the hub closes when a drive
+// it did not start begins (a Discord Join) or the main list goes away; a hand-off's join target is given up when its drive ends without
+// joining; the hand-offs need jsp_net_native.cpp's menu watch (installed whenever JSP_ONLINE_MENU_B=1) and are refused without it.
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -45,6 +50,7 @@
 #include "jsp_region.h"
 #include "jsp_overlay_api.h"
 #include "jsp_online_menu_paint.h"
+#include "jsp_online_menu_gate.h"
 #include "jsp_online_roomdata.h"
 #include "jsp_online_recent.h"
 
@@ -74,6 +80,10 @@ extern "C" __attribute__((weak)) void jsp_native_nav_pad(uint16_t* b, uint16_t* 
 extern "C" __attribute__((weak)) int jsp_discord_join_room(uint64_t room);
 extern "C" __attribute__((weak)) int jsp_online_1v1_room_mode(void);
 extern "C" __attribute__((weak)) void jsp_port_menu_back_from_online(void);
+extern "C" __attribute__((weak)) void jsp_port_menu_overlay_released(void);   // jsp_port_menu.cpp: draw the version line / notice again
+extern "C" __attribute__((weak)) int jsp_native_nav_ready(void);               // jsp_net_native.cpp: the menu watch (icall hook) is in
+extern "C" __attribute__((weak)) int jsp_discord_join_state(uint64_t* room);
+extern "C" __attribute__((weak)) void jsp_discord_join_done(int ok);
 
 namespace {
 
@@ -115,22 +125,37 @@ struct SettingsIO : jpm::SettingsIO {
 Backend g_be;
 SettingsIO g_io;
 
-std::mutex g_mu;                      // the flow, the view and the worker's inputs
-jomb::Flow g_flow;
+// Everything the threads share lives in one object that is never destroyed: the detached worker and the art loader may still run while
+// the process exits and the statics are torn down; they only ever touch this object (and the overlay calls).
+struct Shared {
+    std::mutex mu;                      // the flow, the view and the worker's inputs
+    std::mutex ov_mu;                   // the overlay calls of this file (never taken with mu held: the pad thread never waits on a blit)
+    std::condition_variable cv;
+    jomb::Flow flow;
+    jomb::Gate gate;                    // the pad thread's decisions (release, first frame, drive and list watch, the join target)
+    jomb::PageView view; std::string view_key;
+    bool work = false;                  // the worker has something to do
+    uint64_t opened_at = 0;
+    std::atomic<bool> view_open{ false };
+    std::atomic<bool> held{ false };    // this file holds the overlay layer
+    std::atomic<bool> shown{ false };   // the page was published since it opened (input counts from then on)
+    std::atomic<bool> art_ready{ false };
+    std::shared_ptr<const jponl::OnlineArt> oart; const jpart::Art* part = nullptr; jpui::Jmf jmf;   // set once by the loader (art_ready)
+};
+Shared& S = *new Shared;   // never freed (see above)
+std::mutex& g_mu = S.mu;
+jomb::Flow& g_flow = S.flow;
 bool g_on = false;
+bool g_edit = true;                   // JSP_PORT_MENU_EDIT=0: the settings stay read only
 uint64_t g_idle_ms = jomb::kIdleLeaveMs;
 uint16_t g_prev_raw = 0, g_stick = 0;
 uint64_t g_snap_at = 0;
 jomb::Snap g_base;                    // the parts of the Snap read once per open (server, recent, mode, version)
-std::condition_variable g_cv;
-bool g_work = false;                  // the worker has something to do
-jomb::PageView g_view; std::atomic<bool> g_view_open{ false }; std::string g_view_key;
-std::atomic<bool> g_held{ false };    // this file holds the overlay layer
 bool g_worker_started = false;
 void (*g_prev_pad)(uint32_t, uint16_t*, uint16_t*, uint16_t*) = nullptr;
 void (*g_prev_rstick)(uint32_t, uint16_t*, uint16_t*) = nullptr;
 
-// ---- the worker: art, backdrop, paint, publish ---------------------------------------------------------------------------------------
+// ---- the art (loaded once, at registration, below normal) ---------------------------------------------------------------------------
 void below_normal() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
 std::string exe_dir()
 {
@@ -140,36 +165,58 @@ std::string exe_dir()
     const size_t sl = d.find_last_of("\\/");
     return sl == std::string::npos ? std::string(".") : d.substr(0, sl);
 }
+void load_art()
+{
+    below_normal();
+    const uint64_t t0 = now_ms();
+    // the disc copy's data folder: ppu_vfs_root is the folder holding PS3_GAME (main.cpp: from the EBOOT path the launcher starts, or
+    // PS3_VFS_ROOT), the same folder the game itself reads; the after-match menu reads its art the same way (jsp_net_game.cpp pk_art_start)
+    std::string dir = ppu_vfs_root && *ppu_vfs_root ? ppu_vfs_root : ".";
+    while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+    dir += "/PS3_GAME/USRDIR/data/PS3";
+    std::vector<std::string> log;
+    std::shared_ptr<const jponl::OnlineArt> oart;
+    const jpart::Art* part = nullptr;
+    try {
+        jpart::DirIo io(dir);
+        oart = std::make_shared<const jponl::OnlineArt>(jponl::load_online_art(io, log));
+        part = new jpart::Art(jpart::load_art(io, log));   // kept for the process
+    } catch (...) { log.push_back("art not read (error); flat shapes"); }
+    for (const std::string& l : log) OLOG("%s\n", l.c_str());
+    jpui::Jmf jmf; std::string why;
+    const std::string ld = setting("JSP_MENU_LABEL_DIR");
+    bool ok = false;
+    for (const std::string& d : { ld, exe_dir(), std::string(".") }) if (!d.empty() && jpui::jmf_load(d + "/menu_font.jmf", jmf, &why)) { ok = true; break; }
+    OLOG("art ready in %llu ms from %s: online pieces %d of %d, after-match art %s, menu font %s\n", (unsigned long long)(now_ms() - t0), dir.c_str(),
+         oart ? oart->count() : 0, int(jponl::N_PIECES), part ? part->summary().c_str() : "none", ok ? "yes" : ("no (" + why + ")").c_str());
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        S.oart = oart; S.part = part; S.jmf = std::move(jmf);
+        S.art_ready = true;
+        S.work = true; S.cv.notify_one();
+    }
+}
+
+// ---- the worker: backdrop, paint, publish --------------------------------------------------------------------------------------------
+void publish(int cw, int ch, const std::vector<uint8_t>& pic, const jomb::Rect& br, const std::vector<uint8_t>& busy, bool real)
+{
+    std::lock_guard<std::mutex> lk(S.ov_mu);
+    if (!S.view_open) return;   // closed meanwhile: never draw over what replaced the page
+    S.held = true;
+    if (!jsp_overlay_begin(cw, ch)) return;
+    if (!pic.empty()) jsp_overlay_blit_rgba(0, 0, cw, ch, pic.data(), cw * 4);
+    if (br.w > 0 && busy.size() == size_t(br.w) * br.h * 4) jsp_overlay_blit_rgba(br.x, br.y, br.w, br.h, busy.data(), br.w * 4);
+    jsp_overlay_end();
+    if (real) S.shown = true;
+}
 void worker()
 {
     below_normal();
-    std::shared_ptr<const jponl::OnlineArt> oart;
-    const jpart::Art* part = nullptr;
-    jpui::Jmf jmf;
-    {   // the art, once: decoded into memory only (nothing is written)
-        const uint64_t t0 = now_ms();
-        std::string dir = ppu_vfs_root && *ppu_vfs_root ? ppu_vfs_root : ".";
-        while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
-        dir += "/PS3_GAME/USRDIR/data/PS3";
-        std::vector<std::string> log;
-        try {
-            jpart::DirIo io(dir);
-            oart = std::make_shared<const jponl::OnlineArt>(jponl::load_online_art(io, log));
-            part = new jpart::Art(jpart::load_art(io, log));   // kept for the process
-        } catch (...) { log.push_back("art not read (error); flat shapes"); }
-        for (const std::string& l : log) OLOG("%s\n", l.c_str());
-        std::string why;
-        const std::string ld = setting("JSP_MENU_LABEL_DIR");
-        bool ok = false;
-        for (const std::string& d : { ld, exe_dir(), std::string(".") }) if (!d.empty() && jpui::jmf_load(d + "/menu_font.jmf", jmf, &why)) { ok = true; break; }
-        OLOG("art ready in %llu ms: online pieces %d, after-match art %s, menu font %s\n", (unsigned long long)(now_ms() - t0), oart ? oart->count() : 0,
-             part ? part->summary().c_str() : "none", ok ? "yes" : ("no (" + why + ")").c_str());
-    }
     jpui::BackdropCache bd;
     bd.set_worker_setup(below_normal);
     jomb::PaintCache pc;
     std::vector<uint8_t> pic, busy_pic;
-    std::string painted_key; bool painted_page = false;
+    std::string painted_key; bool painted_page = false, loading_shown = false;
     int cw = 0, ch = 0, phase = 0;
     jomb::Rect br;
     uint64_t last_step = 0;
@@ -177,33 +224,57 @@ void worker()
         jomb::PageView v; bool open;
         {
             std::unique_lock<std::mutex> lk(g_mu);
-            g_cv.wait_for(lk, std::chrono::milliseconds(60), [] { return g_work; });
-            g_work = false;
-            open = g_view_open;
-            if (open) v = g_view;
+            S.cv.wait_for(lk, std::chrono::milliseconds(60), [] { return S.work; });
+            S.work = false;
+            open = S.view_open;
+            if (open) v = S.view;
         }
         if (!open) {
-            if (g_held.load()) { jsp_overlay_close(); g_held = false; pc.clear(); painted_key.clear(); bd.close(); OLOG("page closed, overlay released\n"); }
+            if (S.held.load()) {
+                { std::lock_guard<std::mutex> lk(S.ov_mu); jsp_overlay_close(); S.held = false; }
+                pc.clear(); painted_key.clear(); loading_shown = false; bd.close();
+                OLOG("page closed, overlay released\n");
+                if (jsp_port_menu_overlay_released) jsp_port_menu_overlay_released();   // its version line and top-menu notice come back
+            }
+            painted_key.clear(); loading_shown = false;
             continue;
         }
         int ow = 0, oh = 0;
         jsp_overlay_output_size(&ow, &oh);
         if (ow <= 0 || oh <= 0) { ow = 1280; oh = 720; }
         if (oh > 1080) { ow = int((int64_t)ow * 1080 / oh); oh = 1080; }   // composed at most 1080 lines high; the overlay stretches it
-        if (ow != cw || oh != ch) { cw = ow; ch = oh; painted_key.clear(); pc.clear(); }
+        if (ow != cw || oh != ch) { cw = ow; ch = oh; painted_key.clear(); pc.clear(); loading_shown = false; }
+        if (!S.art_ready) {   // the first open before the disc art is in: a dark page and the spinner at once, the page itself when it is ready
+            const int bs = std::max(32, ch / 8);
+            const jomb::Rect lr{ (cw - bs) / 2, (ch - bs) / 2, bs, bs };
+            bool step = now_ms() - last_step >= 125;
+            if (!loading_shown || step) {
+                last_step = now_ms(); phase = (phase + 1) % 8;
+                if (!loading_shown || pic.size() != size_t(cw) * ch * 4) { pic.assign(size_t(cw) * ch * 4, 0); for (size_t i = 3; i < pic.size(); i += 4) { pic[i - 3] = 14; pic[i - 2] = 14; pic[i - 1] = 18; pic[i] = 255; } }
+                jpui::Canvas bc; bc.make(lr.w, lr.h);
+                jomb::paint_busy(bc, phase, nullptr);
+                jpui::Canvas full; full.make(lr.w, lr.h);
+                for (size_t i = 0; i < full.c.size(); i += 4) { full.c[i] = 14 / 255.0f; full.c[i + 1] = 14 / 255.0f; full.c[i + 2] = 18 / 255.0f; full.c[i + 3] = 1; }
+                jpui::blit(full, bc, 0, 0);
+                full.straight(busy_pic);
+                publish(cw, ch, pic, lr, busy_pic, false);   // a begin clears the layer: the whole frame every time
+                loading_shown = true;
+            }
+            continue;
+        }
         v.w = cw; v.h = ch;
         jpui::BackdropOpts o; o.w = cw; o.h = ch;
-        bd.start(oart, o);
+        bd.start(S.oart, o);
         bd.poll();
         const std::shared_ptr<const jpui::BackdropPage> page = bd.page();
         const std::string line = bd.log_once();
         if (!line.empty()) OLOG("%s\n", line.c_str());
         const std::string key = v.key();
-        bool publish = false;
+        bool publish_now = false;
         if (key != painted_key || (page && !painted_page)) {
             const uint64_t t0 = now_ms();
             jpui::Canvas c; c.make(cw, ch);
-            jomb::Res r; r.online = oart.get(); r.art = part; r.jmf = jmf.ok() ? &jmf : nullptr; r.page = page.get();
+            jomb::Res r; r.online = S.oart.get(); r.art = S.part; r.jmf = S.jmf.ok() ? &S.jmf : nullptr; r.page = page.get();
             try {
                 jomb::Painter P(c, r, pc);
                 P.paint(v);
@@ -212,33 +283,24 @@ void worker()
             painted_key = key; painted_page = page != nullptr; br = jomb::busy_rect(v, cw, ch);
             const uint64_t ms = now_ms() - t0;
             if (ms > 120) OLOG("paint %dx%d took %llu ms\n", cw, ch, (unsigned long long)ms);
-            publish = true;
+            publish_now = true;
         }
         if (br.w > 0 && now_ms() - last_step >= 125) {   // the busy icon: the only motion
             last_step = now_ms(); phase = (phase + 1) % 8;
             jpui::Canvas bc; bc.make(br.w, br.h);
-            jomb::paint_busy(bc, phase, part);
+            jomb::paint_busy(bc, phase, S.part);
             bc.straight(busy_pic);
-            publish = true;
+            publish_now = true;
         }
-        if (!publish) continue;
-        {
-            std::lock_guard<std::mutex> lk(g_mu);
-            if (!g_view_open) continue;   // closed meanwhile: never draw over what replaced the page
-            g_held = true;
-            if (!jsp_overlay_begin(cw, ch)) continue;
-            jsp_overlay_blit_rgba(0, 0, cw, ch, pic.data(), cw * 4);
-            if (br.w > 0 && busy_pic.size() == size_t(br.w) * br.h * 4) jsp_overlay_blit_rgba(br.x, br.y, br.w, br.h, busy_pic.data(), br.w * 4);
-            jsp_overlay_end();
-        }
+        if (publish_now) publish(cw, ch, pic, br, busy_pic, true);
     }
 }
-void kick() { g_work = true; g_cv.notify_one(); }   // g_mu held
+void kick() { S.work = true; S.cv.notify_one(); }   // g_mu held
 void start_worker()
 {
     if (g_worker_started) return;
     g_worker_started = true;
-    try { std::thread(worker).detach(); } catch (...) { OLOG("no worker thread: the pages cannot be drawn\n"); }
+    try { std::thread(load_art).detach(); std::thread(worker).detach(); } catch (...) { OLOG("no worker thread: the pages cannot be drawn\n"); }
 }
 
 // ---- data -------------------------------------------------------------------------------------------------------------------------
@@ -275,14 +337,40 @@ jomb::Snap snap_now(uint64_t now, bool force)
     return s;
 }
 
-// ---- actions (outside g_mu: they call into other files) ---------------------------------------------------------------------------
-void close_page(const char* why)
+// ---- open / close (g_mu held) ----------------------------------------------------------------------------------------------------
+void open_common(uint64_t now, bool hub)
 {
-    std::lock_guard<std::mutex> lk(g_mu);
-    if (g_flow.open) g_flow.close(why);
-    g_view_open = false; kick();
+    g_flow.be = g_edit ? &g_be : nullptr; g_flow.io = g_edit ? &g_io : nullptr; g_flow.idle_ms = g_idle_ms;
+    S.shown = false; S.opened_at = now;
+    S.gate.opened(now, hub, jsp_native_nav_busy && jsp_native_nav_busy());
+}
+void publish_view()
+{
+    S.view = g_flow.view(0, 0); S.view_key = S.view.key(); S.view_open = true;
+    start_worker(); kick();
     for (auto& e : g_flow.events) OLOG("%s\n", e.c_str());
     g_flow.events.clear();
+}
+void close_locked(const char* why)
+{
+    if (g_flow.open) g_flow.close(why);
+    if (S.view_open) S.gate.closed();   // every button held now stays hidden until it is let go
+    S.view_open = false; kick();
+    for (auto& e : g_flow.events) OLOG("%s\n", e.c_str());
+    g_flow.events.clear();
+}
+void close_page(const char* why) { std::lock_guard<std::mutex> lk(g_mu); close_locked(why); }
+
+// ---- actions (outside g_mu: they call into other files) ---------------------------------------------------------------------------
+void give_up_join(const char* why)
+{
+    uint64_t room = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        room = S.gate.join_room();
+        S.gate.join_set(0);
+    }
+    if (room && jsp_discord_join_done) { jsp_discord_join_done(0); OLOG("join target of room %llu given up: %s\n", (unsigned long long)room, why); }
 }
 void run(const jomb::Action& a)
 {
@@ -291,7 +379,7 @@ void run(const jomb::Action& a)
     case Go::Leave: close_page("leave"); break;
     case Go::BackToPortMenu:
         close_page("back to Port Settings");
-        for (int i = 0; i < 250 && g_held.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));   // the worker lets the layer go first
+        for (int i = 0; i < 250 && S.held.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));   // the worker lets the layer go first
         if (jsp_port_menu_back_from_online) jsp_port_menu_back_from_online();
         break;
     case Go::Refresh: case Go::Test: jrd::poll(now_ms(), true); break;
@@ -302,12 +390,17 @@ void run(const jomb::Action& a)
             if (jsp_native_nav_start) jsp_native_nav_start(jomb::nav_script(Go::Search));
             break;
         }
+        { std::lock_guard<std::mutex> lk(g_mu); S.gate.join_set(a.room); }
         [[fallthrough]];
     case Go::Ranked: case Go::Create: case Go::Search: {
         close_page("hand-off");
         const char* sc = jomb::nav_script(a.go);
         const int ok = sc && jsp_native_nav_start ? jsp_native_nav_start(sc) : 0;
-        OLOG("hand-off %s: %s (%s)\n", jomb::go_text(a.go), ok ? sc : "the menus are not driven (no autopilot in this build or one is running): pick it by hand", a.why.c_str());
+        OLOG("hand-off %s: %s (%s)\n", jomb::go_text(a.go), ok ? sc : "the menus are not driven (no autopilot in this build, one is running, or the menu watch is off): pick it by hand", a.why.c_str());
+        if (a.go == Go::JoinRoom) {
+            if (ok) { std::lock_guard<std::mutex> lk(g_mu); S.gate.join_driving(); }
+            else give_up_join("the hand-off did not start");   // never leave the game's own search pointed at one room
+        }
         break;
     }
     default: break;
@@ -321,33 +414,47 @@ int menu_row()
     if (m < 0x10000u || m >= 0x30000000u || vm_read32(m) != 0x0087D600u) return -1;
     return (int)vm_read32(m + 0x44);
 }
+void pad_closed(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly, uint64_t now)
+{
+    {   // the buttons held when a page closed stay hidden from everything after this filter until they are let go
+        std::lock_guard<std::mutex> lk(g_mu);
+        S.gate.release(port, b, lx, ly);
+    }
+    if (port != 0) return;
+    if (jsp_native_nav_pad) jsp_native_nav_pad(b, lx, ly);   // a hand-off script, when jsp_net_native.cpp's own filter is not installed
+    {   // the join target of a hand-off: given up when its drive ended without joining (player input, the 60 s limit, a stall)
+        bool check = false;
+        { std::lock_guard<std::mutex> lk(g_mu); check = S.gate.join_room() != 0; }
+        if (check) {
+            const bool busy = jsp_native_nav_busy && jsp_native_nav_busy();
+            uint64_t room = 0;
+            const int st = jsp_discord_join_state ? jsp_discord_join_state(&room) : 0;
+            bool drop;
+            { std::lock_guard<std::mutex> lk(g_mu); drop = S.gate.join_tick(busy, st, room); }
+            if (drop && jsp_discord_join_done) { jsp_discord_join_done(0); OLOG("join target of room %llu given up: the hand-off ended without joining\n", (unsigned long long)room); }
+        }
+    }
+    const uint16_t raw = *b, edge = (uint16_t)(raw & ~g_prev_raw);
+    g_prev_raw = raw;
+    if (!g_on || !(edge & jomb::B_CROSS)) return;
+    const bool page_ok = mp_on() ? (mp_page_now() == 1 && !mp_busy()) : true;
+    const bool nav = jsp_native_nav_busy && jsp_native_nav_busy();
+    if (!jomb::open_hub_now(true, jsp_main_list_open() != 0, page_ok, menu_row(), true, nav)) return;
+    *b = (uint16_t)(*b & ~jomb::B_CROSS);   // the game never sees this press: its Online Battle list does not open
+    read_base();
+    std::lock_guard<std::mutex> lk(g_mu);
+    open_common(now, true);
+    g_flow.open_hub(now);
+    g_flow.update(snap_now(now, true)); g_snap_at = now;
+    publish_view();
+}
 void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     const uint64_t now = now_ms();
     bool open;
     { std::lock_guard<std::mutex> lk(g_mu); open = g_flow.open; }
     if (!open) {
-        if (port == 0) {
-            if (jsp_native_nav_pad) jsp_native_nav_pad(b, lx, ly);   // a hand-off script, when jsp_net_native.cpp's own filter is not installed
-            const uint16_t raw = *b, edge = (uint16_t)(raw & ~g_prev_raw);
-            g_prev_raw = raw;
-            if (g_on && (edge & jomb::B_CROSS)) {
-                const bool page_ok = mp_on() ? (mp_page_now() == 1 && !mp_busy()) : true;
-                const bool nav = jsp_native_nav_busy && jsp_native_nav_busy();
-                if (jomb::open_hub_now(true, jsp_main_list_open() != 0, page_ok, menu_row(), true, nav)) {
-                    *b = (uint16_t)(*b & ~jomb::B_CROSS);   // the game never sees this press: its Online Battle list does not open
-                    read_base();
-                    std::lock_guard<std::mutex> lk(g_mu);
-                    g_flow.be = &g_be; g_flow.io = &g_io; g_flow.idle_ms = g_idle_ms;
-                    g_flow.open_hub(now);
-                    g_flow.update(snap_now(now, true)); g_snap_at = now;
-                    g_view = g_flow.view(0, 0); g_view_key = g_view.key(); g_view_open = true;
-                    start_worker(); kick();
-                    for (auto& e : g_flow.events) OLOG("%s\n", e.c_str());
-                    g_flow.events.clear();
-                }
-            }
-        }
+        pad_closed(port, b, lx, ly, now);
         if (g_prev_pad) g_prev_pad(port, b, lx, ly);
         return;
     }
@@ -356,19 +463,28 @@ void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     const uint8_t sx = (uint8_t)*lx, sy = (uint8_t)*ly;
     *b = 0; *lx = 0x80; *ly = 0x80;
     if (port == 0) {
+        const bool nav = jsp_native_nav_busy && jsp_native_nav_busy();
+        const bool list = jsp_main_list_open() != 0;
         g_stick = jomb::stick_buttons(sx, sy, g_stick);
         std::vector<jomb::Action> acts;
         {
             std::lock_guard<std::mutex> lk(g_mu);
-            g_flow.feed((uint16_t)(raw | g_stick), now);
-            if (now - g_snap_at >= 100 || !g_flow.out.empty()) { g_flow.update(snap_now(now, false)); g_snap_at = now; }
-            acts = g_flow.take();
-            for (auto& e : g_flow.events) OLOG("%s\n", e.c_str());
-            g_flow.events.clear();
-            if (g_flow.open) {
-                jomb::PageView v = g_flow.view(0, 0);
-                std::string k = v.key();
-                if (k != g_view_key) { g_view = std::move(v); g_view_key = std::move(k); kick(); }
+            const jomb::Gate::Open o = S.gate.open_tick(now, S.shown.load(), nav, list);
+            if (o == jomb::Gate::CLOSE_DRIVE || o == jomb::Gate::CLOSE_LIST) {
+                close_locked(o == jomb::Gate::CLOSE_DRIVE ? "a menu drive started (a Discord Join?): the game's own screens take over"
+                                                          : "the main menu went away under the hub");
+            } else {
+                // DROP: the page is not on screen yet (the first open loads the disc art): input does nothing until it is
+                if (o == jomb::Gate::FEED) g_flow.feed((uint16_t)(raw | g_stick), now);
+                if (now - g_snap_at >= 100 || !g_flow.out.empty()) { g_flow.update(snap_now(now, false)); g_snap_at = now; }
+                acts = g_flow.take();
+                for (auto& e : g_flow.events) OLOG("%s\n", e.c_str());
+                g_flow.events.clear();
+                if (g_flow.open) {
+                    jomb::PageView v = g_flow.view(0, 0);
+                    std::string k = v.key();
+                    if (k != S.view_key) { S.view = std::move(v); S.view_key = std::move(k); kick(); }
+                }
             }
         }
         for (const jomb::Action& a : acts) run(a);
@@ -384,8 +500,8 @@ void rstick(uint32_t port, uint16_t* rx, uint16_t* ry)
 
 }  // namespace
 
-// The overlay layer is shared: jsp_port_menu.cpp draws nothing while this file holds it.
-extern "C" int jsp_online_menu_overlay_held(void) { return g_held.load() || g_view_open ? 1 : 0; }
+// The overlay layer is shared: jsp_port_menu.cpp and jsp_net_game.cpp draw nothing while this file holds it.
+extern "C" int jsp_online_menu_overlay_held(void) { return S.held.load() || S.view_open.load() ? 1 : 0; }
 extern "C" int jsp_online_menu_b_on(void) { return g_on ? 1 : 0; }
 // Port Settings > Online with the switch on: the new Online Settings page alone (1 = taken; the Port Settings page closes itself).
 // Called by jsp_port_menu.cpp's pad filter with its own lock held; this takes g_mu after it (never the other way round).
@@ -394,12 +510,10 @@ extern "C" int jsp_online_menu_settings_take(void)
     if (!g_on) return 0;
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_flow.open) return 0;
-    g_flow.be = &g_be; g_flow.io = &g_io; g_flow.idle_ms = g_idle_ms;
-    g_flow.open_settings_only(now_ms());
-    g_view = g_flow.view(0, 0); g_view_key = g_view.key(); g_view_open = true;
-    start_worker(); kick();
-    for (auto& e : g_flow.events) OLOG("%s\n", e.c_str());
-    g_flow.events.clear();
+    const uint64_t now = now_ms();
+    open_common(now, false);
+    g_flow.open_settings_only(now);
+    publish_view();
     return 1;
 }
 
@@ -412,9 +526,16 @@ extern "C" void jsp_register_online_menu(void)
     if (!std::getenv("PS3_NET_ONLINE")) { OLOG("JSP_ONLINE_MENU_B=1, but the game's own online is off (no online server set): the menus stay off\n"); return; }
     const std::string idle = setting("JSP_ONLINE_MENU_IDLE_S");
     if (!idle.empty()) { const long s = std::strtol(idle.c_str(), nullptr, 10); g_idle_ms = s <= 0 ? 0 : (uint64_t)s * 1000; }
+    g_edit = jomb::settings_editable(std::getenv("JSP_PORT_MENU_EDIT"));
     g_on = true;
     g_prev_pad = g_cellpad_filter; g_cellpad_filter = pad;
     g_prev_rstick = g_cellpad_rstick_filter; g_cellpad_rstick_filter = rstick;
-    OLOG("on (JSP_ONLINE_MENU_B=1): Online Battle opens the layout B hub, Port Settings > Online the new settings page; idle leave %llu s; hand-offs %s, join target %s\n",
-         (unsigned long long)(g_idle_ms / 1000), jsp_native_nav_start ? "on" : "MISSING", jsp_discord_join_room ? "on" : "MISSING");
+    {   // the art now, below normal, so the first open shows the page at once (a dark page with the spinner meanwhile)
+        std::lock_guard<std::mutex> lk(g_mu);
+        start_worker();
+    }
+    const int watch = jsp_native_nav_ready ? jsp_native_nav_ready() : 0;
+    OLOG("on (JSP_ONLINE_MENU_B=1): Online Battle opens the layout B hub, Port Settings > Online the new settings page%s; idle leave %llu s; hand-offs %s, join target %s\n",
+         g_edit ? "" : " (read only: JSP_PORT_MENU_EDIT=0)", (unsigned long long)(g_idle_ms / 1000),
+         !jsp_native_nav_start ? "MISSING" : watch ? "on" : "OFF (the menu watch is not installed: pick by hand)", jsp_discord_join_room ? "on" : "MISSING");
 }

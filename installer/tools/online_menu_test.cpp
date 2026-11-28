@@ -6,7 +6,11 @@
 //     side and >= 14 px top and bottom at 1080p, the same in proportion at 720p and 2560x1080;
 //   - the controller flow per screen (spec section 4) and the hand-off decisions (Quick Play, Ranked, Create, Search, a room, a code, Direct);
 //   - the settings page against the old Port Settings page: the same keys written for the same choices, saved when you leave, never thrown away;
-//   - switch-off identity: JSP_ONLINE_MENU_B off (the default) opens nothing and swallows nothing;
+//   - switch-off identity: JSP_ONLINE_MENU_B off (the default), another disc or the game's online off installs nothing; the filter's closed
+//     path passes every report unchanged until a page was open;
+//   - the glue's decisions (jsp_online_menu_gate.h) driven like the pad filter with a fake game: held buttons hidden after a close, input
+//     dropped until the page is shown, the hub closed by a drive it did not start or by the main list going away, the join target given up;
+//   - the review fixes in the flow: idle leave on every screen, Join with Code asking the server, Restore keeping the Direct IP address;
 //   - the painter: every screen painted (no art, no game font) at 1920x1080 and 2560x1080, opaque, the dialog base blurred once.
 // Synthetic data only: no game files; nothing is written unless asked:
 //   online_menu_test --render OUTDIR [--jmf menu_font.jmf]   desk render of every screen to OUTDIR/*.png with PLACEHOLDER art (never the game's)
@@ -15,6 +19,7 @@
 //     Only composited screenshots are written, and only into a folder that holds a README.txt starting PRIVATE and sits in no git work
 //     tree (the private review folder); anything else is refused before the disc is read.
 #include "../port/jsp/jsp_online_menu_paint.h"
+#include "../port/jsp/jsp_online_menu_gate.h"
 
 #include <cstdio>
 #include <cstring>
@@ -265,7 +270,8 @@ static void test_flow_hub()
     uint64_t now = 10000;
     Flow f; FakeBackend be; FakeIO io; f.be = &be; f.io = &io;
     f.update(snap_with(rooms_r3(), now));
-    // switch-off identity: never opened, nothing happens
+    // a page that is not open ignores everything (the switch-off identity of the glue is checked in test_gate: nothing installs, and the
+    // filter's closed path passes every report unchanged until a page was open)
     f.feed(B_CROSS, now); f.feed(0, now); f.update(f.snap);
     CHECK(!f.open && f.take().empty());
     f.open_hub(now);
@@ -498,6 +504,234 @@ static void test_settings()
     press(ro, B_DOWN, now); press(ro, B_CIRCLE, now); CHECK(ro.screen == S_HUB);
 }
 
+// ---- the glue's decisions (jsp_online_menu_gate.h) and the review fixes ---------------------------------------------------------------
+// The glue (jsp_online_menu.cpp) as the pad thread runs it, with fakes for the game: the main list, the autopilot, the join target.
+struct FakeGame {
+    bool main_list = true, nav = false, shown = false;
+    int join_state = 0; uint64_t join_room = 0; int join_dones = 0;
+    std::vector<std::string> log;
+};
+struct GlueSim {
+    Flow f; Gate g; FakeGame* game = nullptr; uint16_t prev = 0;
+    // one report per port per frame, as the pad filter sees it; returns what the game and the filters after this one see
+    uint16_t frame(uint32_t port, uint16_t raw, uint64_t now, uint16_t* lx_out = nullptr, uint16_t lx = 0x80, uint16_t ly = 0x80)
+    {
+        uint16_t b = raw;
+        if (!f.open) {
+            g.release(port, &b, &lx, &ly);
+            if (port == 0) {
+                if (g.join_room() && g.join_tick(game->nav, game->join_state, game->join_room)) { game->join_dones++; game->join_state = 0; }
+                const uint16_t edge = uint16_t(b & ~prev); prev = b;
+                if ((edge & B_CROSS) && open_hub_now(true, game->main_list, true, kOnlineBattleRow, true, game->nav)) {
+                    b = uint16_t(b & ~B_CROSS);
+                    f.open_hub(now); g.opened(now, true, game->nav); game->shown = false;
+                }
+            }
+            if (lx_out) *lx_out = lx;
+            return b;
+        }
+        b = 0;
+        if (port == 0) {
+            const Gate::Open o = g.open_tick(now, game->shown, game->nav, game->main_list);
+            if (o == Gate::CLOSE_DRIVE || o == Gate::CLOSE_LIST) { f.close(o == Gate::CLOSE_DRIVE ? "drive" : "list"); g.closed(); return 0; }
+            if (o == Gate::FEED) f.feed(raw, now);
+            Snap s = f.snap; s.now = now; f.update(s);
+            for (const Action& a : f.take()) {
+                if (a.go == Go::Leave) { f.close("leave"); g.closed(); }
+                if (a.go == Go::JoinRoom) { g.join_set(a.room); game->join_room = a.room; game->join_state = 1; f.close("hand-off"); g.closed(); game->nav = true; g.join_driving(); }
+            }
+        }
+        return b;
+    }
+};
+static void test_gate()
+{
+    // switch off (the default) and the other gates: nothing installs, so the pad chain, the overlay and the menus are untouched
+    CHECK(!install_menu_b(nullptr, true, true) && !install_menu_b("0", true, true) && !install_menu_b("yes", true, true) && !install_menu_b("1 ", true, true));
+    CHECK(!install_menu_b("1", false, true) && !install_menu_b("1", true, false) && install_menu_b("1", true, true));
+    CHECK(settings_editable(nullptr) && settings_editable("1") && settings_editable("") && !settings_editable("0") && !settings_editable("0 "));
+    // a gate that never closed a page passes every report unchanged (the closed path of the filter is the identity until a page was open)
+    {
+        Gate g; uint32_t r = 12345;
+        bool same = true;
+        for (int i = 0; i < 2000; i++) {
+            r = r * 1664525u + 1013904223u;
+            uint16_t b = uint16_t(r >> 8), lx = uint16_t((r >> 3) & 0xFF), ly = uint16_t((r >> 17) & 0xFF);
+            const uint16_t b0 = b, x0 = lx, y0 = ly;
+            g.release(uint32_t(i % 8), &b, &lx, &ly);
+            same = same && b == b0 && lx == x0 && ly == y0;
+        }
+        CHECK(same);
+    }
+    // release: what is held when the page closes stays hidden until let go; other buttons and later presses pass; the stick the same
+    {
+        Gate g; g.closed();
+        uint16_t b = B_CIRCLE | B_L1, lx = 0x10, ly = 0x80;
+        g.release(0, &b, &lx, &ly); CHECK(b == 0 && lx == 0x80 && ly == 0x80);
+        b = B_CIRCLE | B_DOWN; lx = 0x10; g.release(0, &b, &lx, &ly); CHECK(b == B_DOWN && lx == 0x80);   // a new press passes; Circle still held
+        b = B_DOWN; lx = 0x80; g.release(0, &b, &lx, &ly); CHECK(b == B_DOWN && lx == 0x80);                // Circle and the stick let go
+        b = B_CIRCLE; lx = 0x10; g.release(0, &b, &lx, &ly); CHECK(b == B_CIRCLE && lx == 0x10);            // pressed again: a real press
+        uint16_t c = B_CROSS, cx = 0x80, cy = 0x80; g.release(3, &c, &cx, &cy); CHECK(c == 0);              // every port, not only 0
+        c = 0; g.release(3, &c, &cx, &cy); c = B_CROSS; g.release(3, &c, &cx, &cy); CHECK(c == B_CROSS);
+        uint16_t z = 1; g.release(99, &z, &cx, &cy); CHECK(z == 1);                                          // a port out of range: untouched
+    }
+    // open: input dropped until shown; a drive this page did not start closes it; the main list gone 500 ms closes the hub (not the
+    // settings page from Port Settings, which has no main list under it)
+    {
+        Gate g; g.opened(1000, true, false);
+        CHECK(g.open_tick(1000, false, false, true) == Gate::DROP && g.open_tick(1010, true, false, true) == Gate::FEED);
+        CHECK(g.open_tick(1020, true, true, true) == Gate::CLOSE_DRIVE);
+        Gate h; h.opened(1000, true, false);
+        CHECK(h.open_tick(1000, true, false, false) == Gate::FEED && h.open_tick(1400, true, false, false) == Gate::FEED);
+        CHECK(h.open_tick(1450, true, false, true) == Gate::FEED && h.open_tick(1500, true, false, false) == Gate::FEED);   // came back: counts again
+        CHECK(h.open_tick(1999, true, false, false) == Gate::FEED && h.open_tick(2000, true, false, false) == Gate::CLOSE_LIST);
+        Gate s; s.opened(1000, false, false);
+        CHECK(s.open_tick(1000, true, false, false) == Gate::FEED && s.open_tick(9000, true, false, false) == Gate::FEED);
+    }
+    // the join target: given up when the drive ends without joining, kept while it runs, never another request's room
+    {
+        Gate g; g.join_set(7); g.join_driving();
+        CHECK(!g.join_tick(true, 1, 7) && g.join_room() == 7);
+        CHECK(g.join_tick(false, 2, 7) && g.join_room() == 0);   // stopped (player input, the 60 s limit): still pointed at room 7
+        g.join_set(7); g.join_driving(); CHECK(!g.join_tick(false, 0, 0));   // J joined: join_done(1) already cleared it
+        g.join_set(7); g.join_driving(); CHECK(!g.join_tick(false, 1, 9));   // a later Discord Join's room 9: not ours to drop
+        g.join_set(7); CHECK(g.join_tick(false, 1, 7));                     // the drive was refused: dropped at once
+    }
+    // the whole path: open on Cross, the Cross held into the page is no press; Circle held to leave never reaches the game
+    {
+        FakeGame game; GlueSim s; s.game = &game; s.f.update(snap_with(rooms_r3(), 5000));
+        uint64_t now = 5000;
+        CHECK(s.frame(0, B_CROSS, now) == 0 && s.f.open);   // the game never sees the Cross that opened the hub
+        CHECK(s.frame(1, B_TRIANGLE, now) == 0);              // other ports read empty while open
+        now += 16; s.frame(0, 0, now);
+        now += 16; s.frame(0, B_CROSS, now);                  // before the page is on screen: dropped (no blind Quick Play)
+        CHECK(s.f.dlg == D_NONE && s.f.open);
+        game.shown = true;
+        now += 16; s.frame(0, 0, now);
+        now += 16; s.frame(0, B_CIRCLE, now);                 // Leave
+        CHECK(!s.f.open);
+        for (int i = 0; i < 5; i++) { now += 16; CHECK(s.frame(0, B_CIRCLE, now) == 0); }   // held: the menus behind never get a Back
+        uint16_t lx = 0; CHECK(s.frame(2, B_CIRCLE | B_SQUARE, now, &lx, 0x05, 0x80) == 0 && lx == 0x80);   // port 2 held Circle, Square and the stick too
+        now += 16; CHECK(s.frame(0, 0, now) == 0);
+        now += 16; CHECK(s.frame(0, B_CIRCLE, now) == B_CIRCLE);   // a new press is the game's again
+        CHECK(!s.f.open);
+    }
+    // a Discord Join drive starting under the hub closes it; the main menu going away closes it
+    {
+        FakeGame game; GlueSim s; s.game = &game; s.f.update(snap_with(rooms_r3(), 5000));
+        uint64_t now = 5000;
+        s.frame(0, B_CROSS, now); game.shown = true;
+        now += 16; s.frame(0, 0, now); CHECK(s.f.open);
+        game.nav = true; now += 16; s.frame(0, 0, now); CHECK(!s.f.open);
+        FakeGame g2; GlueSim t; t.game = &g2; t.f.update(snap_with(rooms_r3(), 5000));
+        now = 5000; t.frame(0, B_CROSS, now); g2.shown = true; now += 16; t.frame(0, 0, now);
+        g2.main_list = false;
+        for (int i = 0; i < 20; i++) { now += 16; t.frame(0, 0, now); }
+        CHECK(t.f.open);   // 320 ms: a flicker is not the game moving on
+        for (int i = 0; i < 20; i++) { now += 16; t.frame(0, 0, now); }
+        CHECK(!t.f.open);
+    }
+    // a room from the list, then the player takes the pad back mid-drive: the join target is given up (the game's own Search lists every room)
+    {
+        FakeGame game; GlueSim s; s.game = &game; s.f.update(snap_with(rooms_r3(), 5000));
+        uint64_t now = 5000;
+        s.frame(0, B_CROSS, now); game.shown = true;
+        now += 16; s.frame(0, 0, now);
+        now += 16; s.frame(0, B_R1, now); now += 16; s.frame(0, 0, now);   // Rooms tab, the list
+        now += 16; s.frame(0, B_CROSS, now);
+        CHECK(!s.f.open && game.join_room == 6 && game.join_state == 1 && s.g.join_room() == 6);
+        now += 16; s.frame(0, 0, now); CHECK(game.join_dones == 0);   // driving
+        game.nav = false;                                            // the player pressed Up: the drive stopped before J
+        now += 16; s.frame(0, 0, now); CHECK(game.join_dones == 1 && game.join_state == 0 && s.g.join_room() == 0);
+    }
+}
+static void test_review_flow()
+{
+    uint64_t now = 400000;
+    // idle leave on every screen and dialog but Quick Play's own wait
+    {
+        Flow f; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);
+        press(f, B_DOWN, now); press(f, B_CROSS, now); CHECK(f.screen == S_CODE);
+        Snap s = f.snap; s.now = now + kIdleLeaveMs; f.update(s); CHECK(has(acts(f), Go::Leave));
+    }
+    {
+        Flow f; jor::RoomList L2; L2.requested(now); f.update(snap_with(L2, now)); f.open_hub(now); f.feed(0, now);
+        press(f, B_CROSS, now); CHECK(f.dlg == D_LOADING);
+        Snap s = f.snap; s.now = f.dlg_since + kQuickWaitMs - 1; f.update(s); CHECK(!has(acts(f), Go::Leave) && f.dlg == D_LOADING);
+        s.now = f.dlg_since + kQuickWaitMs; f.update(s); CHECK(f.dlg == D_NOROOM);   // no input since: the no-room dialog
+        s.now = now + kIdleLeaveMs + 100; f.update(s); CHECK(has(acts(f), Go::Leave));
+    }
+    {   // Settings: saved as on Circle, then the hub closes; from Port Settings it goes back there
+        FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\n";
+        Flow f; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);
+        press(f, B_L1, now); press(f, B_R1, now);
+        while (f.set.row() != SR_BADGE) press(f, B_DOWN, now);
+        press(f, B_RIGHT, now); CHECK(io.saves == 0);
+        Snap s = f.snap; s.now = now + kIdleLeaveMs; f.update(s);
+        CHECK(has(acts(f), Go::Leave) && io.text.find("JSP_ROLLBACK_BADGE=1") != std::string::npos);
+        Flow p; p.be = &be; p.io = &io; p.open_settings_only(now); p.feed(0, now);
+        Snap t = p.snap; t.now = now + kIdleLeaveMs; p.update(t); CHECK(has(acts(p), Go::BackToPortMenu));
+        Flow q; q.idle_ms = 0; q.open_hub(now); q.feed(0, now);
+        Snap u = q.snap; u.now = now + 10 * kIdleLeaveMs; q.update(u); CHECK(!has(acts(q), Go::Leave));   // 0 = never
+    }
+    // Restore defaults on Netcode keeps the Direct IP address and the port, and says so
+    {
+        FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\nJSP_ROLLBACK_JOIN=10.0.0.5:7000\nJSP_ROLLBACK_LISTEN=7100\n";
+        Flow f; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);
+        press(f, B_L1, now); press(f, B_R1, now);
+        const std::string join = f.set.m.rb.join, port = f.set.m.rb.port;
+        CHECK(join == "10.0.0.5:7000");
+        f.set.restore(ST_NETCODE);
+        CHECK(f.set.m.rb.join == join && f.set.m.rb.port == port);
+        CHECK(std::string(Settings::restore_text(ST_NETCODE)).find("Direct IP address and port stay") != std::string::npos);
+    }
+    // Join with Code for a room that is not in the list: the server is asked, and its answer decides
+    {
+        const std::string server = "repsn.example.net";
+        auto list_with = [&](uint64_t at, bool with99, const char* host) {
+            jor::Context c; c.own_build = kBuild; c.max_players_setting = 4;
+            jor::RoomList L(c); jor::WirePage p; p.total = with99 ? 2 : 1;
+            p.rooms = { wroom(6, "Hokage", 3, 4, "2v2", "Hokage Dojo") };
+            if (with99) p.rooms.push_back(wroom(99, host, 1, 2, "1v1", "friends"));
+            L.requested(at); L.apply(p, 0, at);
+            return L;
+        };
+        auto typed = [&](Flow& f, const std::string& code) { f.screen = S_CODE; f.code = code; f.code_pos = int(code.size()) - 1; };
+        const std::string code = jocode::encode(server, 99, "Friend_1");
+        {   // listed after the refresh, right host: joined
+            Flow f; f.update(snap_with(list_with(now - 5000, false, ""), now)); f.open_hub(now); f.feed(0, now);
+            typed(f, code); press(f, B_CROSS, now);
+            std::vector<Action> a = acts(f); CHECK(has(a, Go::Refresh) && !has(a, Go::JoinRoom) && f.code_check);
+            const uint64_t asked = f.code_check;
+            press(f, B_DOWN, now); CHECK(f.code == code);   // the code stays as typed while asking
+            Snap s = snap_with(list_with(asked - 1, true, "Friend_1"), now); f.update(s); CHECK(!has(acts(f), Go::JoinRoom) && f.code_check);   // older than the question
+            s = snap_with(list_with(asked + 5, true, "Friend_1"), now + 10); f.update(s);
+            CHECK(has(acts(f), Go::JoinRoom, 99) && !f.code_check);
+        }
+        {   // the server's answer has another host in room 99: refused
+            Flow f; f.update(snap_with(list_with(now - 5000, false, ""), now)); f.open_hub(now); f.feed(0, now);
+            typed(f, code); press(f, B_CROSS, now); acts(f);
+            f.update(snap_with(list_with(now + 1000, true, "Someone_2"), now + 1000));
+            CHECK(!has(acts(f), Go::JoinRoom) && f.msg.find("someone else") != std::string::npos);
+        }
+        {   // not in the answer: refused; no answer at all: says so after 12 s
+            Flow f; f.update(snap_with(list_with(now - 5000, false, ""), now)); f.open_hub(now); f.feed(0, now);
+            typed(f, code); press(f, B_CROSS, now); acts(f);
+            f.update(snap_with(list_with(now + 1000, false, ""), now + 1000));
+            CHECK(!has(acts(f), Go::JoinRoom) && f.msg.find("not open") != std::string::npos);
+            Flow g; g.update(snap_with(list_with(now - 5000, false, ""), now)); g.open_hub(now); g.feed(0, now);
+            typed(g, code); press(g, B_CROSS, now); acts(g); CHECK(g.code_check);
+            Snap s = snap_with(list_with(now - 5000, false, ""), g.code_check + kCodeCheckMs - 1); g.update(s); CHECK(g.code_check);
+            s.now = g.code_check + kCodeCheckMs; g.update(s);
+            CHECK(!has(acts(g), Go::JoinRoom) && g.msg.find("did not answer") != std::string::npos && !g.code_check);
+        }
+        {   // no room list in this build: joined unchecked, as before (the J step gives up safely on a gone room)
+            Flow f; Snap s0 = snap_with(list_with(now - 5000, false, ""), now); s0.list_on = false; f.update(s0); f.open_hub(now); f.feed(0, now);
+            typed(f, code); press(f, B_CROSS, now); CHECK(has(acts(f), Go::JoinRoom, 99));
+        }
+    }
+}
+
 static void test_misc()
 {
     CHECK(stick_buttons(128, 128, 0) == 0 && stick_buttons(40, 128, 0) == B_LEFT && stick_buttons(250, 10, 0) == (B_RIGHT | B_UP));
@@ -714,7 +948,7 @@ int main(int argc, char** argv)
         }
         return render(argv[2], jmf, disc);
     }
-    test_layout(); test_margins(nullptr); test_flow_hub(); test_flow_quick(); test_flow_rooms(); test_flow_code(); test_settings(); test_misc(); test_paint();
+    test_layout(); test_margins(nullptr); test_flow_hub(); test_flow_quick(); test_flow_rooms(); test_flow_code(); test_settings(); test_gate(); test_review_flow(); test_misc(); test_paint();
     if (fails) { std::printf("online_menu_test: %d FAILED\n", fails); return 1; }
     std::printf("online_menu_test: all passed\n");
     return 0;
