@@ -5,6 +5,7 @@ its looks was invisible; with this counter unchanged across two looks and nothin
 runtime/spu/spu_workload.c: g_ps3_spu_jobs_pushed, bumped before the in-flight count goes up (patch 7913's site).
 libs/spurs/cellSpursJq.c: jq_push_host bumps it too (those jobs complete at push).
 The game's own job server (guest memory) is not counted here; the port reads its state as before.
+Functions: ps3_spu_job_push_count, spu_workload_dispatch_job, jq_push_host
 
 diff --git a/libs/spurs/cellSpursJq.c b/libs/spurs/cellSpursJq.c
 index 0cc1d05..c40d587 100644
