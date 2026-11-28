@@ -63,6 +63,7 @@
 #include "jsp_discord.h"   /* ENHANCEMENT (Discord Rich Presence): jsp_game_presence */
 #include "jsp_overlay_api.h"   /* the port overlay (toolkit patch 2517): the Training readout */
 #include "jsp_train_readout.h"
+#include "jsp_feature_gate.h"   /* FIX (merge of main): when the feature files stay away from rollback (jsp_session_on, jsp_model_viewer_allowed) */
 
 extern "C" void ps3_hle_register_ctx(uint32_t nid, const char* name,
                                      void (*fn)(ppu_context*));
@@ -4662,17 +4663,30 @@ extern "C" int jsp_ac_main_list_open(void) { return main_list_open() ? 1 : 0; }
 extern "C" int jsp_ac_menu_page(void) { return mp_on() ? mp_page_now() : 1; }   /* 1 = the game's rows (Battle Modes page or the old menu) */
 extern "C" void jsp_set_two_players(int on) { if (g_two_players != (on != 0)) { std::printf("[pad] %s (feature)\n", on ? "2 Players: player 2's pad counts" : "1 Player: player 2's pad off"); std::fflush(stdout); } g_two_players = on != 0; }
 /* for feat_training_opts.cpp and feat_training_menu.cpp */
-/* 1 = the game runs for rollback play: the feature files (Training options and menu, Arcade for 2 Players, the Model Viewer) write the
- * game's memory and press buttons from the host's clock, so they do nothing then. */
+/* 1 = the game runs for rollback play: the feature files (Training options and menu, Arcade for 2 Players) write the game's memory and
+ * press buttons from the host's clock, so they do nothing then (they ask on every call). Rules: jsp_feature_gate.h. */
 extern "C" int jsp_session_on(void)
 {
     /* the whole run when the game was started for rollback play (JSP_ROLLBACK: its menus and Character Select set the match up, the
      * session itself begins only at the fight), a running session (g_ko_track), and the rollback core's re-run ticks */
     /* FIX (merge of main into the test line): the lobby start (NC_NATIVE, the tester default: JSP_ROLLBACK=1 with no role key) is not a rollback
      * run as a whole: its sessions open only in the game's own Online Battle rooms, so Free Battle, Training and Arcade stay offline there and
-     * only a running session (g_ko_track) or a re-run tick turns the feature files off. A start-up role (LISTEN / JOIN / VIA / bench) still is. */
-    static const bool rb = [] { const char* e = std::getenv("JSP_ROLLBACK"); return e && *e && e[0] != '0' && !jsp_net_boot_lobby(); }();
-    return (rb || g_ko_track != 0 || jsp_stepper_in_replay() != 0) ? 1 : 0;
+     * only a running session (g_ko_track) or a re-run tick turns them off. A start-up role (LISTEN / JOIN / VIA / bench) still is. */
+    static const bool env = jpfg::rollback_env_on(std::getenv("JSP_ROLLBACK"));
+    return jpfg::session_on(env, env && jsp_net_boot_lobby() != 0, g_ko_track != 0, jsp_stepper_in_replay() != 0) ? 1 : 0;
+}
+/* 1 = rollback is on for this run at all (JSP_ROLLBACK, the lobby start included). */
+extern "C" int jsp_rollback_capable_run(void) { static const bool v = jpfg::rollback_env_on(std::getenv("JSP_ROLLBACK")); return v ? 1 : 0; }
+/* FIX (review of the upstream merge, finding 1): feat_model_preview.cpp's switch. The viewer decides once, at the first pad read at boot, and
+ * changes the menus' heap layout then, so it keeps upstream's whole-run rule: off in any run with rollback on, the lobby start included
+ * (jpfg::model_viewer_on). setting = MODEL_PREVIEW (1 = on). One log line when the setting asked for it and the run refuses it. */
+extern "C" int jsp_model_viewer_allowed(int setting)
+{
+    const bool rb = jsp_rollback_capable_run() != 0;
+    const bool on = jpfg::model_viewer_on(setting, rb);
+    static bool said = false;
+    if (setting == 1 && !on && !said) { said = true; std::printf("[modelpv] Model Viewer off for this run: rollback is on (JSP_ROLLBACK; the two PCs must not differ in the menus' heap layout)\n"); std::fflush(stdout); }
+    return on ? 1 : 0;
 }
 extern "C" int jsp_tr_session(void) { return jsp_session_on(); }
 extern "C" int jsp_tr_two_players(void) { return g_two_players ? 1 : 0; }

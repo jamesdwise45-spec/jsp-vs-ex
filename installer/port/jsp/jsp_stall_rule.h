@@ -87,4 +87,13 @@ inline Act step(State& st, const Sample& s)
 // A flip was taken: the next stall starts from scratch (a write-off that was refused may be asked again for a later flip).
 inline void flip_taken(State& st) { st.shape_since = 0; st.failed = false; st.failed_ms = 0; }
 
+// FIX (review of the upstream merge, finding 2): the frame clock's failure ends the session on the keepalive worker (jsp_host_abort.h), which only
+// disconnects; the peer would see a plain "disconnected". The pump thread (it owns the handshake) sends the handshake Cancel (SessionFailed) once,
+// as soon as a running, non-bench match has a failed session AND a failed frame clock; `told` is per match (cleared at the session start, set by
+// whoever sends it first: this check or the boundary's own end). Pure: stall_rule_test.sh.
+inline bool stall_cancel_due(bool running, bool bench, bool session_failed, bool clock_failed, bool told)
+{
+    return running && !bench && session_failed && clock_failed && !told;
+}
+
 }  // namespace jsr

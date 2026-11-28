@@ -63,7 +63,7 @@ extern "C" __attribute__((weak)) const char* jsp_alt_name(int chr, int alt); // 
 extern "C" int jsp_cs_is_3v3(void);           // jsp_game.cpp: the 3 vs 3 Character Select (three boxes a team) is the one in use
 extern "C" uint32_t jsp_cs_state_seq(void);   // jsp_game.cpp: how often func_00188A58 has run (the object below is this visit's once it has moved)
 extern "C" uint32_t jsp_cs_state_obj(void);   // jsp_game.cpp: Character Select's player state object (player state at +0x60 + 0x14 * player)
-extern "C" int jsp_session_on(void);          // jsp_game.cpp: a rollback run, an online session or a re-run tick: nothing of the viewer runs
+extern "C" int jsp_model_viewer_allowed(int setting);   // jsp_game.cpp: the setting, and never in a run with rollback on (jsp_feature_gate.h); logs a refusal once
 // The other users of the one overlay layer (weak: a build without them has none). While one holds the layer the viewer's texts are
 // not drawn and the layer is not closed from here.
 extern "C" __attribute__((weak)) int jsp_port_menu_overlay_held(void);
@@ -86,8 +86,9 @@ int probe_env(const char*, int d) { return d; }
  * loaded, which the two sides must not differ in. That answer is taken once, at the first question (the run's mode does not change),
  * so nothing of the file runs in such a run, the heap change at the start included. */
 /* The viewer is off unless MODEL_PREVIEW=1 (the settings window's "Model viewer" box); Experiments builds keep it on unless
- * MODEL_PREVIEW=0. Always off in a rollback run. */
-bool enabled() { static const bool v = envi("MODEL_PREVIEW", JSP_EXPERIMENTS ? 1 : 0) == 1 && !jsp_session_on(); return v; }
+ * MODEL_PREVIEW=0. Always off in a rollback run: any run with JSP_ROLLBACK on, the lobby start (NC_NATIVE) included (FIX, review of the upstream
+ * merge: the answer is taken at boot, before any session, so a per-session rule would leave the viewer on in every online match). */
+bool enabled() { static const bool v = jsp_model_viewer_allowed(envi("MODEL_PREVIEW", JSP_EXPERIMENTS ? 1 : 0)) != 0; return v; }
 bool layer_free() { return !(jsp_port_menu_overlay_held && jsp_port_menu_overlay_held()) && !(jsp_net_overlay_held && jsp_net_overlay_held()); }
 bool logon() { static const bool v = envi("MODEL_PREVIEW_LOG", 0) == 1; return v; }
 bool ok(uint32_t a) { return a >= 0x10000u && a < 0x30000000u; }

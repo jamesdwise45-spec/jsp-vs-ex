@@ -71,7 +71,7 @@ unchanged (`:580-611`). `build` includes the digests of `lift` and `spu`, `place
 - Two glue files get a toolkit include folder of their own (`set_source_files_properties`, `:312-315`): `jsp_net_probe.cpp`
   (`libs/network`) and `jsp_stepper.cpp` (`libs/input`, for patch 7915's `cellPad.h`).
 - SPU: the lifted jobs under `SPU_DIR` (`:185-217`).
-- GekkoNet as the static library `jsp_gekkonet` (`:266-274`; a pinned copy with two marked local additions, `gekkonet/PIN.md`); `JSP_ROLLBACK_BUILD=1` (`:276`); the build id from
+- GekkoNet as the static library `jsp_gekkonet` (`:266-274`; a pinned copy with three marked local additions, `gekkonet/PIN.md`); `JSP_ROLLBACK_BUILD=1` (`:276`); the build id from
   `jsp_build_id.cmake` (`:277-279`).
 
 ## 2. CI

@@ -201,7 +201,7 @@ have no OS or game calls and are host-tested ([build-and-test.md](build-and-test
 | `jsp_audit_start.h` | Pure: the background thread-audit worker's start, retried at every scheduled audit, with a synchronous fallback |
 | `jsp_fight_hash.cpp` | The rollback tick (scene pass at `0x0014EA68`), the per-tick fight hash, the seeded clock HLE, KO winner and end state; `jsp_register_fight_hash_overrides` (`:557`) |
 | `jsp_fight_setup_rule.h` | Pure: whether the battle setup table is in the rollback checksum |
-| `gekkonet/` | The vendored GekkoNet (BSD-2-Clause, pinned in `gekkonet/PIN.md` with two marked local additions), a static library (`CMakeLists.txt:266-276`) |
+| `gekkonet/` | The vendored GekkoNet (BSD-2-Clause, pinned in `gekkonet/PIN.md` with three marked local additions), a static library (`CMakeLists.txt:266-276`) |
 
 ### L4 ps3recomp runtime (v0.19.0 + `installer/port/patches/`, 150 patches)
 

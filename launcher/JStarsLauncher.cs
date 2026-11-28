@@ -1617,7 +1617,7 @@ namespace JStarsLauncher
             serviceNote = new Label { Text = serviceServer == null ? "" : serviceLabel + (serviceTest ? " (TEST BUILD)" : "") + ", the server this build names",
                 Location = P(250, 132), AutoSize = true, ForeColor = SystemColors.GrayText, Visible = serviceServer != null };
             repsnPanel.Controls.Add(serviceNote);
-            rollbackBox = new CheckBox { Text = "Rollback netcode for Online Battle fights (recommended)", Location = P(16, 162), AutoSize = true };
+            rollbackBox = new CheckBox { Text = "Rollback netcode for Online Battle fights (recommended; US disc only for now, the EU disc plays the game's own netcode)", Location = P(16, 162), AutoSize = true };
             rollbackBox.CheckedChanged += delegate { OnlineChanged(); };
             repsnPanel.Controls.Add(rollbackBox);
             relayBox = new CheckBox { Text = "If the two PCs cannot connect directly, pass the match through the server (relay)", Location = P(16, 186), AutoSize = true };

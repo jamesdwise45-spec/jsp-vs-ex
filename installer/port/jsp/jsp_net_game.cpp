@@ -85,6 +85,7 @@ extern "C" const char* ppu_vfs_root;   // ppu_fs.cpp: the folder holding PS3_GAM
 #include "jsp_net_report.h"
 #include "jsp_net_team_rule.h"    // FIX (review of PR 248): rollback matches are 2 vs 2 only (3 vs 3 refused at the start)
 #include "jsp_net_debug_gate.h"   // FIX (review of PR 248): the test switches apply only with JSP_ROLLBACK_ALLOW_DEBUG=1
+#include "jsp_stall_rule.h"       // FIX (review of the upstream merge): jsr::stall_cancel_due, the stall's handshake Cancel from the pump thread
 extern uint8_t* vm_base;   // the guest address space (DIAGNOSTIC page_dump)
 // The per-tick log lines ([net] commit / rollback to tick) cost an unbuffered write each in the hot path: off unless JSP_NET_TICK_LOG=1 (the two-copy test
 // compares them, build/bench/iterate.py turns it on). JSP_NET_CLOCK_DIAG=1: count which threads read the guest clock (printed at the end of a match).
@@ -367,6 +368,9 @@ struct State {
     // re-armed match waits until that fight is gone (boundary) before the fight hash may anchor again. last_end_ok: the last end was a normal one (end_with).
     uint32_t match_k = 0; std::atomic<uint32_t> match_jump{0}; uint64_t beacon_next = 0;
     bool fresh_gate = false, last_end_ok = false;
+    // FIX (review of the upstream merge): the handshake Cancel for a frame clock stall went to the peer (pump_tick or the boundary, whichever first);
+    // cleared by start_session (jsr::stall_cancel_due)
+    std::atomic<bool> stall_told{false};
     // ENHANCEMENT (post-game / pick, JSP_ROLLBACK_PICK=1): the prompt and the pick round of the open link (jsp_net_pick_flow.h), under the pump mutex. pick_link:
     // this link was opened for a native room (conn_open; only those get the prompt). pk_*: what the prompt / picker layer draws (main thread, redraw).
     // ENHANCEMENT (after-match menu art): pk is the menu in the game's own look (jsp_pick_skin.h); pk_open_ms starts its fade-in, pk_pic / pk_band_pic
@@ -736,7 +740,7 @@ void perf_log()
 }
 
 uint64_t rz_rejected() { if (auto* d = dynamic_cast<DirectRendezvous*>(g.rz.get())) return d->rejected_hello; return g.rrz ? g.rrz->rejected_members : 0; }
-// FIX (rollback determinism, JSP_AUDIO_TICKLOCK=0 turns it off): tick-locked audio (patch 3005). The game's sound library advances on the audio device's
+// FIX (rollback determinism, JSP_AUDIO_TICKLOCK=0 turns it off, only with JSP_ROLLBACK_ALLOW_DEBUG=1): tick-locked audio (patch 3005). The game's sound library advances on the audio device's
 // clock, and the game acts on it (a voice line that ends starts the next sound; the pre-fight intro camera waits for one): two PCs did that on ticks 1-4 apart
 // (two-copy tests: the playback count at 0x0094DEC4 at ticks 969-1031, then the intro camera at tick 1068). In a match the audio advances 6.25 blocks
 // (1/30 s) per tick, and the next tick waits until the game's audio thread took them; a rollback moves the audio back with the tick, re-runs are muted.
@@ -777,7 +781,7 @@ void audio_lock_end()
     ps3_audio_lock_set_target(-1); g_ps3_audio_lock_mute = 0; g_ps3_audio_lock_tick_end = -1;
     std::fprintf(stderr, "[net] audio lock ended: %llu waits, mean %.2f ms, %llu timeouts\n", (unsigned long long)g_audio_waits, g_audio_waits ? g_audio_wait_ms / g_audio_waits : 0.0, (unsigned long long)g_audio_timeouts);
 }
-// FIX (rollback determinism, JSP_NET_GUEST_CLOCK=0 turns it off): the game's main thread reads a clock that advances with the game tick (patch 3006).
+// FIX (rollback determinism, JSP_NET_GUEST_CLOCK=0 turns it off, only with JSP_ROLLBACK_ALLOW_DEBUG=1): the game's main thread reads a clock that advances with the game tick (patch 3006).
 // The guest reads the timebase (mftb, 129 sites) and sys_time_get_system_time, both the PC's clock; with the audio locked, the pre-fight intro camera
 // still started on different ticks on two copies (tick 879). In a match the main thread's clock is the session start time + 1/30 s per tick + 1 us per read
 // within the tick (time still moves for a loop that waits on it); a rollback re-run reads the same times. Other threads keep the real clock.
@@ -815,7 +819,7 @@ void print_clock_readers()
         r.tid.store(0); r.n.store(0);
     }
 }
-// FIX (rollback determinism, JSP_NET_CRI_LOCK=0 turns it off): the sound library's server thread (guest "CRI Server Manager", tid 17) is the only other thread
+// FIX (rollback determinism, JSP_NET_CRI_LOCK=0 turns it off, only with JSP_ROLLBACK_ALLOW_DEBUG=1): the sound library's server thread (guest "CRI Server Manager", tid 17) is the only other thread
 // that reads the clock in a match (13,000 reads in a fight, the main thread 2,000-3,000): it sleeps (sys_timer_usleep from 0x004D4F2C), reads the time, runs the
 // library's timers (voice cues; the fight's idle camera cut waits on one), and sleeps again, on the PC's clock. Two copies started that camera cut 23-25 ticks
 // apart with every input equal. In a match its sleep waits for the game instead (patch 3006, g_ps3_usleep_hook): at every tick boundary the game releases
@@ -953,7 +957,7 @@ void guest_clock_end()
     g_vc_tid.store(0);
     std::fprintf(stderr, "[net] game clock back to the PC clock: %llu main-thread reads in the match\n", (unsigned long long)g_vc_total_reads);
 }
-// FIX (rollback determinism, JSP_NET_THREAD_REGS=0 turns it off): a rollback restores guest memory, not the registers of the helper threads. A thread parked
+// FIX (rollback determinism, JSP_NET_THREAD_REGS=0 turns it off, only with JSP_ROLLBACK_ALLOW_DEBUG=1): a rollback restores guest memory, not the registers of the helper threads. A thread parked
 // in a wait loop keeps loop values in registers (the sound server's last time and counters): after a rollback it went on with the values of the undone
 // timeline, so its timers came out differently with each PC's own rollback history (camera cut 2-8 ticks apart, the copies at 452 and 310 rollbacks). At
 // every save the registers of each helper thread parked in an HLE wait are copied (patch 3006, ps3_ppu_thread_ctx); a rollback writes them back to every
@@ -1385,6 +1389,14 @@ void pump_tick(uint64_t t)
                          (unsigned long long)(jspf::kFreezeMs / 1000));
     }
     if (g.phase.load() == Phase::Off || g.m2_ended.load()) return;   // once ended nothing more is logged or driven (no 10 lines a second after a refusal)
+    // FIX (review of the upstream merge, finding 2): the keepalive worker ended the session on the frame clock's failure (jsp_host_abort.h) but only
+    // disconnected; tell the peer why at once (handshake Cancel, SessionFailed), as the old pump watchdog did. This tick runs under the pump mutex
+    // (M2Pump), so the handshake objects are called directly, not through the main thread's helper (which takes that mutex).
+    if (jsr::stall_cancel_due(g.phase.load() == Phase::Running, g.bench != 0, g.sess.failed(), jsp_stepper_lockstep_failed() != 0, g.stall_told.load()) &&
+        g.plan_ready && !g.stall_told.exchange(true)) {
+        std::fprintf(stderr, "[net] the frame clock failed and the session ended on it: the pump thread tells the other PC (handshake Cancel)\n");
+        if (g.host && g.mh) g.mh->cancel(jpsm::Reason::SessionFailed); else if (!g.host && g.mc) g.mc->abort(jpsm::Reason::SessionFailed);
+    }
     if (g.rp) g.rp->pump();   // re-psn: from the very first tick, BEFORE the startup-evidence wait (up to 240 s): the server drops a client that does not poll for 90 s (heartbeat inside psnr_poll); this thread is the only one that calls the psnr client
     if (!g.evidence_ready.load()) {   // the handshake belongs after boot: Startup-field evidence (renderer pipe state, installed render60 mode) must exist when a proposal is checked
         uint64_t& first = g.ev_first; uint64_t& next = g.ev_next;   // per connection (conn_close resets them)
@@ -1973,6 +1985,7 @@ void start_session(ppu_context* c)
     }
     { std::lock_guard<std::mutex> lk(g.pump.mutex()); if (g.host) g.mh->handover(); else g.mc->handover(); }   // the rollback session owns liveness from here
     g.fight_seen = false; g.hud_mark = 0;
+    g.stall_told = false;   // FIX (review of the upstream merge): the stall's handshake Cancel, per match
     g_ko_track = 1;   // ENHANCEMENT (online match end): the KO counters are found even with the default KO count (jsp_fight_ko_winner, GameGlue::confirmed)
     g.phase = Phase::Running; g.last_run_ms = GetTickCount64(); g.started_ms = g.last_run_ms;
     log("session started", std::string(start_at_anchor() ? "at the camera anchor, " : "at the fight scene, ") + "base tick " + std::to_string(g.done_now) + " slots " + std::to_string(g.plan.local_first) + " of " + std::to_string(g.plan.total_players));
@@ -2289,7 +2302,7 @@ void boundary(ppu_context* c)
     // FIX (frame clock stall): the lockstep clock gave up on the guest (no vblank taken for 60 s); end_with's jsp_stepper_lockstep(0) clears the flag.
     // FIX (review of PR 248): checked before the session failure, because the session's keepalive worker may have ended the session on it already (the host
     // abort request, jsp_host_abort.h: the peer saw the disconnect there); the handshake Cancel names the reason to the peer once this boundary runs.
-    if (jsp_stepper_lockstep_failed()) { g.sess.abort("frame clock stalled"); send_failure_cancel(); end_with("Match ended: the game stopped taking vblanks"); return; }
+    if (jsp_stepper_lockstep_failed()) { g.sess.abort("frame clock stalled"); if (!g.stall_told.exchange(true)) send_failure_cancel(); end_with("Match ended: the game stopped taking vblanks"); return; }
     if (g.sess.failed()) { send_failure_cancel(); end_with("Rollback session ended: " + g.sess.failure()); return; }
     // FIX (a peer that never reaches the fight): handover() switched the handshake's silence checks off, so a peer that never reaches its fight left this PC on "Connecting to
     // opponent..." for good. GekkoNet's own disconnect timer only runs once the session is synchronized; until then this deadline ends the match.

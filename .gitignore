@@ -202,6 +202,8 @@ __pycache__/
 !/installer/tools/menu_lang_test.sh
 !/installer/tools/train_readout_test.cpp
 !/installer/tools/train_readout_test.sh
+!/installer/tools/feature_gate_test.cpp
+!/installer/tools/feature_gate_test.sh
 !/installer/tools/settings_test.cpp
 !/installer/tools/settings_test.sh
 !/installer/tools/port_overlay_test.c
