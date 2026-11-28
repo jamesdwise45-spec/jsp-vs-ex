@@ -53,6 +53,14 @@ extern "C" int jsp_pick_submit(unsigned, unsigned, int, int) { return 0; }
 extern "C" int jsp_net_mesh_players(void) { return 0; }   // ENHANCEMENT (4-player online)
 extern "C" uint32_t jsp_net_build_word(void) { return 0; }   // ENHANCEMENT (online menus, room tag 7943): no rollback build word here
 extern "C" int jsp_net_native_rollback(void) { return 0; }
+// ENHANCEMENT (test14, online 1 vs 1): no rollback link in this build, so never 1 vs 1 and no start block
+#include "jsp_net_1v1.h"
+extern "C" int jsp_online_1v1_applied(void) { return 0; }
+extern "C" int jsp_online_1v1_block_start(void) { return 0; }
+extern "C" int jsp_online_1v1_block_kind(void) { return 0; }
+extern "C" int jsp_online_1v1_role(void) { return 0; }
+extern "C" int jsp_online_1v1_room_mode(void) { return 2; }
+extern "C" int jsp_online_1v1_fight_mode(void) { return 2; }
 #else
 
 #include <atomic>
@@ -113,6 +121,7 @@ static_assert(jspf::kTagPostgame == jspnet::kLinkTagPostgame && jspf::kTagPick =
 #include "jsp_thread_bit.h"   // jtb::thread_bit: guest thread id 1..64 -> mask bit t - 1 (helper-thread register save / restore)
 #include "jsp_rb_guard.h"     // FIX (test13): NULL-call loop count, desync-first order, register write-back skips, loader boundary wait (pure, host-tested)
 #include "jsp_fs_idle.h"     // FIX (test14): the sound barrier's exact idle test, its causes and the middle-wait switch (pure, host-tested)
+#include "jsp_net_1v1.h"      // ENHANCEMENT (test14): online 1 vs 1, the host-decides agreement on the link and its start block (pure, host-tested)
 
 extern "C" {
 int jsp_online_repsn_identity(char* server, int sn, char* name, int nn, char* comm, int cn, int* report_rtt);   // jsp_online.cpp: repsn.ini even with enabled=0
@@ -151,6 +160,9 @@ extern void (*g_cellpad_filter)(uint32_t port_no, uint16_t* buttons, uint16_t* l
 unsigned long long jsp_native_room_seen_ms(void);   // jsp_net_native.cpp (ENHANCEMENT, post-game / pick): when a room-page update last ran (0 = never)
 unsigned long long jsp_native_loading_seen_ms(void);   // jsp_net_native.cpp (FIX, mapping run U4): when the online loading scene last ran (0 = never)
 unsigned long long jsp_native_page_seen_ms(void);   // jsp_net_native.cpp (ENHANCEMENT, JSP_PICK_NATIVE_SELECT=1): when the Battle settings page last ran (0 = never)
+int jsp_native_1v1_on(void);                        // jsp_net_native.cpp (ENHANCEMENT, test14 online 1 vs 1): JSP_ONLINE_1V1 not 0 and the game's own online on
+int jsp_native_1v1_built(unsigned* seq);           // jsp_net_native.cpp: the last build's outcome (1 = 1 vs 1) and the build count
+unsigned long long jsp_native_1v1_held_ms(void);   // jsp_net_native.cpp: the last Cross the start gate held (0 = none)
 uint32_t cellGcm_flip_request_count(void);   // toolkit (FIX pick7, the freeze owner while the after-match menu is up): flips the game requested
 void jsp_sound_preload_install(void);        // jsp_sound_preload.cpp (FIX, test8 sound-barrier hitches): the sound archive held in RAM (JSP_SOUND_PRELOAD_MB)
 void jsp_sound_preload_fight_start(void);    // jsp_sound_preload.cpp: each session start, how much is still in RAM; the rest read again
@@ -598,6 +610,33 @@ bool pick_multi_on() { static int v = -1; if (v < 0) { char b[8] = {}; v = jsp_s
 // FIX (test11 field, room 77): JSP_PICK_QUIT_TELL (default 1): a window closed at the after-match menu tells the other PCs at once (jsp_net_quitting); 0 = as before
 bool pick_quit_tell_on() { static int v = -1; if (v < 0) { char b[8] = {}; v = jsp_setting_get("JSP_PICK_QUIT_TELL", b, sizeof b) && b[0] == '0' && !b[1] ? 0 : 1; } return v == 1; }
 std::atomic<int> g_pick_active{0};   // jsp_pick_active(): a pair is applied at the coming build (read on guest threads; written by pick_frame)
+// ENHANCEMENT (test14, online 1 vs 1; jsp_net_1v1.h): JSP_ONLINE_1V1 (this PC's switch, default on) and JSP_ONLINE_MODE (the host's offer, default 2v2),
+// both read once per link when it is planned. g_one (pump mutex): the agreement of the open link; g_one_link: the link is a 2-player Friendly Match
+// native-room link (the only fights the builder hooks change; a room seen as Ranked is left out). Lock-free mirrors for the game and guest threads
+// (FIX review 2, 4: refreshed under the pump mutex right after every change, not one pump tick later): g_one_mode / g_one_until (the mode this PC
+// would build now and when a 1 vs 1 of it ends by itself), g_one_block (the link's own start block), g_one_cool (the cooldown deadline),
+// g_one_plan_block (FIX review 1c: a host that will offer 1 vs 1 while its link is still being planned), g_one_role (the last link's role),
+// g_one_offer_now (the open link's fixed offer for the room tag, -1 = none). g_one_giveup_room (main thread): the native room where the host's
+// start waited kGiveUpMs; its next links offer 2 vs 2.
+bool one_on() { return jsp_native_1v1_on() != 0; }   // jsp_net_native.cpp: read once at start, the same switch its builder hooks and start gate use
+jsp1::Mode one_offer() { if (!one_on()) return jsp1::TWO; char m[16] = {}; jsp_setting_get(jsp1::kModeKey, m, sizeof m); return jsp1::mode_from(m); }
+jsp1::ModeLink g_one;
+bool g_one_link = false;
+int g_one_said = -1;   // the last logged applied mode of the link (pump thread)
+unsigned g_one_seq = 0;   // the native build count this link last reported (pump thread)
+jsp1::Mode g_one_link_offer = jsp1::TWO;
+std::atomic<int> g_one_block{0}, g_one_mode{0}, g_one_plan_block{0}, g_one_role{0}, g_one_offer_now{-1};
+std::atomic<unsigned long long> g_one_cool{0}, g_one_until{0};
+uint64_t g_one_giveup_room = 0;
+jsp1::BlockTimer g_one_bt;
+// Pump mutex held (or the pump thread stopped): the mirrors from g_one now.
+void one_mirror(uint64_t t)
+{
+    g_one_mode = (int)g_one.applied(t);
+    g_one_until = g_one.applied_until(t);
+    g_one_block = g_one.link_block(t) ? 1 : 0;
+    g_one_cool = g_one.cool_until();
+}
 // ENHANCEMENT (4-player online, JSP_ROLLBACK_MAX_PLAYERS = 2..4, default 2 = two players only): with 3-4 peers in the plan the input delay and the ping counter
 // follow the WORST link (this PC's inputs must reach every other PC in time; with 2 peers that is the one remote, as before): the rule reads the worst
 // connected remote's average, jitter, last round trip and count together (SessionStats::worst_*, jpdr::worst_of: the largest average + 2 x jitter), with
@@ -1575,6 +1614,26 @@ void menu_send(const uint8_t* b, size_t n) { for (int i = 0; i < g.menu_nto; i++
 // ---- the pump thread: rendezvous, handshake objects, handshake driving (everything under the pump mutex) ----------------------------------------------------------
 void pump_tick(uint64_t t)
 {
+    // ENHANCEMENT (test14, online 1 vs 1): before the ended-match return below (the room between matches is where the next build happens)
+    if (g.phase.load() != Phase::Off && g.link && g_one.is_open() && !g.plan.remotes.empty()) {
+        const uint8_t to = g.plan.remotes[0].peer;
+        // FIX (review 2, 4): nothing of the agreement is sent while a rollback match runs (a pending ack or offer goes once it is over)
+        const bool quiet = g.phase.load() == Phase::Running;
+        jsp1::Msg m;
+        if (!quiet && g_one.take(t, &m)) { uint8_t b[1 + jsp1::kMsgLen]; b[0] = jsp1::kTag; jsp1::encode(m, b + 1); g.link->send(to, b, sizeof b); }
+        // FIX (review 1, the required check): every build on this link is reported, labelled with the link's match number (FIX review 2, 2: a build
+        // before the next match is armed is relabelled there, match_arm)
+        unsigned seq = 0; const int bm = jsp_native_1v1_built(&seq);
+        if (seq != g_one_seq) {
+            g_one_seq = seq; g_one.set_built(g.match_k, (jsp1::Mode)bm, t);
+            std::fprintf(stderr, "[net] 1v1: built %s for match %u (reported to the other PC until the session start)\n", jsp1::mode_text((jsp1::Mode)bm), (unsigned)g.match_k);
+        }
+        jsp1::Report rp;
+        if (!quiet && g_one.take_report(t, &rp)) { uint8_t b[1 + jsp1::kReportLen]; b[0] = jsp1::kTag; jsp1::encode_report(rp, b + 1); g.link->send(to, b, sizeof b); }
+        one_mirror(t);
+        const int a = (int)g_one.applied(t);
+        if (a != g_one_said) { g_one_said = a; std::fprintf(stderr, "[net] 1v1: a fight started now on this link would be %s on this PC\n", jsp1::mode_text((jsp1::Mode)a)); }
+    }
     // ENHANCEMENT (post-game / pick): before the ended-match return below (the prompt runs after the match); 2 players: the one remote, peer 1 from the host,
     // peer 0 from the client. ENHANCEMENT (test13, JSP_ROLLBACK_PICK_MULTI=1): 3-4 players: every remote peer of the plan (menu_send)
     if (g.phase.load() != Phase::Off && g.link && g.flow.is_open()) {
@@ -1654,6 +1713,18 @@ void pump_tick(uint64_t t)
             if (g.mc->join(g.plan.session_id, 0, t) != jpsm::Reason::None) { pump_fail("settings handshake: cannot join"); return; }
         }
         g.plan_ready = true;
+        // ENHANCEMENT (test14, online 1 vs 1): 2-player native-room links; the host offers JSP_ONLINE_MODE (read now, kept for the link), the joiner acks
+        if (g_one_link && g.plan.total_players == 2 && !g.plan.remotes.empty()) {
+            const bool on = one_on();
+            g_one.open(jspk::session_tag(g.plan.session_id), g.host, on, t);
+            if (g.host) g_one.set_choice(g_one_link_offer);
+            g_one_said = -1;
+            jsp_native_1v1_built(&g_one_seq);   // a build before this link is not this link's
+            one_mirror(t); g_one_plan_block = 0;   // FIX (review 2): the block is right from this moment, not one pump tick later
+            std::fprintf(stderr, "[net] 1v1: %s, this PC's JSP_ONLINE_1V1 %s%s\n", g.host ? "host" : "joiner", on ? "on" : "off (always 2 vs 2)",
+                         g.host ? (g_one.choice() == jsp1::ONE ? "; offering 1 vs 1 (JSP_ONLINE_MODE=1v1): the start waits for the other PC's answer" : "; offering 2 vs 2") : "; the host decides");
+        }
+        else g_one_plan_block = 0;   // a 3-4 player plan: no 1 vs 1
         if (g.pick_link) {   // ENHANCEMENT (post-game / pick): player index = peer id (host 0), battle slot of each (its room record index)
             // ENHANCEMENT (test13, JSP_ROLLBACK_PICK_MULTI=1): jspm4::menu_seats. 2 players: test12's mapping (me = host ? 0 : 1, the one remote at me ^ 1).
             // 3-4 players: me = local_peer, slots[peer] = each peer's first slot (peer and slot differ: "slot 2 peer 1"), every remote peer gets each message.
@@ -1746,6 +1817,8 @@ bool match_arm(uint32_t k)
         g.mh.reset(); g.mc.reset();
         g.match_k = k; g.beacon_next = 0; g.propose_tries = 0; g.hs_last = -2;
         g.m2_started = false;
+        // FIX (review 2, 2): a build no session start has used yet is this match's (the pick's quick READY can build before this arm)
+        if (g_one.relabel(k, now_ms())) std::fprintf(stderr, "[net] 1v1: the last build is match %u's (it came before the match was armed): reported again\n", (unsigned)k);
         { std::lock_guard<std::mutex> tl(g.txt_mu); g.m2_text.clear(); g.m2_quiet = false; }
         g.m2_ended = false;
         const uint64_t sid = match_session_id(g.plan.session_id, k), t = now_ms();
@@ -2145,6 +2218,17 @@ void start_session(ppu_context* c)
                 g_nat_replan_next();
             }
         }
+        // ENHANCEMENT (test14, online 1 vs 1; FIX review 1, required): this PC's build against the other PC's report of the same match. Different, or a
+        // 1 vs 1 build the other PC did not confirm: refused here, and the handshake Cancel below refuses it on the other PC too.
+        if (why.empty()) {
+            bool open = false, have = false; jsp1::Mode own = jsp_native_1v1_built(nullptr) ? jsp1::ONE : jsp1::TWO, peer = jsp1::TWO;
+            { std::lock_guard<std::mutex> lk(g.pump.mutex()); open = g_one.is_open(); if (open) { jsp1::Mode o; if (g_one.own_built(g.match_k, &o)) own = o; have = g_one.peer_built(g.match_k, &peer); g_one.mark_started(); } }
+            if (open) {
+                const char* r = jsp1::start_check(own, have, peer);
+                std::fprintf(stderr, "[net] 1v1 check, match %u: built %s here, %s there: %s\n", (unsigned)g.match_k, jsp1::mode_text(own), have ? jsp1::mode_text(peer) : "no report", r ? "REFUSED" : "ok");
+                if (r) why = r;
+            }
+        }
         // FIX (swapped controls, testers on 0.7.0-test1): the builder numbers the fighters' net slots in team placement order, not record order, so each
         // net slot is mapped to its owner's rollback slot (room record) for the pad take, and this PC's own fighter must come out on this PC's slot.
         if (why.empty()) {
@@ -2156,6 +2240,7 @@ void start_session(ppu_context* c)
         }
     }
     jsp_native_fight_set_humans(humans);
+    if (!why.empty()) { std::lock_guard<std::mutex> lk(g.pump.mutex()); g_one.mark_started(); }   // FIX (review 2, 4): no build report after a start, refused or not
     if (why.empty()) {   // FIX (review of PR 248): 3 vs 3 is refused (jsp_net_team_rule.h: its in-fight hooks are not rollback-safe); an unreadable team size goes on, logged
         const jptr::Teams tm = jptr::classify([](uint32_t ea) { return vm_read32(ea); });
         if (tm == jptr::Teams::ThreeVsThree) why = jptr::kRefusal;
@@ -2800,12 +2885,31 @@ bool conn_open(const Conn& c, std::string* why, jpno::Refusal* code)
     } else g.rz.reset(g.host ? new DirectRendezvous(g.mux, *g.hub, 1, random_session_id()) : new DirectRendezvous(g.mux, *g.hub, 1, g.join));
     g.link.reset(new M2LinkT<jpsm::Transport>(g.mux));
     g.flow.close(); g.menu_nto = 0; g.pick_link = c.pair && pick_on();   // ENHANCEMENT (post-game / pick): native-room links only (the prompt drives the game's own room)
+    // ENHANCEMENT (test14, online 1 vs 1): 2-player Friendly Match native-room links only (not a room seen as Ranked: lane J's rules, or its last scene
+    // evidence when detection is log-only). The offer is fixed for the link; a room where the host's start waited too long plays 2 vs 2 (review 3).
+    g_one_link = c.pair != 0 && c.players == 2 && !g_rk.link && !(g_rk_ranked_ms.load() && g_rk_ranked_ms.load() > g_rk_friendly_ms.load());
+    g_one_link_offer = g_one_link && c.pair != g_one_giveup_room ? one_offer() : jsp1::TWO;
+    g_one_role = g_one_link ? (c.host ? 1 : 2) : g_one_role.load();
+    g_one_offer_now = g_one_link && c.host ? (g_one_link_offer == jsp1::ONE ? 1 : 2) : -1;
+    g_one_plan_block = g_one_link && c.host && g_one_link_offer == jsp1::ONE ? 1 : 0;   // FIX (review 1c): until the plan opens the agreement
     g.phase = Phase::Handshake;
     if (c.repsn) std::fprintf(stderr, "[net] re-psn: %s a room on %s:%u as %s (relay %s), local UDP port %u%s\n", g.host ? "creating" : "joining", rid.host.c_str(), (unsigned)rid.port, rid.name.c_str(), c.relay ? "allowed" : "not allowed", (unsigned)g.mux.local_port(),
                               c.pair ? (" (paired with the game's room " + std::to_string((unsigned long long)c.pair) + ", comm id " + rid.comm_id + ")").c_str() : "");
     else std::fprintf(stderr, "[net] listening/joining: %s, local UDP port %u\n", g.host ? "host" : to_string(g.join).c_str(), (unsigned)g.mux.local_port());
     g.pump.start(g.mux, *g.link,
         [](uint8_t peer, const uint8_t* d, size_t n, uint64_t ms) {   // runs on the pump thread under its mutex
+            if (n && d[0] == jsp1::kTag) {   // ENHANCEMENT (test14, online 1 vs 1): the mode messages, of this link's other PC only
+                if (g_one.is_open() && !g.plan.remotes.empty() && peer == g.plan.remotes[0].peer) {
+                    if (n == 1 + jsp1::kMsgLen) {
+                        const bool had = g_one.host() ? g_one.acked_rev() != 0 : g_one.held_rev() != 0;
+                        if (g_one.receive_bytes(d + 1, n - 1, ms) && !had)
+                            std::fprintf(stderr, "[net] 1v1: first %s from the other PC (%s)\n", g_one.host() ? "answer" : "offer",
+                                         g_one.host() ? (g_one.peer_off() ? "its JSP_ONLINE_1V1 is off: 2 vs 2" : jsp1::mode_text(g_one.applied(ms))) : jsp1::mode_text(g_one.held_mode()));
+                    } else if (n == 1 + jsp1::kReportLen) g_one.receive_report_bytes(d + 1, n - 1);
+                    one_mirror(ms);
+                }
+                return;
+            }
             if (g.flow.route(peer, d, n, ms)) {   // ENHANCEMENT (post-game / pick): a 'P' / 'C' message of that peer (before match_peek: it belongs to the match that ended)
                 if (!g.flow.is_open() && g.flow.off_hellos() == 1)   // FIX (pick7): the other PC asks for the menu, this one runs none (once per link)
                     std::fprintf(stderr, "[net] postgame: the other PC has JSP_ROLLBACK_PICK=1, %s: the after-match menu stays off on both PCs for this link\n",
@@ -2837,7 +2941,14 @@ void conn_close()
     g.pump.stop();                    // joins the pump thread: nothing touches the handshake objects, the rendezvous or the re-psn client after this
     g.ev.clear();                     // a settings layer still installed (closed mid-handshake) is removed; restored() tells the settings reader
     g.mh.reset(); g.mc.reset();
-    { std::lock_guard<std::mutex> lk(g.pump.mutex()); g.link.reset(); g.flow.close(); g.menu_nto = 0; }   // FIX (test13 review 4): jsp_net_quitting (main thread) reads them under it
+    { std::lock_guard<std::mutex> lk(g.pump.mutex()); g.link.reset(); g.flow.close(); g.menu_nto = 0;   // FIX (test13 review 4): jsp_net_quitting (main thread) reads them under it
+      // ENHANCEMENT (test14, online 1 vs 1): the agreement goes with the link; a host that offered 1 vs 1 keeps its start blocked for the cooldown
+      if (g_one.is_open()) {
+          const uint64_t t = now_ms();
+          g_one.close(t); one_mirror(t);   // both keep the agreed mode kHoldMs (jsp1::ModeLink::close)
+          if (g_one.cool_until() > t) std::fprintf(stderr, "[net] 1v1: link closed: the host's start waits %llu s (the other PC may still hold 1 vs 1)\n", (unsigned long long)(jsp1::kCooldownMs / 1000));
+      }
+      g_one_block = 0; g_one_plan_block = 0; g_one_offer_now = -1; g_one_link = false; }
     g.rz.reset(); g.rrz = nullptr;    // the rendezvous uses the re-psn client and the hub: first
     g.rp.reset();                     // leaves the room, closes the server connection, takes its hooks off the mux
     g.hub.reset();
@@ -2906,6 +3017,31 @@ void native_close(const char* why)
     g_nat.link = false; g_nat.room = 0; g_nat.away_since = 0; g_nat.rearm_at = 0;
     jsp_net_lobby_close();   // tells the other player (the session's disconnect, or a handshake Cancel / leave) and closes everything
 }
+// ENHANCEMENT (test14, online 1 vs 1; FIX review 3): the host's wait on screen and its limit. While the start is blocked and the gate held a Cross in
+// this wait: the message line says so (the cooldown has its own line); after kGiveUpMs of that the link is closed and the room plays 2 vs 2 (its
+// next links offer 2 vs 2; the cooldown of the closed link still runs). Main thread (native_poll).
+const char* const kOneWaitText = "1 vs 1: waiting for the other player to confirm...";
+const char* const kOneCoolText = "1 vs 1: the link was closed, the fight can start in a few seconds";
+const char* const kOneGaveText = "1 vs 1 was not confirmed: this room plays 2 vs 2";
+void one_poll(uint64_t now)
+{
+    static uint64_t wait_since = 0, gave_until = 0;
+    if (gave_until) { if (now < gave_until) return; gave_until = 0; if (g.shown == kOneGaveText) show(""); }
+    const bool wait = g_one_block.load() || g_one_plan_block.load();
+    const bool cool = now_ms() < g_one_cool.load();   // FIX (review 2, 6): the cooldown's own clock (jspnet's); `now` is GetTickCount64, as the gate's held time
+    if (!wait) wait_since = 0; else if (!wait_since) wait_since = now;
+    const unsigned long long held = jsp_native_1v1_held_ms();
+    const bool pressed = (wait || cool) && held && now - held < 10000 && (!wait || held >= wait_since);
+    if (g_one_bt.step(wait && held >= wait_since && wait_since, now) && g_nat.link) {
+        g_one_giveup_room = g_nat.room;
+        std::fprintf(stderr, "[net] 1v1: the start waited %llu s for the other PC: this room plays 2 vs 2 now\n", (unsigned long long)(jsp1::kGiveUpMs / 1000));
+        native_close("1 vs 1: no answer from the other PC");
+        show(kOneGaveText); gave_until = now + 8000;
+        return;
+    }
+    if (pressed) show(wait ? kOneWaitText : kOneCoolText);
+    else if (g.shown == kOneWaitText || g.shown == kOneCoolText) show("");
+}
 void native_open(uint64_t room, bool owner, int players, int claim, const std::vector<std::string>& expect)
 {
     Conn c; c.repsn = true; c.host = owner; c.pair = room;
@@ -2973,6 +3109,7 @@ void native_poll()
     const uint64_t now = GetTickCount64();
     if (now < g_nat.next_poll) return;
     g_nat.next_poll = now + 100;
+    one_poll(now);   // ENHANCEMENT (test14, online 1 vs 1): the host's wait notice and its give-up
     if (g_vmsg_until && (now >= g_vmsg_until || g_hud_idle == 0)) { g_vmsg_until = 0; if (g.shown == g_vmsg) show(""); }   // the version mismatch line: until the fight or its time
     uint64_t room = 0; int members = 0, max = 0, own = 0; char peer[64] = {};
     const int st = ps3_np_matching2_room(&room, &members, &max, &own, peer, (int)sizeof peer);
@@ -3700,6 +3837,24 @@ extern "C" int jsp_pick_pair(jspf::PairOut* out)
 }
 // 1 while a pair is active (versus_apply stays out of the teams then). A plain atomic read: versus_apply runs on every room / loading scene update.
 extern "C" int jsp_pick_active(void) { return g_pick_active.load(); }
+// ---- ENHANCEMENT (test14, online 1 vs 1; jsp_net_1v1.h): for jsp_net_native.cpp (the builder hooks, the start gate) and lane G's room tag ----
+// The agreed mode of the open link (0 / 1). The builder runs on a guest thread: under the pump mutex, as jsp_pick_pair.
+// FIX (review 4): lock-free (the mirrors), so an online build at the defaults takes no pump mutex. A 1 vs 1 that ends by itself (the joiner's hold) ends here too.
+extern "C" int jsp_online_1v1_applied(void)
+{
+    if (g_one_mode.load() != (int)jsp1::ONE) return 0;
+    const unsigned long long u = g_one_until.load();
+    return !u || now_ms() < u ? 1 : 0;
+}
+extern "C" int jsp_online_1v1_fight_mode(void) { return jsp_online_1v1_applied() ? 1 : 2; }
+// The host's start must wait (atomics only: the pad gate runs on every pad read).
+extern "C" int jsp_online_1v1_block_start(void) { return g_one_block.load() || g_one_plan_block.load() || now_ms() < g_one_cool.load() ? 1 : 0; }
+// FIX (review 2, 1): which block. 2 (the cooldown, or a 1 vs 1 link still planning: no link could check the fight) holds every Cross; 1 (the open
+// link's own wait: both links are open and the start check refuses a mismatch on both PCs) lets the Leave-room box's Cross through.
+extern "C" int jsp_online_1v1_block_kind(void) { return g_one_plan_block.load() || now_ms() < g_one_cool.load() ? 2 : g_one_block.load() ? 1 : 0; }
+extern "C" int jsp_online_1v1_role(void) { return g_one_role.load(); }
+// FIX (review 5): what this PC offers as host: the open link's fixed offer, else JSP_ONLINE_1V1 / JSP_ONLINE_MODE now (no link yet). 1 = 1 vs 1, 2 = 2 vs 2.
+extern "C" int jsp_online_1v1_room_mode(void) { const int o = g_one_offer_now.load(); return o > 0 ? o : one_offer() == jsp1::ONE ? 1 : 2; }
 // FIX (pick8 in-game run s1a, test path only): the drive's press pick_pad adds to port 0 right now (0: none), for the AUTO_ONLINE autopilot's pad
 // filter, which pick_pad calls after its own decision (jspd::autopilot_pad). Any thread.
 extern "C" int jsp_pick_pressing(void)

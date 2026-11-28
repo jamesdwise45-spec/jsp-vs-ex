@@ -32,6 +32,7 @@ posix   | installer/tools/online_settings_test.sh
 posix   | installer/tools/port_menu_test.sh
 posix   | installer/tools/net_online_test.sh
 posix   | installer/tools/net_postgame_test.sh
+posix   | installer/tools/net_1v1_test.sh
 posix   | installer/tools/net_pick_test.sh
 posix   | installer/tools/net_pick_flow_test.sh
 posix   | installer/tools/net_pick_drive_test.sh
@@ -119,6 +120,7 @@ exclude | installer/tools/online_settings_test.cpp | compiled and run by online_
 exclude | installer/tools/port_menu_test.cpp | compiled and run by port_menu_test.sh
 exclude | installer/tools/net_online_test.cpp | compiled and run by net_online_test.sh
 exclude | installer/tools/net_postgame_test.cpp | compiled and run by net_postgame_test.sh
+exclude | installer/tools/net_1v1_test.cpp | compiled and run by net_1v1_test.sh
 exclude | installer/tools/net_pick_test.cpp | compiled and run by net_pick_test.sh
 exclude | installer/tools/net_pick_flow_test.cpp | compiled and run by net_pick_flow_test.sh
 exclude | installer/tools/net_pick_drive_test.cpp | compiled and run by net_pick_drive_test.sh
