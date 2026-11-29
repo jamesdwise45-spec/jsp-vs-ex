@@ -115,6 +115,7 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "ANISO", "video: presentation only" }, { "SHARPEN", "video: presentation only" },
     { "DOWNSAMPLE", "video: presentation only (toolkit 8001, present-time filter)" },
     { "GRADE", "video: presentation only (toolkit 8003, colour grade; GRADE_EXPOSURE/CONTRAST/SATURATION/WARMTH)" },
+    { "BLOOM", "video: presentation only (toolkit 8004, present-time glow; BLOOM_STRENGTH/THRESHOLD)" },
     { "MODEL_PREVIEW", "video: presentation only (off in a rollback run)" },
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
     { "BOOST_OFF_ON_EXIT", "machine power plan" }, { "CPU_BOOST", "machine power plan" },
