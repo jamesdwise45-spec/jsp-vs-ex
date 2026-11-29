@@ -221,112 +221,33 @@ void say_places(const char* what)
 bool hints_on() { static const bool v = envi("TRAIN_HINTS", 1) != 0; return v; }
 bool g_hint_up = false;   /* the line is on the layer (alone or with a toast) */
 
-/* The game's own button pictures (the same pictures the Port Settings page uses). The menus' button bar gets them from the text system, which is not drawn in a fight, so the pictures
- * themselves are read: 35 pictures of 64 x 64, four bytes a pixel (A R G B) in Z order, 0x4000 bytes each, one after the
- * other in video memory: SELECT (two pictures side by side), START (two), Circle, Square, Triangle, Cross, L1, L2,
- * L stick, R1, R2, R stick, the sticks' directions, the d-pad, L3, R3 (Measured:
- * the first at 0xC00CF800; they are there from the start of the game, also in a fight). They are found by a
- * fingerprint of the Cross picture (numbers taken from that dump; no picture is carried in the port): first at the
- * place measured, else by a search of the first 4 MB of video memory in 0x800 steps. Not found: the line shows the
- * buttons' names instead. TRAIN_ICONS=0: names. */
-const uint32_t kIconBytes = 0x4000u;
-enum { IC_SELECT = 0, IC_CIRCLE = 4, IC_SQUARE = 5, IC_TRIANGLE = 6, IC_CROSS = 7, IC_R1 = 11 };
-uint32_t g_icons = 0; bool g_icons_tried = false;   /* the first picture (SELECT's left half) */
-uint64_t fnv64(const uint8_t* q, size_t n) { uint64_t h = 0xcbf29ce484222325ull; for (size_t i = 0; i < n; i++) h = (h ^ q[i]) * 0x100000001b3ull; return h; }
-bool mem_in(uint32_t a, uint32_t n)
-{
-    for (uint32_t at = a & ~4095u; at < a + n; at += 4096u) { MEMORY_BASIC_INFORMATION mbi;
-        if (!VirtualQuery(vm_base + at, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false; }
-    return true;
-}
-bool icon_is_cross(uint32_t a)
-{
-    if (!mem_in(a, kIconBytes) || fnv64(vm_base + a + 0x3000u, 0x100u) != 0x8B7C78FDA815F843ull) return false;   /* the middle of the picture first: cheap */
-    return fnv64(vm_base + a, kIconBytes) == 0x14AD7BA39D6E37FAull;
-}
-uint32_t icons_base()
-{
-    static const bool on = envi("TRAIN_ICONS", 1) != 0;
-    if (!on) return 0u;
-    if (g_icons || g_icons_tried) return g_icons;
-    g_icons_tried = true;
-    const uint32_t first = 0xC00CF800u + IC_CROSS * kIconBytes;
-    uint32_t cross = icon_is_cross(first) ? first : 0u;
-    for (uint32_t a = 0xC0000000u; !cross && a < 0xC0400000u; a += 0x800u) if (icon_is_cross(a)) cross = a;
-    if (cross && mem_in(cross - IC_CROSS * kIconBytes, 12u * kIconBytes) && fnv64(vm_base + cross - (IC_CROSS - IC_CIRCLE) * kIconBytes, kIconBytes) == 0x80A4F16B26196F40ull) g_icons = cross - IC_CROSS * kIconBytes;
-    std::printf("[trainopt] button pictures: %s%08X\n", g_icons ? "found, the first at " : "not found (the names are shown), Cross at ", g_icons ? g_icons : cross); std::fflush(stdout);
-    return g_icons;
-}
-/* one button's picture (n pictures side by side), scaled to the height h, onto the layer at x, y; returns its width */
-int icon_blit(int first, int n, int x, int y, int h)
-{
-    static std::vector<uint8_t> src, dst;
-    const int sw = 64 * n, sh = 64, dw = (int)((float)sw * (float)h / 64.0f + 0.5f); if (h < 4 || dw < 4 || h > 512) return 0;
-    src.resize((size_t)sw * sh * 4u); dst.resize((size_t)dw * (size_t)h * 4u);
-    for (int t = 0; t < n; t++) { const uint8_t* q = vm_base + g_icons + (uint32_t)(first + t) * kIconBytes;
-        for (int yy = 0; yy < 64; yy++) for (int xx = 0; xx < 64; xx++) { uint32_t m = 0; for (int bit = 0; bit < 6; bit++) m |= (uint32_t)((xx >> bit) & 1) << (2 * bit) | (uint32_t)((yy >> bit) & 1) << (2 * bit + 1);
-            uint8_t* o = src.data() + ((size_t)yy * sw + (size_t)(t * 64 + xx)) * 4u; o[0] = q[m * 4 + 1]; o[1] = q[m * 4 + 2]; o[2] = q[m * 4 + 3]; o[3] = q[m * 4]; } }
-    const float sc = (float)h / 64.0f;   /* shrinking: every target pixel is the mean of the source pixels it covers, the colours weighted by their alpha */
-    for (int yy = 0; yy < h; yy++) for (int xx = 0; xx < dw; xx++) {
-        int x0 = (int)((float)xx / sc), x1 = (int)((float)(xx + 1) / sc), y0 = (int)((float)yy / sc), y1 = (int)((float)(yy + 1) / sc);
-        if (x1 <= x0) x1 = x0 + 1; if (y1 <= y0) y1 = y0 + 1; if (x1 > sw) x1 = sw; if (y1 > sh) y1 = sh;
-        float r = 0, g = 0, bl = 0, al = 0; int cnt = 0;
-        for (int v = y0; v < y1; v++) for (int u = x0; u < x1; u++) { const uint8_t* q = src.data() + ((size_t)v * sw + (size_t)u) * 4u; r += q[0] * (float)q[3]; g += q[1] * (float)q[3]; bl += q[2] * (float)q[3]; al += q[3]; cnt++; }
-        uint8_t* o = dst.data() + ((size_t)yy * dw + (size_t)xx) * 4u;
-        if (al <= 0.0f || !cnt) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
-        o[0] = (uint8_t)(r / al + 0.5f); o[1] = (uint8_t)(g / al + 0.5f); o[2] = (uint8_t)(bl / al + 0.5f); o[3] = (uint8_t)(al / (float)cnt + 0.5f); }
-    jsp_overlay_blit_rgba(x, y, dw, h, dst.data(), dw * 4);
-    return dw;
-}
-void hints_draw(float s, int ow, int oh)
-{
-    static const struct { const char* name; const char* what; int icon; } part[5] = { { "Cross", "Start spots", IC_CROSS }, { "Circle", "Close together", IC_CIRCLE },
-        { "Triangle", "CPU to me", IC_TRIANGLE }, { "R1", "Save spot", IC_R1 }, { "Square", "Saved spot", IC_SQUARE } };
-    const bool pics = icons_base() != 0;
-    const float sc = 0.55f * s, gap = 24.0f * s, sp = 6.0f * s;
-    const int ih = (int)(28.0f * s), iw = ih;   /* a button's picture is square; SELECT is two of them */
-    const char* head = "SELECT +";
-    float w = pics ? (float)(2 * iw) + sp + jsp_overlay_text_width("+", sc) + gap * 0.6f : jsp_overlay_text_width(head, sc) + gap * 0.6f;
-    for (const auto& q : part) w += (pics ? (float)iw : jsp_overlay_text_width(q.name, sc)) + sp + jsp_overlay_text_width(q.what, sc) + gap;
-    w -= gap;
-    const int bh = (int)((pics ? 30.0f : 22.0f) * s), by = oh - bh - (int)(3.0f * s);
-    float x = ((float)ow - w) * 0.5f; const float y = (float)by + ((float)bh - 12.0f * s) * 0.5f; const int iy = by + (bh - ih) / 2;
-    jsp_overlay_fill_rect((int)(x - 16.0f * s), by, (int)(w + 32.0f * s), bh, JSP_RGBA(0, 0, 0, 150));
-    if (pics) { x += (float)icon_blit(IC_SELECT, 2, (int)x, iy, ih) + sp; jsp_overlay_text_style(x, y, "+", sc, JSP_RGBA(255, 255, 255, 255), 0); x += jsp_overlay_text_width("+", sc) + gap * 0.6f; }
-    else { jsp_overlay_text_style(x, y, head, sc, JSP_RGBA(255, 214, 0, 255), 0); x += jsp_overlay_text_width(head, sc) + gap * 0.6f; }
-    for (const auto& q : part) {
-        if (pics) x += (float)icon_blit(q.icon, 1, (int)x, iy, ih) + sp;
-        else { jsp_overlay_text_style(x, y, q.name, sc, JSP_RGBA(255, 214, 0, 255), 0); x += jsp_overlay_text_width(q.name, sc) + sp; }
-        jsp_overlay_text_style(x, y, q.what, sc, JSP_RGBA(255, 255, 255, 255), 0); x += jsp_overlay_text_width(q.what, sc) + gap;
-    }
-}
+/* IN-GAME ART ONLY (the owner 2026-11-29, "Redo all in game art"): the key line is the game's guide strip with its own button glyphs and the
+ * words in the game's font SpFt, and a message sits in the game's notice window (feat_training_menu.cpp jsp_train_keyline_blit /
+ * jsp_train_toast_blit, painted by jsp_train_skin.h from the art read from the player's disc copy). Until that art is read, or when the disc
+ * did not give the pieces, nothing is drawn: no Fira text and no drawn band. The layer is the 1280 x 720 layout space (stretched). */
+extern "C" __attribute__((weak)) int jsp_train_keyline_blit(void);
+extern "C" __attribute__((weak)) int jsp_train_toast_blit(const char* text);
 void hints_show()
 {
     if (!layer_free()) { g_hint_up = false; return; }   /* another user has the layer: no drawing, and the line counts as not up */
-    int ow = 0, oh = 0; jsp_overlay_output_size(&ow, &oh);
-    if (ow <= 0 || oh <= 0 || !jsp_overlay_begin(0, 0)) return;
-    hints_draw((float)oh / 720.0f, ow, oh);
-    if (jsp_tr_readout_draw) jsp_tr_readout_draw((float)oh / 720.0f);
+    if (!jsp_overlay_begin(1280, 720)) return;
+    const bool drawn = jsp_train_keyline_blit && jsp_train_keyline_blit();
+    if (jsp_tr_readout_draw) jsp_tr_readout_draw(1.0f);
     jsp_overlay_end();
-    g_hint_up = true;
+    g_hint_up = drawn;
 }
 
-/* a short line near the top of the picture, on the overlay layer (the game draws nothing for a saved position) */
+/* a short message near the top of the picture, on the overlay layer (the game draws nothing for a saved position) */
 char g_toast_text[64] = "";
 bool toast_draw(const char* text)
 {
     if (!layer_free()) return false;
-    int ow = 0, oh = 0; jsp_overlay_output_size(&ow, &oh);
-    if (ow <= 0 || oh <= 0 || !jsp_overlay_begin(0, 0)) return false;
-    if (hints_on() && g_hint_up) hints_draw((float)oh / 720.0f, ow, oh);
-    if (jsp_tr_readout_draw) jsp_tr_readout_draw((float)oh / 720.0f);
-    const float s = (float)oh / 720.0f, tw = jsp_overlay_text_width(text, 0.9f * s);
-    const int w = (int)(tw + 56.0f * s), h = (int)(40.0f * s), x = (ow - w) / 2, y = (int)(118.0f * s);
-    jsp_overlay_fill_rect(x, y, w, h, JSP_RGBA(0, 0, 0, 255));
-    jsp_overlay_fill_rect(x + (int)(3.0f * s), y + (int)(3.0f * s), w - 2 * (int)(3.0f * s), h - 2 * (int)(3.0f * s), JSP_RGBA(40, 40, 41, 255));
-    jsp_overlay_text_style((float)x + 28.0f * s, (float)y + 8.0f * s, text, 0.9f * s, JSP_RGBA(255, 255, 255, 255), 0);
+    if (!jsp_overlay_begin(1280, 720)) return false;
+    if (hints_on() && g_hint_up && jsp_train_keyline_blit) jsp_train_keyline_blit();
+    if (jsp_tr_readout_draw) jsp_tr_readout_draw(1.0f);
+    const bool drawn = jsp_train_toast_blit && jsp_train_toast_blit(text);
     jsp_overlay_end();
-    return true;
+    return drawn;
 }
 void toast(const char* text)
 {
@@ -547,7 +468,7 @@ void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     if (jsp_tr_session() || !jsp_tr_active() || scene() < 0xBu) {   /* also: an online session or a re-run tick (see train_opt_icall) */
         if (port == 0) { if (g_nspot || g_ndpad) forget(); g_p1_moved = false; g_fight_scene_ms = 0; g_hud_ms = 0;
             if (g_hint_up || g_toast_until) { g_hint_up = false; g_toast_until = 0; layer_close(); }   /* the fight is over: the key line goes */
-            g_icons = 0; g_icons_tried = false; }
+            }
         return;
     }
     if (port == 0) {   /* no intros: the game's own skip, pressed until Player 1 can move */

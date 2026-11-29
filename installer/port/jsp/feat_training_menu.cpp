@@ -116,22 +116,62 @@ extern "C" void jsp_train_art_start(void)
 /* the set when every piece is there, else null */
 static const jptskin::Set* tm_set() { return g_tm_art.load(std::memory_order_acquire) == 2 ? g_tm_set.load(std::memory_order_acquire) : nullptr; }
 
-/* The Battle Modes page's "Training Mode" row label (feat_menu_pages.cpp): 300 x 43 DXT5 in the game's font, light (dark 0) or dark (1);
- * null until the font is read. Made once per text (the language does not change in a run). */
-extern "C" const uint8_t* jsp_train_label_dxt5(const char* text_utf8, int dark)
+/* The pictures the port adds to the main menu (feat_menu_pages.cpp), in the game's font: kind 0 / 1 a row label light / dark (300 x 43), 2 the
+ * page title (512 x 64), 3 the help bar's watermark (1024 x 128); DXT5 bytes, null until the font is read. Made once per kind and text (the
+ * language does not change in a run). */
+extern "C" const uint8_t* jsp_train_menu_pic(int kind, const char* text_utf8)
 {
-    if (g_tm_art.load(std::memory_order_acquire) < 2 || !text_utf8) return nullptr;
+    if (g_tm_art.load(std::memory_order_acquire) < 2 || !text_utf8 || kind < 0 || kind > 3) return nullptr;
     const jptskin::Set* s = g_tm_set.load(std::memory_order_acquire);
     if (!s || !s->art || !s->art->font.ok()) return nullptr;
-    static std::mutex mu; static std::string key[2]; static std::vector<uint8_t> pic[2];
-    const int d = dark ? 1 : 0;
+    static std::mutex mu; static std::vector<std::pair<std::string, std::vector<uint8_t>>> made;
+    const std::string key = std::to_string(kind) + '\x1f' + text_utf8;
     std::lock_guard<std::mutex> lk(mu);
-    if (pic[d].empty() || key[d] != text_utf8) {
-        pic[d] = jptskin::dxt5_encode(jptskin::label_rgba(s->art->font, text_utf8, d != 0), jptskin::kLabW, jptskin::kLabH);
-        key[d] = text_utf8;
-        std::printf("[trainmenu] Training Mode label (%s) drawn in the game's font\n", d ? "dark" : "light"); std::fflush(stdout);
-    }
-    return pic[d].data();
+    for (const auto& m : made) if (m.first == key) return m.second.data();
+    static const int st[4] = { jptskin::LIGHT, jptskin::DARK, jptskin::TITLE, jptskin::MARK };
+    const jptskin::StyleSpec sp = jptskin::style_spec(st[kind]);
+    made.emplace_back(key, jptskin::dxt5_encode(jptskin::styled_rgba(s->art->font, text_utf8, st[kind]), sp.W, sp.H));
+    std::printf("[trainmenu] menu picture %d \"%s\" drawn in the game's font\n", kind, text_utf8); std::fflush(stdout);
+    return made.back().second.data();
+}
+
+/* The in-fight pieces of Training, put on the overlay layer by their owners inside a drawing they opened with jsp_overlay_begin(1280, 720):
+ * the key line and the short messages (feat_training_opts.cpp) and the readout (jsp_game.cpp). Painted from the game's art when their text
+ * changes, cached, blitted. 0 = not drawn (the art is not there: nothing is drawn rather than a stand-in). */
+static void tm_blit(const jptskin::Pic& p) { if (!p.px.empty()) jsp_overlay_blit_rgba(p.x, p.y, p.w, p.h, p.px.data(), p.w * 4); }
+extern "C" int jsp_train_keyline_blit(void)
+{
+    if (g_tm_art.load(std::memory_order_acquire) < 2) return 0;
+    const jptskin::Set* s = g_tm_set.load(std::memory_order_acquire);
+    if (!s || !jptskin::keys_ok(*s)) return 0;
+    static std::mutex mu; static jptskin::Pic pic; static bool made = false;
+    std::lock_guard<std::mutex> lk(mu);
+    if (!made) { pic = jptskin::paint_keyline(*s); made = true; }
+    tm_blit(pic);
+    return 1;
+}
+extern "C" int jsp_train_toast_blit(const char* text)
+{
+    if (g_tm_art.load(std::memory_order_acquire) < 2 || !text) return 0;
+    const jptskin::Set* s = g_tm_set.load(std::memory_order_acquire);
+    if (!s || !jptskin::fight_ok(*s)) return 0;
+    static std::mutex mu; static jptskin::Pic pic; static std::string key;
+    std::lock_guard<std::mutex> lk(mu);
+    if (key != text || pic.px.empty()) { pic = jptskin::paint_toast(*s, text); key = text; }
+    tm_blit(pic);
+    return 1;
+}
+extern "C" int jsp_train_readout_blit(const char* l1, const char* l2)
+{
+    if (g_tm_art.load(std::memory_order_acquire) < 2 || !l1 || !l2) return 0;
+    const jptskin::Set* s = g_tm_set.load(std::memory_order_acquire);
+    if (!s || !jptskin::fight_ok(*s)) return 0;
+    static std::mutex mu; static jptskin::Pic pic; static std::string key;
+    const std::string k = std::string(l1) + '\n' + l2;
+    std::lock_guard<std::mutex> lk(mu);
+    if (key != k || pic.px.empty()) { pic = jptskin::paint_readout(*s, l1, l2); key = k; }
+    tm_blit(pic);
+    return 1;
 }
 
 namespace {
