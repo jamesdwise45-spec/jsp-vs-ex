@@ -79,6 +79,11 @@ jobs:
           - **Uninstall test14 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test15 on every PC. **Everyone in the room needs test15.**
           - **1 vs 1 starts as 1 vs 1.** In test14 a host who pressed "Go to battle" quickly could start before the other PC confirmed 1 vs 1, so the fight came out 2 vs 2 or rollback was refused. The host's start now waits for the confirmation (a few seconds at most; after 15 s the room carries on as 2 vs 2).
           - **"Unlock everything" now says so.** Online fights need Unlock everything and the Training cheats off. In test14 every fight was refused with a vague message. Now both PCs say which option is on and on whose PC: close the game, untick it in the launcher and start again.
+          - **Online menu shortcuts finish now.** Create a Room, joining from the Rooms list and Rank Match take you through the game's own screens for you. In test14 any button press stopped them halfway. Now the menu says "Opening Friendly Match for you" and only Circle stops it.
+          - **Quick Play** opens the game's Search for a Room when no room of this version is found, instead of saying there are none.
+          - **Recent opponents** works: after a finished online fight, the other player's online name is saved (if you turned it on in Settings).
+          - **Discord status:** if Discord was on in Settings but your status never showed (some upgraded installs), it works now. 1 vs 1 rooms show 2 places, not 4.
+          - **Clearer menu text.** The version everyone needs is in Settings > About, the ping says it is your ping to the server, and Join with Code is marked "Coming later".
 
           ## From test14
 
