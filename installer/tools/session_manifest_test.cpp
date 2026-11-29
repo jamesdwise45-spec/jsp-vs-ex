@@ -1024,6 +1024,49 @@ int main(int argc, char** argv)
         CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
         CHECK(r.p[0].host->state() == State::Ready && (r.p[0].host->ack_flags() & kAckRanked) && !(r.p[0].host->ack_flags_all() & kAckRanked));
     }
+    // --- FIX (test15 field, first in-game Ranked run): the host's Propose reached the client BEFORE the game's next pump tick set its flags ---
+    {   // the old wiring (set_ack_flags once per tick, after join): the Propose is answered at once with no flags; the late set changes nothing at the host
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x03); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps);
+        r.p[0].host->begin(77, 0x03, 0x1234, r.now); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        r.p[1].cl->set_ack_flags(kAckRanked); r.p[1].cl->tick(r.now); r.pump();   // the tick after the Propose: too late
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->ack_flags_all() == 0);   // what the field log showed: "client flags any 00 all 00"
+    }
+    struct Src { static uint8_t& v() { static uint8_t x = 0; return x; } static uint8_t get() { return v(); } };
+    {   // the fix: the flags are read when the Ack is built (set_ack_source before join): a Propose before any tick still carries kAckRanked
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x07); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps); r.make_client(2, r.caps);
+        Src::v() = kAckRanked;
+        r.p[1].cl->set_ack_source(&Src::get); r.p[2].cl->set_ack_source(&Src::get);
+        r.p[0].host->begin(77, 0x07, 0x1234, r.now); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->acks() == 0x07);
+        CHECK(r.p[0].host->ack_flags_all() == kAckRanked && r.p[0].host->ack_flags() == kAckRanked);
+    }
+    {   // the source's value AT the Ack counts (a drawn fight seen between the Hello and the Propose), and a source of 0 is the old 69-byte Ack
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x03); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps);
+        Src::v() = 0; r.p[1].cl->set_ack_source(&Src::get);
+        r.p[0].host->begin(77, 0x03, 0x1234, r.now); r.join_all();
+        Src::v() = kAckRanked | kAckFightDrawn;
+        r.p[1].net.hold = (int)Msg::Ack;
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        const std::vector<uint8_t> a = r.p[1].net.held;
+        CHECK(!a.empty() && a.back() == (kAckRanked | kAckFightDrawn));
+        r.p[0].host->on_message(1, a.data(), a.size(), r.now);
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->ack_flags_all() == (kAckRanked | kAckFightDrawn));
+        Src::v() = 0;
+    }
+    {   // a client without the ranked rules (source 0) next to a ranked one: the AND still drops kAckRanked (the host still cancels a genuine disagreement)
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x07); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps); r.make_client(2, r.caps);
+        struct R1 { static uint8_t get() { return kAckRanked; } }; struct R0 { static uint8_t get() { return 0; } };
+        r.p[1].cl->set_ack_source(&R1::get); r.p[2].cl->set_ack_source(&R0::get);
+        r.p[0].host->begin(77, 0x07, 0x1234, r.now); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->ack_flags() == kAckRanked && r.p[0].host->ack_flags_all() == 0);
+    }
     CHECK(kAckRanked != kAckFightDrawn && (kAckRanked & kAckFightDrawn) == 0);
     std::printf("session settings test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

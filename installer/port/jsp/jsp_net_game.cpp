@@ -1446,6 +1446,9 @@ std::atomic<uint64_t> g_rk_ranked_ms{0}, g_rk_friendly_ms{0};
 std::atomic<uint8_t> g_rk_ev{0};            // evidence bits since the last native_poll
 std::atomic<bool> g_rk_decides{false};      // the open link's host decides (Policy::host_decides), for pump_tick
 std::atomic<bool> g_fight_drawn{false};     // this PC's fight HUD was drawn in the last kHudIdleFrames (boundary), for pump_tick
+// FIX (test15 field, first in-game Ranked run): the client's Ack flags, read when the Ack is built (jpsm::Client::set_ack_source; pump thread, atomics).
+// Was set once per pump tick after the Client's join: a Propose that came first got an Ack without kAckRanked and the host cancelled the ranked fight.
+uint8_t rk_ack_flags() { return jrk::client_flags(g_fight_drawn.load(), g_rk_agree.load(), jpsm::kAckFightDrawn, jpsm::kAckRanked); }
 int (*g_rk_prev_icall)(uint32_t, uint64_t*) = nullptr;
 int rk_icall(uint32_t t, uint64_t* gpr)
 {
@@ -1849,6 +1852,7 @@ void pump_tick(uint64_t t)
             if (g.mh->begin(g.plan.session_id, g.plan.roster_mask(), g.plan.session_id ^ 0x5eedull, t) != jpsm::Reason::None) { pump_fail("settings handshake: cannot begin"); return; }   // roster 0b11 for 2 peers
         } else {
             g.mc.reset(new jpsm::Client(*g.link, g.ev, g.caps, g.plan.local_peer));   // 1 for 2 peers
+            g.mc->set_ack_source(rk_ack_flags);   // FIX (test15 field): before the Hello: the host's Propose can arrive before the next pump tick
             if (g.mc->join(g.plan.session_id, 0, t) != jpsm::Reason::None) { pump_fail("settings handshake: cannot join"); return; }
         }
         g.plan_ready = true;
@@ -1954,7 +1958,7 @@ void pump_tick(uint64_t t)
         }
     } else {
         // ENHANCEMENT (test14): every client reports it; only a ranked host acts on it. (test15) and whether its link has the ranked rules (kAckRanked)
-        g.mc->set_ack_flags(jrk::client_flags(g_fight_drawn.load(), g_rk_agree.load(), jpsm::kAckFightDrawn, jpsm::kAckRanked));
+        // FIX (test15 field): read at each Ack (rk_ack_flags, set_ack_source before join), not here: the first Ack can go out before this tick
         g.mc->tick(t);
         const jpsm::State st = g.mc->state();
         // FIX (test14 field): a cheat refusal says which PC. A Cancel (State::Cancelled) is the host's and carries no field; this PC's own Reject
@@ -1988,7 +1992,7 @@ bool match_arm(uint32_t k)
         const uint64_t sid = match_session_id(g.plan.session_id, k), t = now_ms();
         bool ok;
         if (g.host) { g.mh.reset(new jpsm::Host(*g.link, g.ev, g.caps, 0)); ok = g.mh->begin(sid, g.plan.roster_mask(), sid ^ 0x5eedull, t) == jpsm::Reason::None; }   // ENHANCEMENT (4-player online): every peer
-        else { g.mc.reset(new jpsm::Client(*g.link, g.ev, g.caps, g.plan.local_peer)); ok = g.mc->join(sid, 0, t) == jpsm::Reason::None; }
+        else { g.mc.reset(new jpsm::Client(*g.link, g.ev, g.caps, g.plan.local_peer)); g.mc->set_ack_source(rk_ack_flags); ok = g.mc->join(sid, 0, t) == jpsm::Reason::None; }   // FIX (test15 field)
         if (!ok) pump_fail("settings handshake: cannot begin match " + std::to_string(k));
     }
     g.settings_shown_ms = 0;

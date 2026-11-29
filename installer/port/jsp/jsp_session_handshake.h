@@ -476,6 +476,11 @@ public:
     // ENHANCEMENT (test14, Ranked Match): flags the NEXT Ack carries (kAckFightDrawn: this PC's fight is already drawn). The host decides on them
     // once, before its Start (jsp_net_game.cpp pump_tick); the client never cancels on its own for that.
     void set_ack_flags(uint8_t f) { ack_flags_ = f; }
+    // FIX (test15 field, first in-game Ranked run): the flags read AT THE ACK, from the caller's state (nullptr: set_ack_flags' value). The game set the
+    // flags once per pump tick, after the Client was made and joined; on a fast link the host's Propose arrived (on_message) before that tick, so the
+    // first Ack went out with no flags and a ranked client looked "not ranked" to the host (CancelMismatch on every ranked fight). Set it before join().
+    using AckSource = uint8_t (*)();
+    void set_ack_source(AckSource s) { ack_src_ = s; }
 
     void tick(uint64_t now)
     {
@@ -607,7 +612,8 @@ private:
     {
         std::vector<uint8_t> b; put_header(b, Msg::Ack, session_, revision_);
         wire::put(b, slot_, 1); wire::put(b, epoch_, 4); detail::put_digest(b, digest_); detail::put_digest(b, applied_);
-        if (ack_flags_) wire::put(b, ack_flags_, 1);   // ENHANCEMENT (test14): only when set, so an Ack without flags is byte for byte the old one
+        const uint8_t f = ack_src_ ? ack_src_() : ack_flags_;   // FIX (test15 field): the flags as they are now (set_ack_source)
+        if (f) wire::put(b, f, 1);   // ENHANCEMENT (test14): only when set, so an Ack without flags is byte for byte the old one
         rs_.drop(Msg::Ack);
         rs_.send(tx_, host_, Msg::Ack, std::move(b), now_, cfg_);
     }
@@ -636,6 +642,7 @@ private:
     uint8_t host_ = 0;
     uint32_t epoch_ = 0;
     uint8_t ack_flags_ = 0;   // ENHANCEMENT (test14)
+    AckSource ack_src_ = nullptr;   // FIX (test15 field)
     bool restore_failed_ = false;
     Id bad_id_ = Id::Rollback;
     Manifest manifest_; Digest digest_{}, applied_{};
