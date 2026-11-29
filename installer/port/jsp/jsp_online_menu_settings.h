@@ -2,7 +2,7 @@
 // model: four tabs (Connection, Netcode, Discord, About) over the SAME keys and save rules as the Port Settings > Online page (jpm::Menu of
 // jsp_port_menu_model.h: the Netcode choice Off / Delay / Rollback / Online Battle + rollback, jsp_online.cpp's working copy of repsn.ini and
 // community.ini, the Rollback keys of play_settings.txt), plus five existing play_settings.txt switches the game already reads at start
-// (JSP_ROLLBACK_PING, JSP_ROLLBACK_BADGE, JSP_DISCORD, JSP_DISCORD_AUTO_NAV, JSP_ONLINE_RECENT). No new key.
+// (JSP_ROLLBACK_PING, JSP_ROLLBACK_BADGE, JSP_DISCORD, JSP_DISCORD_AUTO_NAV, JSP_ONLINE_RECENT). One new key (test15): JSP_DISCORD_SERVICE.
 //
 // What differs from the old page (the reason the page is behind JSP_ONLINE_MENU_B and off by default): there are no Save / Discard rows.
 // Changes are SAVED WHEN YOU LEAVE (Circle), with jpm::Menu::net_save (the method that goes off is written first). Back never throws changes
@@ -60,11 +60,16 @@ inline bool extra_on(int i, const char* v)
 
 // FIX (test14 tester logs): the Discord row as the presence sees it at start (jsp_discord.cpp jdp::choose_app_id), not only "not 0": with no
 // JSP_DISCORD_APP_ID it read On while every start logged "Rich Presence off: no Discord application set". app: 1 = JSP_DISCORD_APP_ID is set,
-// 2 = only the build's offered service names an application (on only with JSP_DISCORD=1, which this row writes), 0 = none (always off).
-inline bool discord_row_on(const char* v, int app)
+// 2 = only the build's offered service names an application, 0 = none (always off).
+// FIX (test15 review 6): with only the service's application the opt-in is JSP_DISCORD_SERVICE=1 (svc; jsp_discord_state.h kServiceOptInKey),
+// which only this row writes when the player turns it On: a JSP_DISCORD=1 that test14 wrote (Restore, or Off then On, when it did nothing) is
+// no consent. v = the JSP_DISCORD line (0 = off before anything), svc = the JSP_DISCORD_SERVICE line; nullptr = no line.
+inline constexpr const char* kDiscordServiceKey = "JSP_DISCORD_SERVICE";   // = jdp::kServiceOptInKey
+inline constexpr const char* kDiscordNoAppText = "This build has no Discord app set, so Discord status stays Off.";
+inline bool discord_row_on(const char* v, int app, const char* svc)
 {
     if (v && v[0] == '0' && !v[1]) return false;
-    return app == 1 || (app == 2 && v && v[0] == '1' && !v[1]);
+    return app == 1 || (app == 2 && svc && svc[0] == '1' && !svc[1]);
 }
 
 inline const char* extra_text(int i, bool on) { return extras()[i].row == SR_MODE ? (on ? "1v1" : "2v2") : on ? "1" : "0"; }
@@ -106,7 +111,11 @@ public:
     bool extras_edited() const { for (int i = 0; i < kExtras; i++) if (ex[i] != ex0[i]) return true; return false; }
     bool edited() const { return m.edited || extras_edited(); }
     // a switch's value with no line in the file, as its reader sees it (the Discord row's depends on the application: discord_row_on)
-    bool dflt(int i) const { return extras()[i].row == SR_DISCORD ? discord_row_on(nullptr, discord_app) : extras()[i].dflt; }
+    bool dflt(int i) const { return extras()[i].row == SR_DISCORD ? discord_row_on(nullptr, discord_app, nullptr) : extras()[i].dflt; }
+    // FIX (test15 review 6): the Discord row's key: JSP_DISCORD_SERVICE when only the build's service names an application
+    const char* key_of(int i) const { return extras()[i].row == SR_DISCORD && discord_app == 2 ? kDiscordServiceKey : extras()[i].key; }
+    // FIX (test15 review 6): greyed, cannot change: the Discord row with no application at all (it would write a dormant opt-in)
+    bool row_off(int r) const { return r == SR_DISCORD && discord_app == 0; }
 
     // Reads the files (the old page's enter_online plus the five switches). be may be null (JSP_PORT_MENU_EDIT=0): the page is read only.
     void enter(jpm::Backend* be, jpm::SettingsIO* io, int tab0)
@@ -122,10 +131,13 @@ public:
             if (io->load(text, note)) {
                 const jps::File f = jps::File::parse(text);
                 for (int i = 0; i < kExtras; i++) {
-                    std::string v;
-                    ex_line[i] = f.get(extras()[i].key, v);
+                    std::string v, dv;
+                    ex_line[i] = f.get(key_of(i), v);
                     const char* pv = ex_line[i] ? v.c_str() : nullptr;
-                    ex[i] = ex0[i] = extras()[i].row == SR_DISCORD ? discord_row_on(pv, discord_app) : extra_on(i, pv);
+                    if (extras()[i].row == SR_DISCORD) {   // the JSP_DISCORD line, and (service only) the opt-in line
+                        const bool has_dd = f.get(extras()[i].key, dv);
+                        ex[i] = ex0[i] = discord_row_on(has_dd ? dv.c_str() : nullptr, discord_app, discord_app == 2 ? pv : nullptr);
+                    } else ex[i] = ex0[i] = extra_on(i, pv);
                 }
             }
         }
@@ -172,7 +184,7 @@ public:
     void set_tab(int t) { tab = (t % kSetTabs + kSetTabs) % kSetTabs; sel = 0; top = 0; fix_sel(); }
 
     bool text_row(int r) const { return r == jpm::ROW_SERVER || r == jpm::ROW_NAME || (m.net_on && (r == jpno::R_PORT || r == jpno::R_JOIN)); }
-    bool cycles(int r) const { return r != SR_TEST && r != SR_RESTORE && !text_row(r) && r >= 0; }
+    bool cycles(int r) const { return r != SR_TEST && r != SR_RESTORE && !text_row(r) && !row_off(r) && r >= 0; }
     std::string label(int r) const
     {
         switch (r) {
@@ -270,8 +282,9 @@ public:
             const int i = extra_index(row);
             if (i < 0) return;
             if (row == SR_MODE && !one_ok) { msg = kOneOffText; msg_err = false; return; }   // greyed: stays 2 vs 2
+            if (row_off(row)) { msg = kDiscordNoAppText; msg_err = false; return; }   // FIX (test15 review 6): greyed: stays Off, nothing written
             ex[i] = !ex[i];
-            events.push_back(std::string("settings: ") + extras()[i].key + (row == SR_MODE ? (ex[i] ? " 1v1" : " 2v2") : ex[i] ? " on" : " off") + " (not saved yet)");
+            events.push_back(std::string("settings: ") + key_of(i) + (row == SR_MODE ? (ex[i] ? " 1v1" : " 2v2") : ex[i] ? " on" : " off") + " (not saved yet)");
         }
         msg = row == jpno::R_RELAY ? "Relay: used only if a direct path fails and the server offers it."
             : row == SR_MODE ? std::string(kOneNewText) + " Saved when you leave." : "Saved when you leave.";
@@ -326,7 +339,12 @@ public:
             for (int i = 0; i < kExtras; i++) {
                 if (ex[i] == ex0[i]) continue;
                 if (!ex_line[i] && ex[i] == dflt(i)) continue;   // back to the default and never written: keep the file as it was
-                f.set(extras()[i].key, extra_text(i, ex[i]));
+                if (row_off(extras()[i].row)) continue;            // FIX (test15 review 6): never a dormant Discord line
+                f.set(key_of(i), extra_text(i, ex[i]));
+                if (extras()[i].row == SR_DISCORD && discord_app == 2 && ex[i]) {   // On: a JSP_DISCORD=0 would still keep it off
+                    std::string dv;
+                    if (f.get(extras()[i].key, dv) && dv == "0") f.set(extras()[i].key, "1");
+                }
             }
             if (!m.io->save(f.text(), err)) { L.ok = false; L.msg = err; events.push_back("settings: switches NOT saved: " + err); return L; }
             for (int i = 0; i < kExtras; i++) {

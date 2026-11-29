@@ -262,12 +262,17 @@ int main()
         CHECK(service_app_id("") == "" && service_app_id("[discord]\napp_id=12a\n") == "" && service_app_id("app_id=123\n") == "");
         CHECK(service_app_id("[discord]\n;app_id=1\napp_id=123456789012345678901\n") == "");   // a comment, then 21 digits: invalid
         const std::string svc = "1573573702514384977";
-        AppChoice c = choose_app_id("", "", svc); CHECK(c.st == AppId::Unset && c.id.empty());          // offer only: nothing set, stays off
-        c = choose_app_id("", "1", svc); CHECK(c.st == AppId::Ok && c.id == svc && c.service);          // PC b's case: JSP_DISCORD=1, no app id
-        c = choose_app_id("", "1", ""); CHECK(c.st == AppId::Unset);                                     // no service in this build: off
-        c = choose_app_id("", "yes", svc); CHECK(c.st == AppId::Unset);                                  // only exactly "1" opts in
-        c = choose_app_id("42", "1", svc); CHECK(c.st == AppId::Ok && c.id == "42" && !c.service);      // the player's own id wins
-        c = choose_app_id("4x", "1", svc); CHECK(c.st == AppId::Invalid && c.id.empty());               // an invalid own id is never replaced
+        // FIX (test15 review 6): the service opt-in is JSP_DISCORD_SERVICE=1 (the 4th argument); test14's dormant JSP_DISCORD=1 alone is no consent
+        AppChoice c = choose_app_id("", "", svc, ""); CHECK(c.st == AppId::Unset && c.id.empty());       // offer only: nothing set, stays off
+        c = choose_app_id("", "1", svc, ""); CHECK(c.st == AppId::Unset);                                // a JSP_DISCORD=1 written by test14: still off
+        c = choose_app_id("", "", svc, "1"); CHECK(c.st == AppId::Ok && c.id == svc && c.service);       // the test15 row turned On
+        c = choose_app_id("", "1", svc, "1"); CHECK(c.st == AppId::Ok && c.service);
+        c = choose_app_id("", "0", svc, "1"); CHECK(c.st == AppId::Unset);                               // JSP_DISCORD=0 is off before anything
+        c = choose_app_id("", "", "", "1"); CHECK(c.st == AppId::Unset);                                 // no service in this build: off
+        c = choose_app_id("", "", svc, "yes"); CHECK(c.st == AppId::Unset);                              // only exactly "1" opts in
+        c = choose_app_id("42", "1", svc, ""); CHECK(c.st == AppId::Ok && c.id == "42" && !c.service);  // the player's own id wins
+        c = choose_app_id("4x", "1", svc, "1"); CHECK(c.st == AppId::Invalid && c.id.empty());          // an invalid own id is never replaced
+        CHECK(std::string(kServiceOptInKey) == "JSP_DISCORD_SERVICE");
         CHECK(app_state("42", "") == 1 && app_state("", svc) == 2 && app_state("", "") == 0 && app_state("", "x") == 0);
     }
     // FIX (test14 tester logs): a 1 vs 1 room shows 2 places, so 2 humans make it full and the Join secret goes
@@ -279,6 +284,13 @@ int main()
         Online o4 = room(2, 1, "Rival"); o4.max = party_max(4, false);
         Track t2; const Activity b = build(screen(0), o4, t2, "repsn.example.net");
         CHECK(b.size == 2 && b.max == 4 && !b.join.empty());
+    }
+    {   // FIX (test15 review 4): on the joiner's PC (not the owner) the room's mode is not known: no Join secret, though the party shows places
+        Online o = room(2, 0, "Host"); o.max = party_max(4, false);
+        Track t; const Activity a = build(screen(0), o, t, "repsn.example.net");
+        CHECK(a.size == 2 && a.max == 4 && a.join.empty() && a.party_id == "jsp-room-123456789012");
+        Online h = room(1, 1); h.max = 4;   // the owner of the same kind of room still offers it
+        Track t2; CHECK(!build(screen(0), h, t2, "repsn.example.net").join.empty());
     }
 
     if (fails) { std::printf("discord: %d checks FAILED\n", fails); return 1; }

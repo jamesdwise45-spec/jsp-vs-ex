@@ -296,7 +296,7 @@ int main()
 
     // ---- rollback over re-psn (ENHANCEMENT): Connection / Relay rows, keys, validation, start decision with the transport wired ----
     CHECK(rows_for(NC_ROLLBACK, true, true) == V({ R_NETCODE, R_CONN, R_ROLE, R_RELAY, R_SAVE, R_DISCARD }));
-    { Rollback r; r.repsn = true; r.relay = false; CHECK(row_text(R_CONN, NC_ROLLBACK, r).find("re-psn") != std::string::npos);
+    { Rollback r; r.repsn = true; r.relay = false; CHECK(row_text(R_CONN, NC_ROLLBACK, r).find("Server room") != std::string::npos && row_text(R_CONN, NC_ROLLBACK, r).find("re-psn") == std::string::npos);   // FIX (test15 review 8)
       // every row text fits the page's row width (about 40 characters at scale 1.0; the Netcode row is the longest of the older ones at 38)
       for (bool repsn : { false, true }) for (bool host : { false, true }) for (bool relay : { false, true }) {
           Rollback q; q.repsn = repsn; q.host = host; q.relay = relay; q.join = "255.255.255.255:65535";
@@ -354,32 +354,19 @@ int main()
               CHECK(n.any() && n.line1.rfind("Rollback is off: ", 0) == 0 && !n.line2.empty() && n.line1.size() <= 100 && n.line2.size() <= 100);
               for (char ch : n.line1 + n.line2) CHECK(ch >= 0x20 && ch <= 0x7E);
           }
+      // FIX (test15 review 8): plain words, no setting or file names, no "re-psn"; each fix names a place the player can open; short
       const Notice real = notice_text(Refusal::BothOn, SRC_REPSN_INI);
-      CHECK(real.line1 == "Rollback is off: repsn.ini has enabled=1 (the game's own online) and a rollback role key is set." && real.line2.find("Online Battle + rollback") != std::string::npos
-            && real.line2.find("set enabled=0 in repsn.ini") != std::string::npos);
-      CHECK(notice_text(Refusal::BothOn, SRC_PSNR_FLAG).line1.find("--psnr") != std::string::npos);
-      CHECK(notice_text(Refusal::BothOn, SRC_ENVIRONMENT).line1.find("PSNR_SERVER") != std::string::npos);
-      CHECK(notice_text(Refusal::BothOn, SRC_OTHER).line1.find("PS3_NET_ONLINE") != std::string::npos);
-      CHECK(notice_text(Refusal::RepsnNoIdentity).line1.find("server=") != std::string::npos && notice_text(Refusal::RepsnNoIdentity).line2.find("enabled=0") != std::string::npos);
+      CHECK(real.line1 == "Rollback is off: the game's own online is on too." && real.line2.find("settings window, Online tab") != std::string::npos);
+      CHECK(notice_text(Refusal::BothOn, SRC_PSNR_FLAG).line2.find("launcher") != std::string::npos && notice_text(Refusal::BothOn, SRC_ENVIRONMENT).line2.find("launcher") != std::string::npos);
       CHECK(notice_text(Refusal::RepsnLongName).line1.find("16") != std::string::npos);
-      CHECK(notice_text(Refusal::NoSocket).line2.find("JSP_ROLLBACK_LISTEN") != std::string::npos);
-      // the fix line names the file change first; the Port Settings page (off unless JSP_PORT_MENU=1 before it is on by default) only as "or Port Settings > Online"
-      // or, where the line has room, the full path "or Options > Port Settings > Online"
-      for (Refusal r : { Refusal::RepsnNoRole, Refusal::BadListen, Refusal::RoleKeys, Refusal::BadJoin, Refusal::RepsnNoIdentity }) {
-          const std::string l2 = notice_text(r).line2;
-          const char* file = r == Refusal::RepsnNoIdentity ? "repsn.ini" : "play_settings.txt";
-          const std::string tail = l2.find(", or Options > Port Settings > Online.") != std::string::npos ? ", or Options > Port Settings > Online." : ", or Port Settings > Online.";
-          const size_t f = l2.find(file), ps = l2.find(tail);
-          CHECK(f != std::string::npos && ps != std::string::npos && f < ps && ps + tail.size() == l2.size());
-      }
-      CHECK(notice_text(Refusal::RepsnNoRole).line2.find("JSP_ROLLBACK_ROLE=host or join") != std::string::npos);
-      CHECK(notice_text(Refusal::BadJoin).line2.find("JSP_ROLLBACK_JOIN=IP:PORT") != std::string::npos);
+      for (Refusal r : { Refusal::RepsnNoRole, Refusal::BadListen, Refusal::RoleKeys, Refusal::BadJoin, Refusal::NotWired, Refusal::RepsnNoIdentity, Refusal::RepsnLongName, Refusal::NoSocket })
+          CHECK(notice_text(r).line2.find("Port Settings > Online") != std::string::npos);
       for (int c = 1; c < static_cast<int>(Refusal::Count); ++c)
           for (int src : { SRC_OTHER, SRC_REPSN_INI, SRC_PSNR_FLAG, SRC_ENVIRONMENT }) {
               const Notice n = notice_text(static_cast<Refusal>(c), src);
               const std::string both = n.line1 + "|" + n.line2;
-              const size_t at = both.find("Port Settings");
-              CHECK(at == std::string::npos || both.find("or Port Settings > Online") == at - 3 || both.find("or Options > Port Settings > Online") == at - 13);
+              for (const char* p : { "JSP_", "repsn", "re-psn", "play_settings", ".ini", ".txt", "PSNR", "PS3_NET", "--", "=" }) CHECK(both.find(p) == std::string::npos);
+              CHECK(n.line1.size() <= 80 && n.line2.size() <= 80);
           }
       // the visibility rule: only while the top list is up, for kNoticeMs after it came up
       CHECK(notice_visible(true, true, 1000, 1000) && notice_visible(true, true, 1000, 1000 + kNoticeMs - 1));

@@ -588,8 +588,9 @@ int g_sub = 0;   /* per-step sub state */
  * presses, where a Cross picked Rank Match) and only a fresh Circle or the stick held far out hands the pad back. */
 bool g_discord_run = false;
 unsigned long long g_nav_deadline = 0;
+std::string g_steps_text;   /* the running script as given */
 jnng::Gate g_nav_gate;
-const unsigned long long k_nav_limit_ms = 60000;
+unsigned long long g_nav_limit = jnng::kJoinLimitMs;   /* FIX (test15 review 1): the running drive's total, jnng::limit_ms of its script */
 
 /* Main menu row 4 = Online Battle (submenu word 0x0095654C becomes 4); its list: Rank Match, Friendly Match (Down once), ...;
  * Friendly Match: Create a Room (first), Search for a Room (Down once). Host: Create a Room, Set Channel (Cross), then in the room
@@ -672,8 +673,13 @@ void auto_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
         const jnng::Tick t = g_nav_gate.tick(*b, (int)*lx, (int)*ly, injected, now);
         if (t.ignored && g_nav_gate.ignored() == 1)
             NLOG("[auto-online] menu drive: the player's press %04X held back at step %zu (the drive keeps the pad; Circle stops it)\n", (unsigned)t.ignored, g_step);
-        const char* why = t.abort != jnng::Why::None ? jnng::why_text(t.abort) : now >= g_nav_deadline ? "the 60 s limit" : nullptr;
+        /* FIX (test15 review 1): the caps (jsp_native_nav_gate.h): 12 s without progress at a step, 3 presses of a B~ step, 28 s for a hand-off */
+        const std::string cs = g_step < g_steps.size() ? g_steps[g_step] : std::string();
+        const unsigned ev = jnng::b_step_every(cs, g_every);
+        const jnng::Cap cap = jnng::cap_check(cs, now - g_step_t, g_sub, ev && now - g_press_t >= ev, now >= g_nav_deadline);
+        const char* why = t.abort != jnng::Why::None ? jnng::why_text(t.abort) : cap != jnng::Cap::None ? jnng::cap_text(cap, g_nav_limit) : nullptr;
         if (why) {
+            if (cap != jnng::Cap::None && jnng::has_word(g_steps_text.c_str(), "J")) jsp_discord_join_done(0);   /* never leave the search pointed at one room */
             g_auto_on = false; g_discord_run = false; g_press_until = 0;
             /* FIX (test14 tester logs): which buttons / stick did it, and how many of the player's presses were held back before */
             NLOG("[auto-online] discord auto-nav stopped at step %zu (%s) at %.1f s: pad handed back (buttons %04X, stick %d,%d, %d presses held back)\n", g_step, why,
@@ -779,7 +785,7 @@ void auto_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
         const size_t at = s.find('@');
         const unsigned every = at != std::string::npos ? (unsigned)std::atoi(s.c_str() + at + 1) : g_every;
         if (cond(s.substr(2, at == std::string::npos ? std::string::npos : at - 2))) { g_press_until = 0; next_step(now); }
-        else if (now - g_press_t >= every) press(button_of(s[0]), now, 150);
+        else if (now - g_press_t >= every) { press(button_of(s[0]), now, 150); g_sub++; }   /* g_sub: the presses (the cap counts them) */
     } else if (s.size() == 1 && button_of(s[0])) {
         if (g_sub == 0) { press(button_of(s[0]), now, 150); g_sub = 1; }
         else if (now - g_press_t >= 700) next_step(now);
@@ -833,7 +839,8 @@ void discord_poll(unsigned long long now, uint16_t held, bool stick_centred)
     g_steps = split_steps(k_discord_script);
     g_step = 0; g_sub = 0; g_step_t = g_said_t = now; g_press_t = 0; g_press_until = 0;
     g_auto_on = true;
-    g_discord_run = true; g_nav_deadline = now + k_nav_limit_ms; g_nav_gate.start(held, stick_centred, now);   /* FIX: deadline and give-back */
+    g_steps_text = k_discord_script; g_nav_limit = jnng::limit_ms(k_discord_script);
+    g_discord_run = true; g_nav_deadline = now + g_nav_limit; g_nav_gate.start(held, stick_centred, now);   /* FIX: deadline and give-back */
     NLOG("[auto-online] discord join request (room %llu on %s): %s\n", (unsigned long long)room, srv, k_discord_script);
 }
 
@@ -882,6 +889,8 @@ void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (g_role) rb_phase_watch();   /* ENHANCEMENT (post-fight phase): the over / run counts of the AUTO_ONLINE script */
         if (!g_auto_on && g_discord_nav) discord_poll(now_ms(), *b, std::abs((int)*lx - 128) <= 48 && std::abs((int)*ly - 128) <= 48);
         if (g_auto_on) auto_pad(b, lx, ly);
+    } else if (g_discord_run && jnng::blank_other_port(port, true, jsp_net_lobby_phase() == JSP_LOBBY_RUNNING)) {   /* FIX (test15 review 3) */
+        *b = 0; *lx = 128; *ly = 128;
     }
     if (g_prev_pad) g_prev_pad(port, b, lx, ly);
 }
@@ -905,7 +914,8 @@ extern "C" int jsp_native_nav_start(const char* script)
     g_steps = split_steps(script);
     g_step = 0; g_sub = 0; g_step_t = g_said_t = now; g_press_t = 0; g_press_until = 0;
     g_auto_on = true;
-    g_discord_run = true; g_nav_deadline = now + k_nav_limit_ms; g_nav_gate.start(0xFFFF, false, now);   /* whatever is down at the first report (the tile's Cross) is held */
+    g_steps_text = script; g_nav_limit = jnng::limit_ms(script);   /* FIX (test15 review 1): 28 s, 60 s with a J step */
+    g_discord_run = true; g_nav_deadline = now + g_nav_limit; g_nav_gate.start(0xFFFF, false, now);   /* whatever is down at the first report (the tile's Cross) is held */
     NLOG("[auto-online] online menu hand-off: %s\n", script);
     return 1;
 }
@@ -917,6 +927,12 @@ extern "C" void jsp_native_nav_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     if (g_role || g_discord_nav) return;   /* pad() drives it */
     if (g_auto_on) auto_pad(b, lx, ly);
+}
+/* FIX (test15 review 3): ports 1-3 while a drive runs read an empty report; jsp_online_menu.cpp's filter calls it (pad() does it itself) */
+extern "C" void jsp_native_nav_blank(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
+{
+    if (!g_discord_run || !jnng::blank_other_port(port, true, jsp_net_lobby_phase() == JSP_LOBBY_RUNNING)) return;
+    *b = 0; *lx = 128; *ly = 128;
 }
 
 /* ENHANCEMENT (post-game / pick): when the room page's update last ran (GetTickCount64; 0 = never or the switch is off). Any thread. */

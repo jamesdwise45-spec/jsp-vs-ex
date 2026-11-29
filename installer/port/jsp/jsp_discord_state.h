@@ -53,13 +53,18 @@ inline std::string service_app_id(const std::string& ini)
     return std::string();
 }
 // Which application the presence runs under: JSP_DISCORD_APP_ID when set (an invalid one stays Invalid, never replaced), else the build's
-// service application only with JSP_DISCORD=1 (the player's own opt-in), else Unset.
+// service application only with JSP_DISCORD_SERVICE=1 (the player's own opt-in) and JSP_DISCORD not 0, else Unset.
+// FIX (test15 review REVIEW-MENU-DISCORD.md 6): the opt-in has a key of its own. test14's Online Settings wrote JSP_DISCORD=1 (Restore
+// defaults, or the row Off then On) at a time when that line did nothing; taken as the opt-in, it would have turned presence on under the
+// service's application without the player ever choosing it in a build where it worked. JSP_DISCORD_SERVICE is written only by test15's
+// Discord row turned On (with a service application in the build), so a fresh install, and every older settings file, stays off.
+constexpr const char* kServiceOptInKey = "JSP_DISCORD_SERVICE";
 struct AppChoice { AppId st = AppId::Unset; std::string id; bool service = false; };
-inline AppChoice choose_app_id(const std::string& app_setting, const std::string& discord, const std::string& service_id)
+inline AppChoice choose_app_id(const std::string& app_setting, const std::string& discord, const std::string& service_id, const std::string& service_optin)
 {
     AppChoice c;
     if (!app_setting.empty()) { c.st = app_id_setting(app_setting); if (c.st == AppId::Ok) c.id = app_setting; return c; }
-    if (discord == "1" && app_id_setting(service_id) == AppId::Ok) { c.st = AppId::Ok; c.id = service_id; c.service = true; }
+    if (discord != "0" && service_optin == "1" && app_id_setting(service_id) == AppId::Ok) { c.st = AppId::Ok; c.id = service_id; c.service = true; }
     return c;
 }
 // For the Online Settings page (jsp_discord_app_state): 1 = JSP_DISCORD_APP_ID is set, 2 = only the build's service names one, 0 = none.
@@ -414,7 +419,10 @@ inline Activity build(const JspPresenceRaw& r, const Online& o, const Track& t, 
         a.max = slots(o);
         a.size = o.members < 1 ? 1 : o.members > a.max ? a.max : o.members;
         a.party_id = "jsp-room-" + std::to_string(o.room);
-        if (a.size < a.max) a.join = encode_secret(server, o.room);
+        // FIX (test15 review 4): only the room's owner offers Join. On the joiner's PC the room's mode is known only once the 1 vs 1 link is
+        // confirmed (o.max is then 2); until then (or for good, if the link never comes up) a friend's Join could land as a third human in a
+        // 1 vs 1 room. The owner knows its own room mode. Friends still join from the owner's profile.
+        if (a.size < a.max && o.owner) a.join = encode_secret(server, o.room);
     }
     return a;
 }

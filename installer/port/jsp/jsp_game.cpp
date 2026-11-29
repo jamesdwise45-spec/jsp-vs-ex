@@ -114,6 +114,7 @@ extern "C" int  jsp_setting_get(const char* key, char* out, int n);
 /* feat_menu_pages.cpp (the two-page main menu, on by default; MENU_PAGES=0 turns it off) */
 bool mp_on(); int mp_rows(); void mp_pad(uint32_t port, uint16_t* b); void psbar_tick();
 void mp_tex_upload(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt);
+extern "C" __attribute__((weak)) int jsp_native_nav_busy(void);   /* jsp_net_native.cpp: 1 = a menu drive (hand-off / Discord Join) runs */
 extern "C" __attribute__((weak)) int jsp_ps_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);   /* feat_port_settings.cpp (may be absent): 1 = the screen used the input */
 extern volatile bool g_mp_training_start; extern volatile int g_mp_entry;
 /* feat_3v3.cpp (3v3 Free Battle; weak: absent = no 3v3) */
@@ -870,6 +871,8 @@ int menu_jump(int target, int from)
 
 int in_mouse_menus()
 {
+    /* FIX (test15 review 2): a mouse hover writes the menu cursor straight into game memory, past the menu drive's pad gate: off while a drive runs */
+    if (jsp_native_nav_busy && jsp_native_nav_busy()) return 0;
     const uint32_t s = vm_read32(0x0094DEC4u);
     return !fight_hud_up() && (s < 0xB || s == 0xF);
 }

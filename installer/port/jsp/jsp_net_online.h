@@ -191,7 +191,7 @@ inline std::string row_text(int row, int nc, const Rollback& rb)
 {
     switch (row) {
     case R_NETCODE: return std::string("Netcode: ") + name_of(nc);
-    case R_CONN: return std::string("Connection: ") + (rb.repsn ? (kRepsnWired ? "re-psn" : "re-psn (not wired yet)") : "Direct IP");
+    case R_CONN: return std::string("Connection: ") + (rb.repsn ? (kRepsnWired ? "Server room" : "Server room (not ready yet)") : "Direct IP");   // FIX (test15 review 8): no "re-psn"
     case R_ROLE: return std::string("Role: ") + (rb.repsn ? (rb.host ? "Host (create a room)" : "Join (oldest room)")
                                                          : (rb.host ? "Host (others join you)" : "Join (a host's address)"));
     case R_RELAY: return std::string("Allow relay: ") + (rb.relay ? "Yes" : "No");
@@ -310,25 +310,26 @@ enum OnlineSource : int { SRC_OTHER = 0, SRC_REPSN_INI = 1, SRC_PSNR_FLAG = 2, S
 struct Notice { std::string line1, line2; bool any() const { return !line1.empty(); } };
 
 // The player-facing text: what is wrong (line 1) and the fix (line 2). ASCII only (the overlay font). Empty for None or an unknown code.
+// FIX (test15 review 8): plain words, short; no setting names (JSP_ROLLBACK_*), no file names (repsn.ini, play_settings.txt), no "re-psn":
+// the fix is always a place the player can open (Options > Port Settings > Online, or the settings window's Online tab). The log lines
+// (refuse() below) keep the exact keys for support.
 inline Notice notice_text(Refusal r, int src = SRC_REPSN_INI)
 {
     Notice n;
     auto put = [&](const char* a, const char* b) { n.line1 = std::string("Rollback is off: ") + a; n.line2 = b; };
     switch (r) {
-    case Refusal::BothOn:
-        if (src == SRC_PSNR_FLAG) put("the --psnr launch option turns on the game's own online.", "Remove --psnr to use rollback. Only one online method can be on.");
-        else if (src == SRC_ENVIRONMENT) put("PSNR_SERVER is set (the game's own online).", "Remove PSNR_SERVER to use rollback. Only one online method can be on.");
-        else if (src == SRC_REPSN_INI) put("repsn.ini has enabled=1 (the game's own online) and a rollback role key is set.", "Remove JSP_ROLLBACK_LISTEN/JOIN/VIA for Online Battle + rollback, or set enabled=0 in repsn.ini.");
-        else put("the game's own online (PS3_NET_ONLINE) is on too.", "Turn the game's own online off to use rollback. Only one online method can be on.");
+    case Refusal::BothOn:   // a launch option or the environment cannot be changed in a menu: the launcher starts the game without them
+        put("the game's own online is on too.", src == SRC_PSNR_FLAG || src == SRC_ENVIRONMENT ? "Only one can be on. Start the game from the launcher."
+                                                                                                : "Only one can be on. Pick one in the settings window, Online tab.");
         break;
-    case Refusal::RepsnNoRole: put("JSP_ROLLBACK_VIA=repsn needs JSP_ROLLBACK_ROLE=host or join.", "Add JSP_ROLLBACK_ROLE=host or join to play_settings.txt, or Port Settings > Online."); break;
-    case Refusal::BadListen: put("JSP_ROLLBACK_LISTEN is not a port from 1 to 65535.", "Set JSP_ROLLBACK_LISTEN=36200 (any free port) in play_settings.txt, or Port Settings > Online."); break;
-    case Refusal::RoleKeys: put("set at most one of JSP_ROLLBACK_LISTEN (host) or JSP_ROLLBACK_JOIN (join).", "Keep only one of the two lines in play_settings.txt, or Options > Port Settings > Online."); break;
-    case Refusal::BadJoin: put("JSP_ROLLBACK_JOIN is not IP:PORT (for example 192.0.2.10:36200).", "Set JSP_ROLLBACK_JOIN=IP:PORT of the host in play_settings.txt, or Port Settings > Online."); break;
-    case Refusal::NotWired: put("this build cannot reach re-psn rooms.", "Use a direct IP connection (JSP_ROLLBACK_LISTEN or JSP_ROLLBACK_JOIN)."); break;
-    case Refusal::RepsnNoIdentity: put("repsn.ini has no valid server= or name=.", "Set server= and name= in repsn.ini (keep enabled=0 for rollback), or Port Settings > Online."); break;
-    case Refusal::RepsnLongName: put("the online name is longer than 16 characters.", "Pick a shorter online name: settings window, Online tab (or name= in repsn.ini)."); break;
-    case Refusal::NoSocket: put("the UDP port could not be opened.", "Close the program that uses it, or pick another JSP_ROLLBACK_LISTEN port."); break;
+    case Refusal::RepsnNoRole: put("no role (Host or Join) is set.", "Pick Host or Join in Options > Port Settings > Online."); break;
+    case Refusal::BadListen: put("the port is not a number from 1 to 65535.", "Set the port in Options > Port Settings > Online (36200 works)."); break;
+    case Refusal::RoleKeys: put("both a host port and a host address are set.", "Keep only one in Options > Port Settings > Online."); break;
+    case Refusal::BadJoin: put("the host address is not IP:port (like 192.0.2.10:36200).", "Fix the host address in Options > Port Settings > Online."); break;
+    case Refusal::NotWired: put("this build cannot reach server rooms.", "Use Direct IP in Options > Port Settings > Online."); break;
+    case Refusal::RepsnNoIdentity: put("no server or online name is set.", "Set both in Options > Port Settings > Online."); break;
+    case Refusal::RepsnLongName: put("the online name is longer than 16 characters.", "Pick a shorter name in Options > Port Settings > Online."); break;
+    case Refusal::NoSocket: put("the network port could not be opened.", "Close the program using it, or pick another port in Port Settings > Online."); break;
     case Refusal::NativeUsOnly: put("rollback needs the US disc (BLUS31519).", "Online Battle still works on this disc, with the game's own netcode."); break;
     default: break;
     }
