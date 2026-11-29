@@ -90,6 +90,10 @@ extern "C" __attribute__((weak)) void jsp_discord_join_done(int ok);
 extern "C" __attribute__((weak)) void jsp_net_overlay_released(void);        // jsp_net_game.cpp: draw its badge / ping / message line again
 extern "C" __attribute__((weak)) const jpart::Art* jsp_net_pick_art(void);   // jsp_net_game.cpp: its after-match art (JSP_ROLLBACK_PICK=1)
 extern "C" __attribute__((weak)) int jsp_discord_app_state(void);            // jsp_discord.cpp: the Discord row's application (1 set, 2 service, 0 none)
+// FIX (test14 tester logs: Recent opponents stayed empty): what writes recent_opponents.txt after a finished rollback match
+extern "C" __attribute__((weak)) int jsp_net_lobby_phase(void);             // jsp_net_game.cpp: 3 = a rollback match runs; any thread
+extern "C" __attribute__((weak)) int jsp_online_1v1_applied(void);          // jsp_net_game.cpp (lane K): the link plays 1 vs 1
+extern "C" int ps3_np_matching2_room(uint64_t* room, int* members, int* max, int* is_owner, char* peer, int peer_n);   // toolkit patch 7924; any thread
 
 namespace {
 
@@ -145,6 +149,7 @@ struct Shared {
     std::atomic<bool> held{ false };    // this file holds the overlay layer
     std::atomic<bool> shown{ false };   // the page was published since it opened (input counts from then on)
     std::atomic<bool> art_ready{ false };
+    std::atomic<bool> hub_open{ false };   // FIX (test14): the hub (not the settings page alone from Port Settings) is open: Discord says "Online Battle menu"
     std::shared_ptr<const jponl::OnlineArt> oart; const jpart::Art* part = nullptr; jpui::Jmf jmf;   // set once by the loader (art_ready)
     std::atomic<const jpart::Art*> part_pub{ nullptr };   // the after-match art for jsp_net_game.cpp (shared, never freed)
     std::atomic<bool> exiting{ false }; // the host exit began (atexit): no more overlay calls, the filters pass reports through
@@ -323,6 +328,47 @@ void start_worker()
 }
 
 // ---- data -------------------------------------------------------------------------------------------------------------------------
+// the Recent opponents file: beside play_settings.txt
+std::string recent_path()
+{
+    std::string p = jps::io_path();
+    const size_t sl = p.find_last_of("\\/");
+    return (sl == std::string::npos ? std::string(".") : p.substr(0, sl)) + "/" + jorc::kFileName;
+}
+// FIX (test14 tester logs: nothing ever wrote recent_opponents.txt): port 0's pad thread, every report. While a rollback match runs, the room view
+// once a second (the other member's online name); when a match of at least 30 s ends, the opponent goes into the file (opt-in, JSP_ONLINE_RECENT=1),
+// on a thread of its own (a load, an add, a flushed save: never on the pad thread).
+jorc::MatchWatch g_match;
+uint64_t g_match_peek = 0;
+std::mutex g_recent_mu;   // one save at a time
+void recent_tick(uint64_t now)
+{
+    if (!jsp_net_lobby_phase) return;
+    const bool running = jsp_net_lobby_phase() == jorc::MatchWatch::kRunning;
+    if (!running && !g_match.running()) return;   // the common case: one atomic read
+    std::string peer; uint64_t room = 0; jor::Mode mode = jor::Mode::Unknown;
+    if (running) {
+        if (now - g_match_peek < 1000) return;
+        g_match_peek = now;
+        char pn[20] = ""; int members = 0, max = 0, own = 0;
+        if (ps3_np_matching2_room(&room, &members, &max, &own, pn, (int)sizeof pn) != 2) { room = 0; pn[0] = 0; }
+        peer = pn;
+        mode = jsp_online_1v1_applied && jsp_online_1v1_applied() ? jor::Mode::M1v1 : jor::Mode::M2v2;
+    }
+    const jorc::Record r = g_match.tick(running, now, peer, room, mode);
+    if (!r.due || !jorc::enabled(setting(jorc::kKeyRecent).c_str())) return;
+    char srv[160] = "", nm[64] = "", cid[24] = ""; int rtt = 0;
+    if (!jsp_online_repsn_identity(srv, sizeof srv, nm, sizeof nm, cid, sizeof cid, &rtt) || !srv[0]) { OLOG("recent: no online server: the opponent is not kept\n"); return; }
+    const std::string server = srv, self = nm, path = recent_path();
+    const int cap = jorc::cap_of(setting(jorc::kKeyRecentMax).c_str());
+    try {
+        std::thread([r, server, self, path, cap] {
+            std::lock_guard<std::mutex> lk(g_recent_mu);
+            const bool ok = jorc::record_opponent(path, cap, r, server, self, (int64_t)std::time(nullptr));
+            OLOG("recent: the opponent of the match that ended %s (%s)\n", ok ? "kept" : "NOT kept", jor::mode_text(r.mode));   // no name in the log
+        }).detach();
+    } catch (...) { OLOG("recent: no thread: the opponent is not kept\n"); }
+}
 void read_base()
 {
     jomb::Snap s;
@@ -336,11 +382,8 @@ void read_base()
     s.version = s.version.empty() ? std::string("J-Stars Victory VS+") : "J-Stars Victory VS+  " + s.version;
     s.recent_on = jorc::enabled(setting("JSP_ONLINE_RECENT").c_str());
     if (s.recent_on) {   // the local file beside play_settings.txt (opt-in), read once per open
-        std::string p = jps::io_path();
-        const size_t sl = p.find_last_of("\\/");
-        p = (sl == std::string::npos ? std::string(".") : p.substr(0, sl)) + "/recent_opponents.txt";
         jorc::RecentStore st;
-        st.load_file(p);
+        st.load_file(recent_path());
         const int64_t now_s = (int64_t)std::time(nullptr);
         for (const jorc::Opponent& o : s.server.empty() ? st.list() : st.on_server(s.server))
             s.recent.push_back({ o.name, jor::mode_text(o.mode), jorc::when_text(o.when, now_s) });
@@ -368,6 +411,7 @@ void open_common(uint64_t now, bool hub)
 void publish_view()
 {
     S.open = g_flow.open;
+    S.hub_open = g_flow.open && !g_flow.from_port_menu;
     S.view = g_flow.view(0, 0); S.view_key = S.view.key(); S.view_open = true;
     start_worker(); kick();
     for (auto& e : g_flow.events) OLOG("%s\n", e.c_str());
@@ -376,7 +420,7 @@ void publish_view()
 void close_locked(const char* why)
 {
     if (g_flow.open) g_flow.close(why);
-    S.open = false;
+    S.open = false; S.hub_open = false;
     if (S.view_open) S.gate.closed();   // every button held now stays hidden until it is let go
     S.view_open = false; kick();
     for (auto& e : g_flow.events) OLOG("%s\n", e.c_str());
@@ -444,6 +488,7 @@ void pad_closed(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly, uint64_t
 {
     S.gate.release(port, b, lx, ly);   // the buttons held when a page closed stay hidden from everything after this filter until let go
     if (port != 0) return;
+    recent_tick(now);   // FIX (test14): Recent opponents (no page is open during a match)
     const uint16_t own = *b;   // the player's own buttons (after the release mask), before a hand-off script adds its presses
     if (jsp_native_nav_pad) jsp_native_nav_pad(b, lx, ly);   // a hand-off script, when jsp_net_native.cpp's own filter is not installed
     {   // the join target of a hand-off: given up when its drive ended without joining (player input, the 60 s limit, a stall)
@@ -522,6 +567,8 @@ void rstick(uint32_t port, uint16_t* rx, uint16_t* ry)
 // The overlay layer is shared: jsp_port_menu.cpp and jsp_net_game.cpp draw nothing while this file holds it.
 extern "C" int jsp_online_menu_overlay_held(void) { return !S.exiting.load() && (S.held.load() || S.view_open.load()) ? 1 : 0; }
 extern "C" int jsp_online_menu_b_on(void) { return g_on ? 1 : 0; }
+// FIX (test14 tester logs: the open hub showed as "Main menu" on Discord): 1 = the hub is open (jsp_discord.cpp: "Online Battle menu"). Any thread.
+extern "C" int jsp_online_menu_hub_open(void) { return g_on && !S.exiting.load() && S.hub_open.load() ? 1 : 0; }
 // A pad filter installed after this file's (so it runs first: JSP_ROLLBACK_PICK's) calls this at its top: the buttons held when a page
 // closed are hidden from it too. With no page ever closed it changes nothing. Pad thread only, no lock.
 extern "C" void jsp_online_menu_pad_first(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)

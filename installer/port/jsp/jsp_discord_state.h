@@ -91,6 +91,7 @@ struct Online {
     std::string peer;              // the other player's online name, "" when alone
     int rollback = 0;              // our GekkoNet rollback runs the fight (jsp_net_presence)
     int joining = 0;               // a Discord join is on its way to a room
+    int hub = 0;                   // FIX (test14 tester logs): the layout B online hub is open (jsp_online_menu_hub_open); it covers the main menu
 };
 inline int slots(const Online& o) { return o.max > 0 ? o.max : 2; }
 // FIX (test14 tester logs): the room's places as the party shows them: a 1 vs 1 room (the host offers it, or the link plays it) holds 2 humans,
@@ -117,6 +118,7 @@ inline Phase phase(const JspPresenceRaw& r, const Online& o, const Track& t)
         return Phase::Room;
     }
     if (o.joining) return Phase::Joining;
+    if (o.hub && !r.fight && !r.charsel && !r.stagesel && !r.title) return Phase::OnlineMenu;   // FIX (test14): was "Main menu" under the hub
     if (o.m2 == 1 && !r.fight && !r.charsel && !r.stagesel && !r.title) return Phase::OnlineMenu;
     return Phase::Offline;
 }

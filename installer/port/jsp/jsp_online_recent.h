@@ -1,4 +1,4 @@
-// jsp_online_recent.h -- ENHANCEMENT (online menus, Recent opponents; not wired yet): the last opponents of this PC, kept in a small local file.
+// jsp_online_recent.h -- ENHANCEMENT (online menus, Recent opponents; written after each finished rollback match since test14, MatchWatch): the last opponents of this PC, kept in a small local file.
 // Header only: installer/tools/online_recent_test.cpp runs it on the host. Design: D:\jsp-audit\ui\DATA-BACKENDS.md.
 //
 // Privacy: OPT-IN (JSP_ONLINE_RECENT=1; unset or anything else = nothing is recorded, and the menu should offer the switch). Each entry holds
@@ -277,6 +277,47 @@ private:
     std::string salt_, service_;
     std::vector<Opponent> v_;
 };
+
+// FIX (test14 tester logs: Recent opponents stayed empty, nothing wrote the file): when to record an opponent. The glue (jsp_online_menu.cpp)
+// feeds the rollback phase (jsp_net_lobby_phase: 3 = a match runs) and, while a match runs, the game's room view (ps3_np_matching2_room: the
+// first other member's online name, the room id) and the mode the link plays. A match that ran at least kMinMatchMs and then left the running
+// phase (it ended: the match was over, or the link closed) gives one Record with the last name seen; a match without a name, or shorter (a
+// start that failed), gives none. Pure: installer/tools/online_recent_test.cpp drives it.
+constexpr uint64_t kMinMatchMs = 30000;
+struct Record { bool due = false; std::string peer; jor::Mode mode = jor::Mode::Unknown; uint64_t room = 0; };
+class MatchWatch {
+public:
+    static constexpr int kRunning = 3;   // JSP_LOBBY_RUNNING
+    // every poll: running = the phase is RUNNING now; peer / room / mode: the room view now (read only while running; "" / 0 when unknown)
+    Record tick(bool running, uint64_t now, const std::string& peer, uint64_t room, jor::Mode mode)
+    {
+        Record r;
+        if (running) {
+            if (!run_) { run_ = true; since_ = now; peer_.clear(); room_ = 0; mode_ = jor::Mode::Unknown; }
+            if (!peer.empty()) peer_ = peer;
+            if (room) room_ = room;
+            if (mode != jor::Mode::Unknown) mode_ = mode;
+            return r;
+        }
+        if (!run_) return r;
+        run_ = false;
+        if (now - since_ < kMinMatchMs || peer_.empty()) return r;
+        r.due = true; r.peer = peer_; r.mode = mode_; r.room = room_;
+        return r;
+    }
+    bool running() const { return run_; }
+private:
+    bool run_ = false; uint64_t since_ = 0, room_ = 0; std::string peer_; jor::Mode mode_ = jor::Mode::Unknown;
+};
+// One finished match into the file at `path`: load (keeps the file's salt), add, save. false = not recorded (bad name, this player, no server)
+// or not saved (the old file stays).
+inline bool record_opponent(const std::string& path, int cap, const Record& r, const std::string& server, const std::string& self, int64_t when)
+{
+    RecentStore st(cap);
+    st.load_file(path);
+    if (!st.add(r.peer, false, r.mode, when, server, r.room, self)) return false;
+    return st.save_file(path);
+}
 
 }  // namespace jorc
 

@@ -66,6 +66,12 @@ int main()
     CHECK(a.details == "Online Battle menu" && a.party_id.empty());
     JspPresenceRaw title = menu; title.title = 1;
     CHECK(build(title, m1, t, "srv").details == "Title screen");             // a context left started is not "online" on the title
+    {   // FIX (test14 tester logs): the layout B hub open over the main menu (no Matching2 context yet) is the Online Battle menu, not "Main menu"
+        Online hub; hub.hub = 1; Track th;
+        CHECK(build(menu, hub, th, "srv").details == "Online Battle menu" && build(title, hub, th, "srv").details == "Title screen");
+        Online hubj = hub; hubj.joining = 1; CHECK(build(menu, hubj, th, "srv").details == "Joining a friend's room");
+        Online hubr = room(1, 2); hubr.hub = 1; CHECK(build(menu, hubr, th, "srv").details != "Online Battle menu");   // in a room: the room wins
+    }
     Online host = room(1, 1);
     note(t, menu, host); a = build(menu, host, t, "srv");
     CHECK(a.details == "Hosting a Friendly Match" && a.state == "Waiting for an opponent");

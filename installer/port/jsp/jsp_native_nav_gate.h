@@ -56,9 +56,9 @@ public:
         if (edge & kAbort) { t.abort = Why::Circle; return t; }
         if (edge) { t.ignored = edge; ignored_++; }
         const int dx = std::abs(lx - 128), dy = std::abs(ly - 128);
-        const bool far = dx >= kFarStick || dy >= kFarStick, in = dx <= 48 && dy <= 48;
-        if (in) stick_ok_ = true;
-        if (far && stick_ok_) {
+        const bool far_out = dx >= kFarStick || dy >= kFarStick, centred = dx <= 48 && dy <= 48;   // (not "far": windows.h defines it away)
+        if (centred) stick_ok_ = true;
+        if (far_out && stick_ok_) {
             if (!far_since_) far_since_ = now ? now : 1;
             else if (now - far_since_ >= kFarHoldMs) { t.abort = Why::Stick; return t; }
         } else far_since_ = 0;

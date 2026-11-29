@@ -44,6 +44,7 @@ extern "C" int jsp_setting_get(const char* key, char* out, int n);
 extern "C" int jsp_online_repsn_identity(char* server, int sn, char* name, int nn, char* comm, int cn, int* report_rtt);   // jsp_online.cpp
 // the runtime's Matching2 emulation (toolkit patch 7924), any thread
 extern "C" int ps3_np_matching2_room(uint64_t* room, int* members, int* max, int* is_owner, char* peer, int peer_n);
+extern "C" __attribute__((weak)) int jsp_online_menu_hub_open(void);   // jsp_online_menu.cpp (layout B): 1 = the online hub is open
 extern "C" void ps3_np_matching2_set_join_target(uint64_t room);
 extern "C" int ps3_np_matching2_join_target(uint64_t* room);
 // lane K (test14 online 1 vs 1, jsp_net_game.cpp): the host's room mode (1 = 1 vs 1) and whether this link plays 1 vs 1; weak: absent = 2 vs 2
@@ -107,6 +108,7 @@ jdp::Online read_online()
         o.max = jdp::party_max(o.max, one);
     }
     int players = 0, host = 0; o.rollback = jsp_net_presence(&players, &host);
+    o.hub = jsp_online_menu_hub_open && jsp_online_menu_hub_open() ? 1 : 0;   // FIX (test14 tester logs): the open hub is the Online Battle menu
     std::lock_guard<std::mutex> l(g_join_m);
     o.joining = g_join.active() && !(o.m2 == 2 && o.room == g_join.req.room) ? 1 : 0;
     return o;
