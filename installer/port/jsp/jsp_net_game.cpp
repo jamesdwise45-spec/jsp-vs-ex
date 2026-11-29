@@ -127,6 +127,7 @@ static_assert((int)jspnet::kLinkTagRanked != (int)jspnet::kLinkTagPostgame && (i
 #include "jsp_mods_glue.h"   // rollback_gate, kModsNotAsListed (ENHANCEMENT, mods)
 #include "jsp_version_line.h"   // parse_version_txt (ENHANCEMENT, version mismatch message)
 #include "jsp_thread_bit.h"   // jtb::thread_bit: guest thread id 1..64 -> mask bit t - 1 (helper-thread register save / restore)
+#include "jsp_thread_hold.h"  // jth::Hold: suspend the helper threads around the register save / write-back (FIX test16)
 #include "jsp_rb_guard.h"     // FIX (test13): NULL-call loop count, desync-first order, register write-back skips, loader boundary wait (pure, host-tested)
 #include "jsp_fs_idle.h"     // FIX (test14): the sound barrier's exact idle test, its causes and the middle-wait switch (pure, host-tested)
 #include "jsp_net_1v1.h"      // ENHANCEMENT (test14): online 1 vs 1, the host-decides agreement on the link and its start block (pure, host-tested)
@@ -889,6 +890,8 @@ void print_clock_readers()
 // it for exactly one cycle, with the clock at the tick's time, and waits until it sleeps again before the tick runs.
 extern "C" int (*g_ps3_usleep_hook)(ppu_context* ctx, uint64_t usec);
 uint64_t g_regs_saved = 0, g_regs_restored = 0, g_regs_skipped = 0, g_regs_allow = 0;
+uint64_t g_regs_hold_fail = 0, g_regs_raced = 0;   // FIX (test16): helper threads that could not be held; DIAGNOSTIC: copies during which the marker changed (only without the hold)
+bool regs_hold_on();   // below
 double g_hold_ms = 0; uint64_t g_holds = 0, g_hold_renders = 0;   // FIX (hold at the boundary while no tick may run): totals for the end line   // helper thread registers (regs_save / regs_restore below)
 std::atomic<bool> g_cri_on{false}; std::atomic<uint32_t> g_cri_go{0}, g_cri_ack{0}; std::atomic<int> g_cri_parked{0}; std::atomic<DWORD> g_cri_tid{0};
 HANDLE g_cri_ev = nullptr; uint64_t g_cri_cycles = 0, g_cri_timeouts = 0; double g_cri_wait_ms = 0;
@@ -1073,7 +1076,7 @@ void cri_lock_end()
     if (!g_cri_on.load()) return;
     g_cri_on.store(false); SetEvent(g_cri_ev);
     std::fprintf(stderr, "[net] sound server lock ended: %llu cycles, mean wait %.2f ms, %llu timeouts\n", (unsigned long long)g_cri_cycles, g_cri_cycles ? g_cri_wait_ms / g_cri_cycles : 0.0, (unsigned long long)g_cri_timeouts);
-    std::fprintf(stderr, "[net] helper thread registers: saved at %llu ticks, written back %llu times, %llu not (not parked in the same wait, or no save)\n", (unsigned long long)g_regs_saved, (unsigned long long)g_regs_restored, (unsigned long long)g_regs_skipped);
+    std::fprintf(stderr, "[net] helper thread registers: saved at %llu ticks, written back %llu times, %llu not (not parked in the same wait, or no save); hold %s, %llu could not be held, %llu raced (moved during a copy)\n", (unsigned long long)g_regs_saved, (unsigned long long)g_regs_restored, (unsigned long long)g_regs_skipped, regs_hold_on() ? "on" : "OFF", (unsigned long long)g_regs_hold_fail, (unsigned long long)g_regs_raced);
     std::fprintf(stderr, "[net] waits for a tick at the boundary: %llu, %.0f ms in all, %llu render-only frames after 400 ms\n", (unsigned long long)g_holds, g_hold_ms, (unsigned long long)g_hold_renders);
     std::fprintf(stderr, "[net] file thread waits: %llu, mean %.3f ms, max %.1f ms, %llu timeouts\n", (unsigned long long)g_fs_waits, g_fs_waits ? g_fs_wait_ms / g_fs_waits : 0.0, g_fs_wait_max, (unsigned long long)g_fs_timeouts);
     fs_check_pickups();
@@ -1124,53 +1127,97 @@ struct TickRegs { uint32_t tick = 0xFFFFFFFFu; uint64_t mask = 0; ThrRegs t[65];
 constexpr int kRegRing = 16;
 TickRegs* g_regs = nullptr;
 bool thread_regs_on() { static const bool v = [] { char b[8] = {}; const char* g = gated_get("JSP_NET_THREAD_REGS", b, sizeof b); return !(g && g[0] == '0'); }(); return v; }
+// FIX (test16, root cause of the t15-e 2v2 host crash "stuck calling 0x0000000F", research/CRIFS_ROOT_CAUSE.md; JSP_NET_REGS_HOLD=0 = the test15 way, only with
+// JSP_ROLLBACK_ALLOW_DEBUG=1): the save and the write-back ran while the CRI threads were running. Their wait is the toolkit's 1 ms lwcond poll, so a "parked"
+// thread leaves it and runs guest code about 1000 times a second; a thread that left between the census and the copy got registers of another frame (r31 of
+// the CRI wait in the server loop: it called through the event's lwmutex owner word, 0x0000000F). Now the threads to save / write back are suspended first
+// (jth::Hold), the census is read with them stopped, the copy is done, and only then do they run again; "the same wait" also needs the same r1 (jrg::regs_skip_kind).
+bool regs_hold_on() { static const bool v = [] { char b[8] = {}; const char* g = gated_get("JSP_NET_REGS_HOLD", b, sizeof b); return !(g && g[0] == '0'); }(); return v; }
+// TEST (repro, only with JSP_ROLLBACK_ALLOW_DEBUG=1): JSP_NET_REGS_RACE_US=N waits N us between the census and the copy (save and write-back). With the hold off
+// a CRI thread can leave its wait inside the gap (the race of the t15-e crash, minutes instead of days); with the hold on it cannot move.
+uint32_t regs_race_us() { static const uint32_t v = [] { char b[16] = {}; const char* g = gated_get("JSP_NET_REGS_RACE_US", b, sizeof b); const long n = g && *g ? std::atol(g) : 0; return (uint32_t)(n < 0 ? 0 : n > 20000 ? 20000 : n); }(); return v; }
+void regs_race_gap() { const uint32_t us = regs_race_us(); if (!us) return; const int64_t t0 = qpc_now(); while (qpc_ms(t0, qpc_now()) * 1000.0 < (double)us) YieldProcessor(); }
+// Suspends the alive guest threads of `mask` (bit tid - 1 set in *held for each one held). No stdio, no allocation.
+void regs_hold(jth::Hold& h, uint64_t mask, uint64_t* held)
+{
+    *held = 0;
+    for (uint32_t t = 1; t < 65; t++) {
+        if (!jtb::has_thread(mask, t)) continue;
+        uint64_t o[5] = {}; char nm[64];
+        if (!ps3_ppu_thread_view(t, o, nm)) continue;
+        if (!regs_hold_on()) { *held |= jtb::thread_bit(t); continue; }   // the test15 way: counted as held, nothing suspended
+        if (h.add((DWORD)o[0])) *held |= jtb::thread_bit(t); else g_regs_hold_fail++;
+    }
+}
+struct RegsCensus { uint32_t kind[65], id[65], obj[65], lr[65]; uint8_t alive[65], unrel[65]; };
+void regs_census(RegsCensus* c) { uint32_t ov = 0, ub = 0; ps3_hle_thread_census(c->kind, c->id, c->obj, c->lr, c->alive, c->unrel, &ov, &ub); }
 void regs_save(uint32_t tick)
 {
     if (g.bench || !thread_regs_on()) return;
     if (!g_regs) g_regs = new TickRegs[kRegRing];
     TickRegs& R = g_regs[tick % kRegRing]; R.tick = tick; R.mask = 0;
-    static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
-    ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
+    static RegsCensus C, C2; uint64_t held = 0;
+    jth::Hold h; regs_hold(h, g_regs_allow, &held);   // nothing below may print or allocate until h.release()
+    regs_census(&C);
+    regs_race_gap();
     for (uint32_t t = 1; t < 65; t++) {
-        if (!jtb::has_thread(g_regs_allow, t) || !alive[t] || kind[t] == 0 || unrel[t]) continue;   // running guest code (or an unreliable marker): nothing safe to take
+        if (!jtb::has_thread(g_regs_allow, t) || !jrg::regs_save_ok(jtb::has_thread(held, t), C.alive[t] != 0, C.kind[t], C.unrel[t] != 0)) continue;   // running guest code, unreliable or not held: nothing safe to take
         ppu_context* c = ps3_ppu_thread_ctx(t); if (!c) continue;
-        ThrRegs& r = R.t[t]; r.kind = kind[t]; r.lr = lr[t];
+        ThrRegs& r = R.t[t]; r.kind = C.kind[t]; r.lr = C.lr[t];
         std::memcpy(r.gpr, c->gpr, sizeof r.gpr); std::memcpy(r.fpr, c->fpr, sizeof r.fpr); std::memcpy(r.vr, c->vr, sizeof r.vr);
         r.cr = c->cr; r.xer = c->xer; r.fpscr = c->fpscr; r.vscr = c->vscr; r.lrr = c->lr; r.ctr = c->ctr;
         R.mask |= jtb::thread_bit(t);
     }
+    regs_census(&C2);   // DIAGNOSTIC: a marker that changed while its registers were copied (never with the hold): that save is dropped
+    for (uint32_t t = 1; t < 65; t++) if (jtb::has_thread(R.mask, t) && (C2.kind[t] != C.kind[t] || C2.lr[t] != C.lr[t])) { R.mask &= ~jtb::thread_bit(t); g_regs_raced++; }
+    h.release();
     g_regs_saved++;
 }
 // DIAGNOSTIC (test13, room 38: three PCs each skipped one write-back at the rollback that preceded the desync, and the log could not say which thread): every skip
-// is logged (the first kRegsSkipLines of a match, then a count) with the tick, the depth, the thread and its marker kind and caller lr at the save and now.
+// is logged (the first kRegsSkipLines of a match, then a count) with the tick, the depth, the thread and its marker kind, caller lr and r1 at the save and now.
 constexpr uint32_t kRegsSkipLines = 16;
 uint32_t g_regs_skip_lines = 0;
-void regs_skip_line(uint32_t tick, uint32_t t, jrg::RegSkip why, uint32_t kind_was, uint32_t lr_was, uint32_t kind_now, uint32_t lr_now)
+void regs_skip_line(uint32_t tick, uint32_t t, jrg::RegSkip why, uint32_t kind_was, uint32_t lr_was, uint32_t kind_now, uint32_t lr_now, uint64_t sp_was = 0, uint64_t sp_now = 0)
 {
     if (g_regs_skip_lines++ >= kRegsSkipLines) { if (g_regs_skip_lines == kRegsSkipLines + 1) std::fprintf(stderr, "[net] helper thread registers: further skips in this match not shown (count in the end line)\n"); return; }
     char nm[64] = "-"; uint64_t o[5] = {};
     if (t && !ps3_ppu_thread_view(t, o, nm)) std::snprintf(nm, sizeof nm, "(gone)");
-    std::fprintf(stderr, "[net] helper thread registers NOT written back: rollback to tick %u (session tick %u, %u deep), tid %u \"%s\": %s; at the save kind %u lr 0x%08X, now kind %u lr 0x%08X\n",
-                 tick, tick - g.base, g.done_now - tick, t, nm, jrg::regs_skip_name(why), kind_was, lr_was, kind_now, lr_now);
+    std::fprintf(stderr, "[net] helper thread registers NOT written back: rollback to tick %u (session tick %u, %u deep), tid %u \"%s\": %s; at the save kind %u lr 0x%08X sp 0x%08X, now kind %u lr 0x%08X sp 0x%08X\n",
+                 tick, tick - g.base, g.done_now - tick, t, nm, jrg::regs_skip_name(why), kind_was, lr_was, (uint32_t)sp_was, kind_now, lr_now, (uint32_t)sp_now);
 }
 uint32_t regs_restore(uint32_t tick)   // returns the write-backs skipped by this rollback (FIX test13: JSP_NET_REGS_SKIP_FAIL acts on it)
 {
     if (!g_regs || g.bench) return 0;
     TickRegs& R = g_regs[tick % kRegRing];
     if (R.tick != tick) { g_regs_skipped++; regs_skip_line(tick, 0, jrg::RegSkip::NoSave, 0, 0, 0, 0); return 1; }
-    static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
-    ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
-    uint32_t skipped = 0;
-    for (uint32_t t = 1; t < 65; t++) {
-        if (!jtb::has_thread(R.mask, t)) continue;
-        const ThrRegs& r = R.t[t];
-        const jrg::RegSkip why = jrg::regs_skip_kind(true, alive[t] != 0, r.kind, r.lr, kind[t], lr[t]);
-        if (why != jrg::RegSkip::None) { g_regs_skipped++; skipped++; regs_skip_line(tick, t, why, r.kind, r.lr, kind[t], lr[t]); continue; }   // not parked in the same wait: leave it
-        ppu_context* c = ps3_ppu_thread_ctx(t); if (!c) continue;
-        std::memcpy(c->gpr, r.gpr, sizeof r.gpr); std::memcpy(c->fpr, r.fpr, sizeof r.fpr); std::memcpy(c->vr, r.vr, sizeof r.vr);
-        c->cr = r.cr; c->xer = r.xer; c->fpscr = r.fpscr; c->vscr = r.vscr; c->lr = r.lrr; c->ctr = r.ctr;
-        g_regs_restored++;
+    static RegsCensus C, C2; uint64_t held = 0;
+    struct Skip { uint32_t t, kind, lr; uint64_t sp; jrg::RegSkip why; };
+    static Skip sk[65]; int nsk = 0; uint64_t wrote = 0; uint32_t raced = 0;
+    {
+        jth::Hold h; regs_hold(h, R.mask, &held);   // FIX (test16): nothing below may print or allocate until h.release()
+        regs_census(&C);
+        regs_race_gap();
+        for (uint32_t t = 1; t < 65; t++) {
+            if (!jtb::has_thread(R.mask, t)) continue;
+            const ThrRegs& r = R.t[t];
+            ppu_context* c = ps3_ppu_thread_ctx(t);
+            const uint64_t sp_now = c ? c->gpr[1] : 0;
+            jrg::RegSkip why = regs_hold_on() ? jrg::regs_skip_kind(true, C.alive[t] != 0 && c, jtb::has_thread(held, t), r.kind, r.lr, r.gpr[1], C.kind[t], C.lr[t], sp_now)
+                                              : jrg::regs_skip_kind(true, C.alive[t] != 0, r.kind, r.lr, C.kind[t], C.lr[t]);   // the test15 rule (JSP_NET_REGS_HOLD=0)
+            if (why == jrg::RegSkip::None && !c) why = jrg::RegSkip::Ended;
+            if (why != jrg::RegSkip::None) { if (nsk < 65) sk[nsk++] = {t, C.kind[t], C.lr[t], sp_now, why}; continue; }   // not parked in the same wait: leave it
+            std::memcpy(c->gpr, r.gpr, sizeof r.gpr); std::memcpy(c->fpr, r.fpr, sizeof r.fpr); std::memcpy(c->vr, r.vr, sizeof r.vr);
+            c->cr = r.cr; c->xer = r.xer; c->fpscr = r.fpscr; c->vscr = r.vscr; c->lr = r.lrr; c->ctr = r.ctr;
+            wrote |= jtb::thread_bit(t);
+        }
+        regs_census(&C2);   // DIAGNOSTIC: a thread whose marker changed during its write-back got registers of another frame (never with the hold)
+        for (uint32_t t = 1; t < 65; t++) if (jtb::has_thread(wrote, t) && (C2.kind[t] != C.kind[t] || C2.lr[t] != C.lr[t])) { raced++; g_regs_raced++; }
+        h.release();
     }
+    uint32_t skipped = 0;
+    for (int i = 0; i < nsk; i++) { const ThrRegs& r = R.t[sk[i].t]; g_regs_skipped++; skipped++; regs_skip_line(tick, sk[i].t, sk[i].why, r.kind, r.lr, sk[i].kind, sk[i].lr, r.gpr[1], sk[i].sp); }
+    for (uint32_t t = 1; t < 65; t++) if (jtb::has_thread(wrote, t)) g_regs_restored++;
+    if (raced) std::fprintf(stderr, "[net] helper thread registers: %u thread(s) left their wait DURING the write-back at the rollback to tick %u (registers of another frame)\n", raced, tick);
     return skipped;
 }
 // FIX (test13, JSP_NET_REGS_SKIP_FAIL=1, off by default): a skipped write-back ends the fight (as a refused restore) instead of going on with a helper thread that
@@ -1572,7 +1619,7 @@ void reset_match()
     g_hz = jph::Match(); g_hz_exit = 0; g_hz_after_rerun = false;   // DIAGNOSTIC (per-hitch line): per match
     g_audio_waits = g_audio_timeouts = 0; g_audio_wait_ms = 0;
     g_hold_ms = 0; g_holds = g_hold_renders = 0;
-    g_regs_saved = g_regs_restored = g_regs_skipped = 0; g_regs_skip_lines = 0;
+    g_regs_saved = g_regs_restored = g_regs_skipped = 0; g_regs_skip_lines = 0; g_regs_hold_fail = g_regs_raced = 0;
     if (g_regs) for (int i = 0; i < kRegRing; i++) { g_regs[i].tick = 0xFFFFFFFFu; g_regs[i].mask = 0; }   // tick numbers repeat in the next fight
     g_ko_track = 0;   // the offline game as before (set again by start_session)
     rk_hold(false); g_rk.arm_pending = false;   // ENHANCEMENT (test14): no session runs: score uploads go through again (patch 7960), no takeover waits
