@@ -76,11 +76,11 @@ struct Netcode { Rb rb = Rb::No; const char* text = ""; };
 inline Netcode netcode_for(Mode mode, Ver ver, bool tagged, bool host_rb, int players, int max_players_setting)
 {
     if (mode == Mode::M3v3) return { Rb::No, "3 vs 3: coming later" };
-    if (ver == Ver::Other) return { Rb::No, "Another version: the game's own netcode" };
-    if (tagged && !host_rb) return { Rb::No, "The game's own netcode (the host's choice)" };
-    if (players > 2 && players > max_players_setting) return { Rb::No, "The game's own netcode (3-4 players; rollback needs JSP_ROLLBACK_MAX_PLAYERS 4 on every PC)" };
-    if (ver == Ver::Unknown) return { Rb::Maybe, "Rollback if both run the same build" };
-    if (players > 2) return { Rb::Yes, "Rollback (3-4 players: every PC needs JSP_ROLLBACK_MAX_PLAYERS 4)" };
+    if (ver == Ver::Other) return { Rb::No, "Other version: game netcode" };
+    if (tagged && !host_rb) return { Rb::No, "Game netcode (host's choice)" };
+    if (players > 2 && players > max_players_setting) return { Rb::No, "Game netcode: 3-4 player rollback is off on your PC." };
+    if (ver == Ver::Unknown) return { Rb::Maybe, "Rollback if you both run the same version." };
+    if (players > 2) return { Rb::Yes, "Rollback (3-4 players)" };
     return { Rb::Yes, "Rollback" };
 }
 
@@ -265,7 +265,7 @@ struct RoomEntry {
     Rb rb = Rb::No; bool rollback = false; const char* netcode = "";   // for the fight this PC would join (members + 1 humans)
     std::string display_name() const { return name.empty() ? std::string("?") : name; }
     std::string mode_label() const { return mode_text(mode); }
-    const char* version_text() const { return ver == Ver::Match ? "Same version" : ver == Ver::Other ? "Another version" : "?"; }
+    const char* version_text() const { return ver == Ver::Match ? "Same version" : ver == Ver::Other ? "Another version" : "Not shown"; }
     std::string players_text() const { return std::to_string(members) + "/" + std::to_string(max); }
 };
 inline RoomEntry make_entry(const WireRoom& w, const Context& c)
@@ -291,7 +291,8 @@ inline bool in_tab(const RoomEntry& e, Tab t) { return tab_enabled(t) && (t == T
 inline int signal_bars(int ms) { return ms < 0 ? 0 : ms < 40 ? 5 : ms < 80 ? 4 : ms < 120 ? 3 : ms < 180 ? 2 : 1; }
 inline const char* ping_verdict(int ms)
 {
-    return ms < 0 ? "Ping shows after you join" : ms < 80 ? "Good for rollback" : ms < 150 ? "Playable" : ms < 250 ? "Laggy" : "Too far for a smooth fight";
+    // FIX (text review): this is the ping to the server, the same for every room: no verdict about the fight
+    return ms < 0 ? "Ping shows after you join" : ms < 150 ? "Server close" : "Server far";
 }
 inline std::string ping_text(int ms, bool estimate) { return ms < 0 ? std::string("-- ms") : (estimate ? "~" : "") + std::to_string(ms) + " ms"; }
 // the smallest of the last 8 round trips (one slow reply does not move the figure)

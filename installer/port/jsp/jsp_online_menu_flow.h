@@ -17,7 +17,8 @@
 // Watch and the 3 vs 3 filter are shown disabled ("3 vs 3 online is coming later"). Nothing loops on screen except the busy icon.
 //
 // Hand-offs (Go): the hub never plays a match itself. Quick Play joins the room jor::RoomList::quick_pick chooses (a tag of this build: rollback
-// for sure), through the runtime's join target (the Discord Join path), else waits up to kQuickWaitMs for one and then offers Create a Room;
+// for sure), through the runtime's join target (the Discord Join path); with open rooms listed but none tagged for this build it hands off to the
+// game's own Search for a Room after kQuickFallbackMs (FIX, test14); with no open room it waits up to kQuickWaitMs and then offers Create a Room;
 // with the port's room list off (JSP_ROOM_LIST=0) it hands off to the game's own Search for a Room. Ranked Match, Create a Room and Search for a
 // Room hand off to the game's own screens. A room from the list or a code is joined through the join target. Direct Connection opens the
 // Netcode tab of Online Settings (the existing direct-IP rollback keys, applied at the next start).
@@ -74,6 +75,7 @@ struct Action { Go go = Go::None; uint64_t room = 0; std::string why; int mode =
 inline uint64_t ms_since(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 inline constexpr uint64_t kQuickWaitMs = 30000;   // Quick Play waits this long for a room before it offers Create a Room
 inline constexpr uint64_t kQuickErrorMs = 1500;   // an error is believed only this long after the start (the start's own refresh must go out first)
+inline constexpr uint64_t kQuickFallbackMs = 2500; // FIX (test14): rooms listed but none tagged for this build this long after the start: the game's own search
 inline constexpr uint64_t kIdleLeaveMs = 180000;  // the hub closes after 180 s without input (JSP_ONLINE_MENU_IDLE_S; 0 = never)
 
 struct RecentRow { std::string name, mode, when; };
@@ -89,7 +91,9 @@ struct Snap {
     int offer_mode = 2;                // jsp_online_1v1_room_mode(): what this PC offers when it hosts (1 = 1 vs 1, 2 = 2 vs 2)
     bool one_ok = true;                // JSP_ONLINE_1V1 is not 0 (jsp_native_1v1_on): 1 vs 1 can be chosen
     bool rollback = true;              // the badge: this session can play rollback
+    int discord_app = 1;               // jsp_discord_app_state(): 1 = JSP_DISCORD_APP_ID set, 2 = only the build's service, 0 = none
     std::string version;               // the legend's right-hand text
+    std::string release;               // FIX (text review): this game's version as the main menu shows it (release.txt), "" when not known
 };
 
 // ---- the switch and the entry -------------------------------------------------------------------------------------------------------
@@ -103,7 +107,7 @@ inline bool open_hub_now(bool on, bool main_list, bool page_ok, int row, bool cr
 {
     return on && main_list && page_ok && row == kOnlineBattleRow && cross_edge && !nav_busy;
 }
-// The hand-off scripts (jsp_net_native.cpp's autopilot steps, run with the player's input handed back at once and a 60 s limit). They start on
+// The hand-off scripts (jsp_net_native.cpp's autopilot steps, run with the player's presses held back, a fresh Circle handing the pad back at once, and a 60 s limit). They start on
 // the main list where the hub was opened (Online Battle highlighted) and end on the game's own screen: the Online Battle list is Rank Match,
 // Friendly Match; Friendly Match is Create a Room, Search for a Room (k_host_script / k_join_script). JoinRoom is the Discord Join drive: the
 // runtime's join target makes the search list that one room, and J presses Cross until it is joined.
@@ -120,11 +124,18 @@ inline const char* nav_script(Go g)
 
 // ---- the hand-off decisions (pure) -------------------------------------------------------------------------------------------------
 enum class QP { Join, Wait, NoRoom, Error, GameSearch };
+// FIX (test14 tester logs: Quick Play never found a room, 9 of 9 tries): quick_pick takes only rooms with this build's room tag (patch 7943), and
+// the tag is off by default (JSP_ROOM_ADVERT), so no room ever qualified. Now: a tagged room of this build is still joined at once; when the list
+// has open rooms but none qualifies (no tags, or other builds) for kQuickFallbackMs, Quick Play hands off to the game's own Search for a Room
+// (the Search route): the game's own filters leave out the rooms it cannot join (in a fight, closed: the "not in this search" of b/cur:1866), the
+// player sees the rooms and picks one, and the port never puts a player blind into an untagged room whose mode it cannot see (a 1 vs 1 room shows
+// 4 places: a third human would land in it) or of another build. No open room at all: wait as before, then the no-room dialog (Create a Room).
 inline QP quick_play(const Snap& s, uint64_t since, uint64_t now, jor::RoomEntry* pick)
 {
     if (!s.list_on) return QP::GameSearch;   // no port list: the game's own Search for a Room
     if (s.list.quick_pick(jor::Tab::All, pick)) return QP::Join;
     if (!s.list.has_data() && !s.list.error().empty() && !s.list.in_flight() && ms_since(now, since) >= kQuickErrorMs) return QP::Error;
+    if (s.list.has_data() && !s.list.rooms(jor::Tab::All).empty() && ms_since(now, since) >= kQuickFallbackMs) return QP::GameSearch;
     if (ms_since(now, since) >= kQuickWaitMs) return QP::NoRoom;
     return QP::Wait;
 }
@@ -137,13 +148,13 @@ inline Go code_decision(const std::string& typed, const std::string& server, con
 {
     const jocode::Decoded d = jocode::decode(typed, server);
     if (d.kind != jocode::Kind::Room) {
-        *why = d.kind == jocode::Kind::ServerInvite ? "That is a re-psn invite code: this build cannot join those yet." : jocode::kind_text(d.kind);
+        *why = d.kind == jocode::Kind::ServerInvite ? "That's a server invite code. This version can't use those yet." : jocode::kind_text(d.kind);
         return Go::None;
     }
     bool listed = false;
     for (const jor::RoomEntry& e : list.rooms(jor::Tab::All)) {
         if (e.id != d.room) continue;
-        if (!jocode::host_matches(d, e.host)) { *why = "That room now belongs to someone else (the server restarted?). Ask for a new code."; return Go::None; }
+        if (!jocode::host_matches(d, e.host)) { *why = "That code is out of date. Ask for a new one."; return Go::None; }
         listed = true;
     }
     *room = d.room;
@@ -157,7 +168,7 @@ enum Glyph { G_CROSS = 0, G_CIRCLE, G_SQUARE, G_TRIANGLE };
 struct TabV { std::string label; int state = TAB_INACTIVE; };
 struct LegendV { int glyph = G_CROSS; std::string word; };
 struct ChipV { std::string text; int kind = 0; };   // 0 gold, 1 dark, 2 off (grey)
-struct TileV { std::string name, sub; std::vector<ChipV> chips; int hero = 0; float box[4] = { 0, 0, 1, 1 }; };
+struct TileV { std::string name, sub; std::vector<ChipV> chips; int hero = 0; float box[4] = { 0, 0, 1, 1 }; bool off = false; };   // off: shown greyed ("Coming later")
 struct RecentV { std::string name, line, chip; bool won = false; int icon = 0; };
 struct RoomV { std::string name, host, mode, netcode, version; int n = 0, max = 0, ms = -1, rb = 0; };
 struct RowV { std::string label, value; bool cycles = false, sep = false; };
@@ -205,6 +216,7 @@ public:
     std::string msg; bool msg_err = false;
     uint16_t prev = 0;
     uint64_t last_input = 0;
+    bool code_on = false;   // FIX (text review): Join with Code opens its page (off: greyed "Coming later" until a room code is shown somewhere)
     Snap snap;
     std::vector<Action> out;
     std::vector<std::string> events;
@@ -249,7 +261,11 @@ public:
             jor::RoomEntry pick;
             const QP q = quick_play(snap, dlg_since, now, &pick);
             if (q == QP::Join) { dlg = D_NONE; join(pick.id, "Quick Play: " + pick.host + "'s room"); }
-            else if (q == QP::GameSearch) { dlg = D_NONE; go(Go::Search, "Quick Play without the port's room list: the game's own Search for a Room"); }
+            else if (q == QP::GameSearch) {
+                dlg = D_NONE;
+                go(Go::Search, snap.list_on ? "Quick Play: no room tagged for this build: the game's own Search for a Room"
+                                            : "Quick Play without the port's room list: the game's own Search for a Room");
+            }
             else if (q == QP::Error) { dlg = D_ERROR; dlg_btn = 0; dlg_why = snap.list.error(); events.push_back("quick play: error: " + dlg_why); }
             else if (q == QP::NoRoom) { dlg = D_NOROOM; dlg_btn = 0; events.push_back("quick play: no room in 30 s"); }
             return;
@@ -259,6 +275,8 @@ public:
         if (idle_ms && dlg != D_LOADING && !(screen == S_SETTINGS && set.editing()) && ms_since(now, last_input) >= idle_ms) idle_leave(now);
     }
     std::vector<Action> take() { std::vector<Action> a; a.swap(out); return a; }
+    // FIX (text review): the glue's hand-off notice on the help band (the page stays up for it), and its end
+    void notice(const std::string& m) { say(m); }
 
     // the hub's tab row: L1 / R1 (dir -1 / +1), wrapping, the disabled tabs skipped
     static int next_tab(int t, int dir, int n, bool (*enabled)(int))
@@ -340,6 +358,7 @@ private:
     {
         screen = S_SETTINGS; from_port_menu = false; msg.clear();
         set.one_ok = snap.one_ok;
+        set.discord_app = snap.discord_app;
         set.enter(be, io, t);
         for (auto& e : set.events) events.push_back(e);
         set.events.clear();
@@ -364,8 +383,9 @@ private:
         tile = t;
         if (t == T_QUICK) quick_start(now);
         else if (t == T_RANKED) go(Go::Ranked, "the game's own Rank Match");
+        else if (t == T_CODE && !code_on) say(kCodeLaterText);   // FIX (text review): no screen shows a room code yet, so nobody has one to type
         else if (t == T_CODE) { screen = S_CODE; code.clear(); code_pos = 0; code_check = 0; msg.clear(); events.push_back("join with code"); }
-        else { settings_back_tab = HT_PLAY; enter_settings(ST_NETCODE); say("Direct connection: Netcode > Rollback, start-up link, then Direct IP. Applies on the next start."); }
+        else { settings_back_tab = HT_PLAY; enter_settings(ST_NETCODE); say("Set Netcode to Rollback by IP, then enter the host's address. Restart the game to apply."); }
     }
 
     void feed_hub(uint16_t e, uint64_t now)
@@ -379,7 +399,7 @@ private:
             return;
         }
         if (hub_tab == HT_PLAY) {
-            if (e & B_TRIANGLE) { say("Discord invite: open or join a room; friends then press Join on your Discord profile."); return; }
+            if (e & B_TRIANGLE) { say("Friends can join from your Discord profile while you're in a room."); return; }
             if (zone == Z_SIDE) {   // Recent opponents
                 const int n = int(snap.recent.size());
                 if (n == 0) { zone = Z_MAIN; return; }
@@ -389,7 +409,7 @@ private:
                 if (e & (B_SQUARE | B_CROSS)) {
                     const std::string nm = snap.recent[size_t(std::min(recent_sel, n - 1))].name;
                     go(Go::Create, "invite " + nm + ": a room of your own");
-                    say("Create the room, then send " + nm + " its code or a Discord invite.");
+                    say("Create a Room, then tell " + nm + " to pick it in Rooms.");
                 }
                 return;
             }
@@ -594,11 +614,20 @@ inline std::string fold_latin(const std::string& s)
 // which of the game's four player icons a name shows (stable per name; the store keeps no icon)
 inline int icon_of(const std::string& name) { uint32_t h = 2166136261u; for (unsigned char ch : name) h = (h ^ ch) * 16777619u; return int(h >> 7) & 3; }
 inline std::string ms_text(int ms) { return ms < 0 ? std::string("--") : std::to_string(ms); }
+// FIX (text review): "1 room" / "3 rooms"; an error text as a sentence ("no answer from the server" -> "No answer from the server.")
+inline std::string rooms_text(int n) { return std::to_string(n < 0 ? 0 : n) + (n == 1 ? " room" : " rooms"); }
+inline std::string sentence(std::string t)
+{
+    if (t.empty()) return t;
+    if (t[0] >= 'a' && t[0] <= 'z') t[0] = char(t[0] - 'a' + 'A');
+    if (t.back() != '.' && t.back() != '?' && t.back() != '!') t += '.';
+    return t;
+}
 inline RoomV room_view(const jor::RoomEntry& e, int rtt)
 {
     RoomV r;
     r.name = e.display_name() == "?" ? e.host + "'s room" : e.display_name();
-    r.host = e.host; r.mode = e.mode == jor::Mode::Unknown ? std::string(jor::mode_text(e.tab_mode)) + "?" : e.mode_label();
+    r.host = e.host; r.mode = e.mode == jor::Mode::Unknown ? std::string("--") : e.mode_label();   // FIX (text review): an untagged room shows no mode
     r.n = e.members; r.max = e.max; r.ms = rtt; r.rb = int(e.rb);
     r.netcode = e.netcode; r.version = e.version_text();
     return r;
@@ -608,12 +637,15 @@ inline PageView Flow::view(int w, int h) const
 {
     PageView v;
     v.screen = screen; v.w = w; v.h = h;
-    v.badge = snap.rollback ? "Rollback On" : "Game netcode";
+    v.badge = snap.rollback ? "Rollback On" : "Rollback Off";
     v.version = snap.version;
     const jor::RoomList& L = snap.list;
     const std::string upd = L.updated_text(snap.now);
     const int open_n = L.rooms_open();
-    const std::string srv = "re-psn";
+    // FIX (text review): the status plate, short enough for the space left of R1: "3 rooms open  |  2 s ago"
+    const std::string age = upd.compare(0, 8, "updated ") == 0 ? upd.substr(8) : upd;
+    const std::string status = !snap.list_on ? std::string("Room list off") : open_n >= 0 ? rooms_text(open_n) + " open  |  " + age
+                             : !L.error().empty() && !L.in_flight() ? std::string("Server not reached") : upd;
     if (screen == S_HUB) {
         v.title = "Online Battle";
         for (int t = 0; t < kHubTabs; t++) {
@@ -621,14 +653,19 @@ inline PageView Flow::view(int w, int h) const
             tv.state = t == hub_tab ? TAB_ACTIVE : !hub_tab_enabled(t) ? TAB_DISABLED : (zone == Z_TABS && tab_focus == t) ? TAB_FOCUSED : TAB_INACTIVE;
             v.tabs.push_back(tv);
         }
-        v.status = !snap.list_on ? srv + "  |  room list off" : open_n < 0 ? srv + "  |  " + upd : srv + "  |  " + std::to_string(open_n) + (open_n == 1 ? " room" : " rooms") + "  |  " + upd;
+        v.status = status;
         if (hub_tab == HT_PLAY) {
-            v.help = zone == Z_TABS && tab_focus == HT_WATCH ? "Watching matches is coming later." : "Jump into the first open room that fits.    L1 / R1 switch tabs.";
-            v.legend = { { G_CROSS, "Confirm" }, { G_CIRCLE, "Back" }, { G_TRIANGLE, "Discord invite" } };
-            TileV q; q.name = "Quick Play"; q.sub = "1 vs 1 or 2 vs 2, first open room."; q.chips = { { "ROLLBACK", 0 } }; q.hero = 2; q.box[0] = 0.36f; q.box[2] = 0.92f;
-            TileV r; r.name = "Ranked Match"; r.sub = "Ranked fights, on rollback."; r.chips = { { "ROLLBACK", 0 } }; r.hero = 8; r.box[0] = 0.40f; r.box[2] = 0.92f;
-            TileV c; c.name = "Join with Code"; c.sub = "A friend's private room."; c.hero = 5; c.box[0] = 0.36f; c.box[2] = 0.90f;
-            TileV d; d.name = "Direct Connection"; d.sub = "By address: LAN and tests."; d.hero = 1; d.box[0] = 0.40f; d.box[2] = 0.92f;
+            static const char* const k_tile_help[4] = { "Joins an open room on your version, or opens the game's own room search.", "Opens the game's Rank Match.",
+                                                         kCodeLaterText, "Play one friend by IP address (restart needed)." };
+            const char* tile_help = tile == T_CODE && code_on ? "Type the code a friend sent you." : k_tile_help[tile & 3];
+            v.help = zone == Z_TABS && tab_focus == HT_WATCH ? "Watching matches is coming later." : zone == Z_MAIN ? tile_help
+                   : zone == Z_SIDE ? "Cross: create a room to play this player again." : "L1 / R1: change tabs.";
+            v.legend = { { G_CROSS, "Confirm" }, { G_CIRCLE, "Back" } };
+            // FIX (text review): subtitles of 22 characters or fewer (they end where the tile's art begins)
+            TileV q; q.name = "Quick Play"; q.sub = "Finds an open room."; q.chips = { { "ROLLBACK", 0 } }; q.hero = 2; q.box[0] = 0.36f; q.box[2] = 0.92f;
+            TileV r; r.name = "Rank Match"; r.sub = "The game's Rank Match."; r.chips = { { "ROLLBACK", 0 } }; r.hero = 8; r.box[0] = 0.40f; r.box[2] = 0.92f;
+            TileV c; c.name = "Join with Code"; c.sub = code_on ? "Type a friend's code." : "Coming later."; c.off = !code_on; c.hero = 5; c.box[0] = 0.36f; c.box[2] = 0.90f;
+            TileV d; d.name = "Direct Connection"; d.sub = "Play by IP address."; d.hero = 1; d.box[0] = 0.40f; d.box[2] = 0.92f;
             v.tiles = { q, r, c, d };
             v.tile_focus = zone == Z_MAIN ? tile : -1;
             v.recent_on = snap.recent_on;
@@ -642,13 +679,15 @@ inline PageView Flow::view(int w, int h) const
             }
             v.recent_focus = zone == Z_SIDE ? recent_sel : -1;
         } else {
-            v.help = "Join an open room, or make your own.    L1 / R1 switch tabs.";
-            v.legend = { { G_CROSS, "Join" }, { G_CIRCLE, "Back" }, { G_SQUARE, "Create a Room" }, { G_TRIANGLE, "Refresh" } };
-            TileV c; c.name = "Create a Room"; c.sub = "1 vs 1 or 2 vs 2, CPU fill."; c.hero = 6; c.box[0] = 0.40f; c.box[2] = 0.92f;
-            c.chips = { { "1 VS 1", !snap.one_ok ? 2 : create_mode == 1 ? 0 : 1 }, { "2 VS 2", create_mode == 1 ? 1 : 0 }, { "3 VS 3  LATER", 2 } };
+            v.help = "Join an open room, or press Square to make your own.";
+            // FIX (text review): the Cross label says what Cross does where the focus is
+            const char* cross = zone == Z_SIDE ? (side == 0 ? "Create a Room" : "Open") : zone == Z_TABS ? "Confirm" : "Join";
+            v.legend = { { G_CROSS, cross }, { G_CIRCLE, "Back" }, { G_SQUARE, "Create a Room" }, { G_TRIANGLE, "Refresh" } };
+            TileV c; c.name = "Create a Room"; c.sub = create_mode == 1 ? "Mode: 1 vs 1" : "Mode: 2 vs 2, CPU fill"; c.hero = 6; c.box[0] = 0.40f; c.box[2] = 0.92f;
+            c.chips = { { "1 VS 1", !snap.one_ok ? 2 : create_mode == 1 ? 0 : 1 }, { "2 VS 2", create_mode == 1 ? 1 : 0 } };
             if (zone == Z_SIDE && side == 0)
-                v.help = snap.one_ok ? std::string("Left / Right: 1 vs 1 or 2 vs 2.  ") + kOneNewText : std::string(kOneOffText);
-            TileV a; a.name = "All rooms"; a.sub = open_n < 0 ? std::string("Every open room. Filter by mode.") : std::to_string(std::max(open_n, 0)) + " open on re-psn. Filter by mode.";
+                v.help = snap.one_ok ? std::string("Left / Right: pick 1 vs 1 or 2 vs 2. ") + kOneNewText : std::string(kOneOffText);
+            TileV a; a.name = "All Rooms"; a.sub = open_n < 0 ? std::string("Every open room.") : rooms_text(open_n) + " open now.";
             a.hero = 3; a.box[0] = 0.40f; a.box[1] = 0.1f; a.box[2] = 0.80f;
             v.tiles = { c, a };
             v.side_focus = zone == Z_SIDE ? side : -1;
@@ -656,11 +695,11 @@ inline PageView Flow::view(int w, int h) const
             v.room_sel = zone == Z_MAIN && !v.rooms.empty() ? std::min(room_sel, int(v.rooms.size()) - 1) : -1;
             v.rooms_note = "Newest first  |  " + upd;
             const int all = L.count(jor::Tab::All);
-            if (all > kHubRoomRows) v.rooms_foot = std::to_string(all - kHubRoomRows) + " more in All rooms";
-            if (!snap.list_on) { v.state_title = "The room list is off"; v.state_line1 = "JSP_ROOM_LIST=0: use the game's own Search for a Room."; }
+            if (all > kHubRoomRows) v.rooms_foot = std::to_string(all - kHubRoomRows) + " more in All Rooms";
+            if (!snap.list_on) { v.state_title = "Room list off"; v.state_line1 = "Use Friendly Match > Search for a Room."; }
             else if (v.rooms.empty()) {
-                if (!L.has_data()) { v.state_title = L.error().empty() ? "Looking for rooms..." : "Can't reach re-psn"; v.state_line1 = L.error().empty() ? "Asking the server for its room list." : L.error(); }
-                else { v.state_title = "No open rooms yet"; v.state_line1 = "Make one now: it shows here and on your Discord profile."; }
+                if (!L.has_data()) { v.state_title = L.error().empty() ? "Looking for rooms..." : "Can't reach the server"; v.state_line1 = L.error().empty() ? "Asking the server for its room list." : sentence(L.error()); }
+                else { v.state_title = "No open rooms"; v.state_line1 = "No one has a room open right now. Create one and friends can find it here."; }
             }
         }
     } else if (screen == S_ROOMS) {
@@ -670,16 +709,16 @@ inline PageView Flow::view(int w, int h) const
             tv.state = t == filter ? TAB_ACTIVE : !jor::tab_enabled(jor::Tab(t)) ? TAB_DISABLED : TAB_INACTIVE;
             v.tabs.push_back(tv);
         }
-        v.status = srv + "  |  " + std::to_string(std::max(open_n, 0)) + " open  |  " + upd;
+        v.status = status;
         const std::vector<jor::RoomEntry> rv = page_rooms();
         if (rv.empty()) {
-            v.help = !snap.list_on ? "The room list is off (JSP_ROOM_LIST=0)." : "No rooms yet. Make one: friends see it here and on Discord.";
-            v.legend = { { G_CROSS, "Confirm" }, { G_CIRCLE, "Back" }, { G_TRIANGLE, "Refresh" } };
+            v.help = !snap.list_on ? "Room list off. Use Friendly Match > Search for a Room." : "Create a Room, or wait: the list checks again every 5 s.";
+            v.legend = { { G_CROSS, "Confirm" }, { G_CIRCLE, "Back" }, { G_SQUARE, "Create a Room" }, { G_TRIANGLE, "Refresh" } };
             v.empty_focus = empty_btn;
             v.create_sub = create_mode == 1 ? "1 vs 1" : "2 vs 2, CPU fill";
-            if (!L.has_data() && !L.error().empty()) { v.state_title = "Can't reach re-psn"; v.state_line1 = L.error(); v.state_line2 = "Try again with Triangle, or check Online Settings."; }
+            if (!L.has_data() && !L.error().empty()) { v.state_title = "Can't reach the server"; v.state_line1 = sentence(L.error()); v.state_line2 = "Try again with Triangle, or check Online Settings."; }
             else if (!L.has_data()) { v.state_title = "Looking for rooms..."; v.state_line1 = "Asking the server for its room list."; }
-            else { v.state_title = "No open rooms yet"; v.state_line1 = "Nobody has opened a room on re-psn in the last few minutes."; v.state_line2 = "Make one now: it shows here and on your Discord profile."; }
+            else { v.state_title = "No open rooms"; v.state_line1 = "No one has a room open right now."; v.state_line2 = "Create one and friends can find it here."; }
         } else {
             v.help = "Join a room, or press Square to make your own.";
             v.legend = { { G_CROSS, "Join" }, { G_CIRCLE, "Back" }, { G_SQUARE, "Create a Room" }, { G_TRIANGLE, "Refresh" } };
@@ -694,8 +733,13 @@ inline PageView Flow::view(int w, int h) const
         v.title = "Online Settings";
         for (int t = 0; t < kSetTabs; t++) { TabV tv; tv.label = set_tab_text(t); tv.state = t == set.tab ? TAB_ACTIVE : TAB_INACTIVE; v.tabs.push_back(tv); }
         v.status = "Saved when you leave";
-        v.legend = set.editing() ? std::vector<LegendV>{ { G_CROSS, "OK" }, { G_CIRCLE, "Cancel" }, { G_SQUARE, "Delete" } }
-                                 : std::vector<LegendV>{ { G_CROSS, "Edit" }, { G_CIRCLE, "Back" }, { G_SQUARE, "Defaults" } };
+        {   // FIX (text review): Cross says what it does on the focused row; the About tab has nothing to change
+            const int fr = set.row();
+            const char* cross = fr == SR_TEST ? "Test" : fr == SR_RESTORE ? "Restore" : set.cycles(fr) ? "Change" : "Edit";
+            v.legend = set.editing() ? std::vector<LegendV>{ { G_CROSS, "OK" }, { G_CIRCLE, "Cancel" }, { G_SQUARE, "Delete" } }
+                     : set.tab == ST_ABOUT ? std::vector<LegendV>{ { G_CIRCLE, "Back" } }
+                                           : std::vector<LegendV>{ { G_CROSS, cross }, { G_CIRCLE, "Back" }, { G_SQUARE, "Defaults" } };
+        }
         const std::vector<int> r = set.rows(set.tab);
         const int top = scroll_top(set.top, set.sel, int(r.size()), kSetRows);
         for (int i = top; i < int(r.size()) && i < top + kSetRows; i++) {
@@ -711,37 +755,43 @@ inline PageView Flow::view(int w, int h) const
             v.det_head = cur == jpno::R_RELAY ? "Relay" : cur == jpm::ROW_NAME ? "Online name" : "Server";
             v.det_text = { cur == jpno::R_RELAY ? "Used only if a direct path between the PCs fails and the server offers a relay. It adds some delay."
                          : cur == jpm::ROW_NAME ? "The name other players see in rooms: 3 to 16 letters, digits, - or _, starting with a letter."
-                                                 : "The re-psn server lists the rooms and introduces players. The fight itself runs directly between your PCs." };
+                                                 : "The server lists rooms and connects players. The fight runs directly between your PCs." };
             const int ms = snap.rtt;
             v.det_facts.push_back({ "STATUS", !snap.list_on ? "Room list off" : L.has_data() ? "Connected  |  ~" + ms_text(ms) + " ms  |  " + std::to_string(std::max(open_n, 0)) + " rooms open"
-                                                : !L.error().empty() ? "Not reached: " + L.error() : "Not checked yet: Test connection" });
+                                                : !L.error().empty() ? "Not reached: " + sentence(L.error()) : "Not checked yet. Press Cross on Test connection." });
             if (snap.list_on && L.has_data()) { v.det_ms = ms; v.det_rest = "|  " + std::to_string(std::max(open_n, 0)) + " rooms open"; }
             v.det_facts.push_back({ "ADDRESS", snap.server.empty() ? std::string("(no server set)") : snap.server });
         } else if (set.tab == ST_NETCODE) {
             v.help = set.editing() ? "Up / Down: digit   Left / Right: place"
-                   : set.row() == SR_MODE ? std::string(snap.one_ok ? "Room mode: what Create a Room makes.  " + std::string(kOneNewText) : kOneOffText)
-                   : "Rollback feels like offline play. Use Delay only if a fight keeps stuttering.";
+                   : set.row() == SR_MODE ? std::string(snap.one_ok ? "Room mode: what Create a Room makes. " + std::string(kOneNewText) : kOneOffText)
+                   : "Everyone in a room needs the same netcode. Changes apply after a restart.";
             v.det_head = "Netcode";
             const int nc = set.m.nc;
-            v.det_opts = { { "Online Battle + rollback", "The game's own rooms; rollback runs the fight, so your inputs show at once.", nc == jpno::NC_NATIVE },
-                           { "Delay", "The game's own netcode, as on PS3: both PCs wait a few frames.", nc == jpno::NC_DELAY },
-                           { "Rollback, start-up link", "A direct link (port or address), made at start.", nc == jpno::NC_ROLLBACK },
+            v.det_opts = { { "Rollback", "Friendly Match rooms, with rollback: your inputs show at once.", nc == jpno::NC_NATIVE },
+                           { "Delay (PS3 netcode)", "The original netcode: both PCs wait a few frames.", nc == jpno::NC_DELAY },
+                           { "Rollback by IP", "Connect to one PC by IP address when the game starts.", nc == jpno::NC_ROLLBACK },
                            { "Off", "No online play.", nc == jpno::NC_OFF } };
+            if (set.m.net_on) v.det_text.push_back(set.status());   // FIX (text review): this session against what is saved, here too
         } else if (set.tab == ST_DISCORD) {
-            v.help = "Discord shows your screen and lets friends join your room.";
+            v.help = set.row() == SR_DISCORD && snap.discord_app == 0 ? "Discord status isn't set up in this install."
+                   : set.row() == SR_DISCORD && snap.discord_app == 2 ? "Turn On to show your game on Discord. Applies after a restart."
+                   : "Your Discord status shows what you're playing. Friends can join your room from it.";
             v.det_head = "Discord";
-            v.det_text = { "Rich Presence needs the Discord app running on this PC. Join from Discord moves the game's menus into the friend's room for you.",
-                           "Recent opponents keeps the names of the players you met, on this PC only. Off unless you turn it on." };
+            v.det_text = { "Needs the Discord app running on this PC. When you accept an invite, the game opens the room for you. Circle stops it.",
+                           "Recent opponents keeps the online names of the players you meet, on this PC only. Off unless you turn it on." };
         } else {
-            v.help = "Netcode settings cannot change in a session: saved settings apply on the next start.";
+            v.help = "Version and online status. Netcode changes apply after you restart the game.";
             v.det_head = "About";
             if (set.m.net_on) { v.det_text.push_back(set.status()); v.det_text.push_back(jpno::exclusion_line(set.m.nc)); }
-            v.det_facts.push_back({ "VERSION", snap.version.empty() ? std::string("(unknown)") : snap.version });
-            if (set.m.io) { std::string p = jps::display_path(set.m.io->path()); if (p.size() > 60) p = "..." + p.substr(p.size() - 57); v.det_facts.push_back({ "SETTINGS FILE", p }); }
+            // FIX (text review): the version the main menu shows (release.txt), the one fact every tester needs; the settings file path is gone
+            // (it wrapped out of the plate)
+            v.det_facts.push_back({ "VERSION", snap.release.empty() ? std::string("Not shown in this build") : snap.release });
+            v.det_text.push_back("Everyone in a room needs this version.");
+            v.det_facts.push_back({ "SERVER", snap.server.empty() ? std::string("(no server set)") : snap.server });
         }
     } else {
         v.title = "Join with Code";
-        v.help = "Up / Down: character   Left / Right: place   Square: delete   Cross: join";
+        v.help = "Up / Down: change letter   Left / Right: move";
         v.legend = { { G_CROSS, "Join" }, { G_CIRCLE, "Back" }, { G_SQUARE, "Delete" } };
         v.code = code; v.code_pos = code_pos;
     }
@@ -750,20 +800,20 @@ inline PageView Flow::view(int w, int h) const
     // the dialog
     v.dlg.kind = dlg; v.dlg.focus = dlg_btn;
     if (dlg == D_LOADING) {
-        v.dlg.title = "Finding a room"; v.dlg.line1 = "Looking on re-psn for an open room that fits."; v.dlg.line2 = "Standing by...";
+        v.dlg.title = "Finding a room"; v.dlg.line1 = "Looking for an open room on your version."; v.dlg.line2 = "If none is found, the game's own room search opens.";
         const uint64_t s = ms_since(snap.now, dlg_since) / 1000;
         char t[16]; std::snprintf(t, sizeof t, "%u:%02u", unsigned(s / 60), unsigned(s % 60)); v.dlg.timer = t;
-        v.dlg.buttons = { "Cancel" }; v.dlg.small = "Stops after 30 s and offers a room.";
+        v.dlg.buttons = { "Cancel" }; v.dlg.small = "Gives up after 30 s.";
     } else if (dlg == D_ERROR) {
-        v.dlg.title = "Can't reach re-psn"; v.dlg.line1 = dlg_why.empty() ? "The server did not answer." : "The server did not answer: " + dlg_why + ".";
-        v.dlg.line2 = "Check your connection, or pick another server."; v.dlg.small = (snap.server.empty() ? std::string("no server set") : snap.server);
-        v.dlg.buttons = { "Try again", "Online Settings" };
+        v.dlg.title = "Can't reach the server"; v.dlg.line1 = dlg_why.empty() ? "The server did not answer." : sentence(dlg_why);
+        v.dlg.line2 = "Check your connection, or the server in Online Settings."; v.dlg.small = (snap.server.empty() ? std::string("No server set") : snap.server);
+        v.dlg.buttons = { "Try Again", "Online Settings" };
     } else if (dlg == D_NOROOM) {
-        v.dlg.title = "No open room right now"; v.dlg.line1 = "Nobody on re-psn has a room that fits."; v.dlg.line2 = "Make one: friends see it in Rooms and on Discord.";
-        v.dlg.buttons = { "Create a Room", "Search again" };
+        v.dlg.title = "No room found"; v.dlg.line1 = "No one has a room open right now."; v.dlg.line2 = "Create one, or search again in a moment.";
+        v.dlg.buttons = { "Create a Room", "Search Again" };
     } else if (dlg == D_UNSAVED) {
         v.dlg.title = "Not saved"; v.dlg.line1 = dlg_why; v.dlg.line2 = "Fix it, or leave without saving these changes.";
-        v.dlg.buttons = { "Stay", "Leave without saving" };
+        v.dlg.buttons = { "Stay", "Leave Without Saving" };
     } else if (dlg == D_RESTORE) {
         v.dlg.title = std::string("Restore ") + set_tab_text(set.tab) + " defaults?"; v.dlg.line1 = Settings::restore_text(set.tab); v.dlg.line2 = "Saved when you leave.";
         v.dlg.buttons = { "Restore", "Cancel" };

@@ -158,9 +158,32 @@ int main(int argc, char** argv)
         remove_dir(sub.c_str());
         // no folder at all
         CHECK(!st.save_file(dir + "/no/such/folder/" + kFileName));
+        // FIX (test14): the writer after a finished match: the file's salt is kept, newest first, capped, this player refused
+        Record rc; rc.due = true; rc.peer = "YuujiDev"; rc.mode = Mode::M1v1; rc.room = 50;
+        CHECK(record_opponent(path, 2, rc, "s.org", "Me", 1000));
+        RecentStore r1(kDefaultCap); CHECK(r1.load_file(path) && r1.salt() == salt && r1.list().size() == 2 && r1.list()[0].name == "YuujiDev" && r1.list()[0].room == 50);
+        rc.peer = "Kirito"; CHECK(record_opponent(path, 2, rc, "s.org", "Me", 1100));
+        RecentStore r2(kDefaultCap); CHECK(r2.load_file(path) && r2.list().size() == 2 && r2.list()[0].name == "Kirito" && r2.list()[1].name == "YuujiDev");
+        rc.peer = "me"; CHECK(!record_opponent(path, 2, rc, "s.org", "Me", 1200));
+        rc.peer = "Kirito"; CHECK(!record_opponent(path, 2, rc, "", "Me", 1200));   // no server: nothing
+        std::remove(path.c_str());
+        CHECK(record_opponent(path, 3, Record{ true, "Ann", Mode::M2v2, 7 }, "s.org", "Me", 5) && read_all(path).find("v2|Ann|2v2|5|") != std::string::npos);
         std::remove(path.c_str());
     }
     CHECK(RecentStore(0).cap() == 1 && RecentStore(99).cap() == kMaxCap);
+    {   // FIX (test14): MatchWatch: a match that ran 30 s and ended gives one record with the last name seen; short, nameless or no match: none
+        MatchWatch w;
+        CHECK(!w.tick(false, 0, "", 0, Mode::Unknown).due);
+        CHECK(!w.tick(true, 1000, "", 0, Mode::Unknown).due && w.running());
+        CHECK(!w.tick(true, 2000, "Bob", 50, Mode::M1v1).due);
+        CHECK(!w.tick(true, 40000, "", 0, Mode::Unknown).due);   // the view lost the name for a moment: the last one stays
+        Record r = w.tick(false, 41000, "", 0, Mode::Unknown);
+        CHECK(r.due && r.peer == "Bob" && r.room == 50 && r.mode == Mode::M1v1 && !w.running());
+        CHECK(!w.tick(false, 42000, "", 0, Mode::Unknown).due);   // once
+        w.tick(true, 50000, "Ann", 51, Mode::M2v2); CHECK(!w.tick(false, 50000 + kMinMatchMs - 1, "", 0, Mode::Unknown).due);   // a failed start
+        w.tick(true, 90000, "", 0, Mode::Unknown); CHECK(!w.tick(false, 200000, "", 0, Mode::Unknown).due);   // no name ever seen
+        w.tick(true, 300000, "Cy", 0, Mode::Unknown); CHECK(w.tick(false, 340000, "", 0, Mode::Unknown).peer == "Cy");   // a new match forgets the old name
+    }
     if (fails) { std::printf("%d failure(s)\n", fails); return 1; }
     std::printf("online_recent_test: all passed\n");
     return 0;

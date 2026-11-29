@@ -63,12 +63,12 @@ int main()
         CHECK(std::string(carol.version_text()) == "Same version" && carol.mode_label() == "1 vs 1");
         // old builds' rooms, and gina's room whose tag names a host who left: listed, mode / name / version "?", rollback never claimed
         for (const RoomEntry* e : { &v[0], &v[1], &v[3] }) {
-            CHECK(!e->tagged && e->mode_label() == "?" && e->display_name() == "?" && std::string(e->version_text()) == "?");
+            CHECK(!e->tagged && e->mode_label() == "?" && e->display_name() == "?" && std::string(e->version_text()) == "Not shown");
             CHECK(e->rb != Rb::Yes && !e->rollback);
         }
-        CHECK(v[0].rb == Rb::Maybe && std::string(v[0].netcode) == "Rollback if both run the same build");   // dave: 2 humans with me
+        CHECK(v[0].rb == Rb::Maybe && std::string(v[0].netcode) == "Rollback if you both run the same version.");   // dave: 2 humans with me
         CHECK(v[1].rb == Rb::Maybe && v[1].host == "gina");                                                  // hank's tag is ignored
-        CHECK(v[3].rb == Rb::No && std::string(v[3].netcode).rfind("The game's own netcode", 0) == 0);      // alice: 3 humans at setting 2
+        CHECK(v[3].rb == Rb::No && std::string(v[3].netcode).rfind("Game netcode", 0) == 0);      // alice: 3 humans at setting 2
         CHECK(v[0].tab_mode == Mode::M1v1 && v[3].tab_mode == Mode::M2v2);
         CHECK(L.count(Tab::T1v1) == 3 && L.count(Tab::T2v2) == 1 && L.count(Tab::T3v3) == 0 && L.rooms_open() == 4);
         RoomEntry q;
@@ -242,7 +242,7 @@ int main()
     // ---- ping: our own round trip only ----
     {
         CHECK(signal_bars(-1) == 0 && signal_bars(0) == 5 && signal_bars(39) == 5 && signal_bars(40) == 4 && signal_bars(119) == 3 && signal_bars(179) == 2 && signal_bars(180) == 1);
-        CHECK(std::string(ping_verdict(60)) == "Good for rollback" && std::string(ping_verdict(-1)) == "Ping shows after you join");
+        CHECK(std::string(ping_verdict(60)) == "Server close" && std::string(ping_verdict(200)) == "Server far" && std::string(ping_verdict(-1)) == "Ping shows after you join");
         CHECK(ping_text(70, true) == "~70 ms" && ping_text(-1, true) == "-- ms");
         RttWindow w;
         CHECK(w.best() == -1);

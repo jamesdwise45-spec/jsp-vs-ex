@@ -66,6 +66,12 @@ int main()
     CHECK(a.details == "Online Battle menu" && a.party_id.empty());
     JspPresenceRaw title = menu; title.title = 1;
     CHECK(build(title, m1, t, "srv").details == "Title screen");             // a context left started is not "online" on the title
+    {   // FIX (test14 tester logs): the layout B hub open over the main menu (no Matching2 context yet) is the Online Battle menu, not "Main menu"
+        Online hub; hub.hub = 1; Track th;
+        CHECK(build(menu, hub, th, "srv").details == "Online Battle menu" && build(title, hub, th, "srv").details == "Title screen");
+        Online hubj = hub; hubj.joining = 1; CHECK(build(menu, hubj, th, "srv").details == "Joining a friend's room");
+        Online hubr = room(1, 2); hubr.hub = 1; CHECK(build(menu, hubr, th, "srv").details != "Online Battle menu");   // in a room: the room wins
+    }
     Online host = room(1, 1);
     note(t, menu, host); a = build(menu, host, t, "srv");
     CHECK(a.details == "Hosting a Friendly Match" && a.state == "Waiting for an opponent");
@@ -248,6 +254,32 @@ int main()
     // FIX (review): no built-in application: unset is off, only a numeric id of up to 20 digits is used
     CHECK(app_id_setting("") == AppId::Unset && app_id_setting("123456789012345678") == AppId::Ok && app_id_setting("18446744073709551615") == AppId::Ok);
     CHECK(app_id_setting("12a") == AppId::Invalid && app_id_setting(" 1") == AppId::Invalid && app_id_setting("123456789012345678901") == AppId::Invalid);
+    // FIX (test14 tester logs): online-service.ini's [discord] app_id (the fork's test file layout), and JSP_DISCORD=1 as the opt-in for it
+    {
+        const std::string ini = "; FORK TEST BUILD ONLY\r\n[service]\r\nlabel=Friends' online test server\r\ntest_build=1\r\n\r\n[repsn]\r\nserver=repsn.example.net\r\n"
+                                "app_id=999\r\n\r\n[Discord]\r\n  App_Id = 1573573702514384977 \r\n";
+        CHECK(service_app_id(ini) == "1573573702514384977");   // [repsn]'s app_id is not Discord's; section and key case-insensitive, trimmed
+        CHECK(service_app_id("") == "" && service_app_id("[discord]\napp_id=12a\n") == "" && service_app_id("app_id=123\n") == "");
+        CHECK(service_app_id("[discord]\n;app_id=1\napp_id=123456789012345678901\n") == "");   // a comment, then 21 digits: invalid
+        const std::string svc = "1573573702514384977";
+        AppChoice c = choose_app_id("", "", svc); CHECK(c.st == AppId::Unset && c.id.empty());          // offer only: nothing set, stays off
+        c = choose_app_id("", "1", svc); CHECK(c.st == AppId::Ok && c.id == svc && c.service);          // PC b's case: JSP_DISCORD=1, no app id
+        c = choose_app_id("", "1", ""); CHECK(c.st == AppId::Unset);                                     // no service in this build: off
+        c = choose_app_id("", "yes", svc); CHECK(c.st == AppId::Unset);                                  // only exactly "1" opts in
+        c = choose_app_id("42", "1", svc); CHECK(c.st == AppId::Ok && c.id == "42" && !c.service);      // the player's own id wins
+        c = choose_app_id("4x", "1", svc); CHECK(c.st == AppId::Invalid && c.id.empty());               // an invalid own id is never replaced
+        CHECK(app_state("42", "") == 1 && app_state("", svc) == 2 && app_state("", "") == 0 && app_state("", "x") == 0);
+    }
+    // FIX (test14 tester logs): a 1 vs 1 room shows 2 places, so 2 humans make it full and the Join secret goes
+    CHECK(party_max(4, true) == 2 && party_max(4, false) == 4 && party_max(2, true) == 2 && party_max(0, true) == 0);
+    {
+        Online o = room(2, 1, "Rival"); o.max = party_max(4, true);
+        Track t1; const Activity a = build(screen(0), o, t1, "repsn.example.net");
+        CHECK(a.size == 2 && a.max == 2 && a.join.empty());
+        Online o4 = room(2, 1, "Rival"); o4.max = party_max(4, false);
+        Track t2; const Activity b = build(screen(0), o4, t2, "repsn.example.net");
+        CHECK(b.size == 2 && b.max == 4 && !b.join.empty());
+    }
 
     if (fails) { std::printf("discord: %d checks FAILED\n", fails); return 1; }
     std::printf("PASS discord: secret, presence text, names, timer and join rules\n");

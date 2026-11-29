@@ -19,6 +19,55 @@ inline AppId app_id_setting(const std::string& v)
     for (char c : v) if (c < '0' || c > '9') return AppId::Invalid;
     return AppId::Ok;
 }
+
+// FIX (test14 tester logs, D:\jsp-audit\test14\MENU-DISCORD-AUDIT.md): a tester upgrading from an older test build keeps their own repsn.ini, so
+// the launcher's "Use <service>" click adds no JSP_DISCORD_APP_ID (by design: only a click that turns the service on brings Discord), while the
+// Online Settings page showed "Discord Rich Presence On" and the player's own JSP_DISCORD=1 changed nothing (PC b: "Rich Presence off: no
+// Discord application set" at every start). Now JSP_DISCORD=1, which only the player writes (that row turned On, or by hand), is the opt-in for
+// the application the build's own offered service names (<install>\online-service.ini [discord] app_id, the file the launcher's button reads).
+// Unset JSP_DISCORD with no JSP_DISCORD_APP_ID stays off (offer only); JSP_DISCORD=0 is off before any of this.
+// online-service.ini's [discord] app_id (same rules as the launcher's LoadService: digits only, 20 at most); "" when absent or invalid.
+inline std::string service_app_id(const std::string& ini)
+{
+    auto trim = [](const std::string& s) {
+        size_t a = 0, b = s.size();
+        while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r')) a++;
+        while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) b--;
+        return s.substr(a, b - a);
+    };
+    auto lower = [](std::string s) { for (char& c : s) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a'); return s; };
+    std::string sec;
+    size_t i = 0;
+    while (i < ini.size()) {
+        size_t e = ini.find('\n', i);
+        if (e == std::string::npos) e = ini.size();
+        const std::string l = trim(ini.substr(i, e - i));
+        i = e + 1;
+        if (l.empty() || l[0] == ';' || l[0] == '#') continue;
+        if (l[0] == '[') { const size_t r = l.find(']'); sec = r == std::string::npos ? std::string() : lower(trim(l.substr(1, r - 1))); continue; }
+        const size_t eq = l.find('=');
+        if (eq == std::string::npos || sec != "discord" || lower(trim(l.substr(0, eq))) != "app_id") continue;
+        const std::string v = trim(l.substr(eq + 1));
+        return app_id_setting(v) == AppId::Ok ? v : std::string();
+    }
+    return std::string();
+}
+// Which application the presence runs under: JSP_DISCORD_APP_ID when set (an invalid one stays Invalid, never replaced), else the build's
+// service application only with JSP_DISCORD=1 (the player's own opt-in), else Unset.
+struct AppChoice { AppId st = AppId::Unset; std::string id; bool service = false; };
+inline AppChoice choose_app_id(const std::string& app_setting, const std::string& discord, const std::string& service_id)
+{
+    AppChoice c;
+    if (!app_setting.empty()) { c.st = app_id_setting(app_setting); if (c.st == AppId::Ok) c.id = app_setting; return c; }
+    if (discord == "1" && app_id_setting(service_id) == AppId::Ok) { c.st = AppId::Ok; c.id = service_id; c.service = true; }
+    return c;
+}
+// For the Online Settings page (jsp_discord_app_state): 1 = JSP_DISCORD_APP_ID is set, 2 = only the build's service names one, 0 = none.
+inline int app_state(const std::string& app_setting, const std::string& service_id)
+{
+    if (!app_setting.empty()) return 1;
+    return app_id_setting(service_id) == AppId::Ok ? 2 : 0;
+}
 constexpr size_t kSecretMax = 128;   // Discord's limit for a join secret
 constexpr size_t kTextMax = 128;     // and for details / state
 
@@ -42,8 +91,12 @@ struct Online {
     std::string peer;              // the other player's online name, "" when alone
     int rollback = 0;              // our GekkoNet rollback runs the fight (jsp_net_presence)
     int joining = 0;               // a Discord join is on its way to a room
+    int hub = 0;                   // FIX (test14 tester logs): the layout B online hub is open (jsp_online_menu_hub_open); it covers the main menu
 };
 inline int slots(const Online& o) { return o.max > 0 ? o.max : 2; }
+// FIX (test14 tester logs): the room's places as the party shows them: a 1 vs 1 room (the host offers it, or the link plays it) holds 2 humans,
+// so it is full (no Join secret) at 2 although the game's room has 4 places.
+inline int party_max(int room_max, bool one_vs_one) { return one_vs_one && room_max > 2 ? 2 : room_max; }
 
 // What happened in the current room: "After the fight" needs to know a fight was seen there.
 struct Track { unsigned long long room = 0; bool fought = false; };
@@ -65,6 +118,7 @@ inline Phase phase(const JspPresenceRaw& r, const Online& o, const Track& t)
         return Phase::Room;
     }
     if (o.joining) return Phase::Joining;
+    if (o.hub && !r.fight && !r.charsel && !r.stagesel && !r.title) return Phase::OnlineMenu;   // FIX (test14): was "Main menu" under the hub
     if (o.m2 == 1 && !r.fight && !r.charsel && !r.stagesel && !r.title) return Phase::OnlineMenu;
     return Phase::Offline;
 }

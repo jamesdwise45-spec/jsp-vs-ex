@@ -205,7 +205,7 @@ inline std::string row_text(int row, int nc, const Rollback& rb)
 // the one-line statement of the exclusion rule for the working choice (shown under the rows)
 inline const char* exclusion_line(int nc)
 {
-    return nc == NC_NATIVE ? "Online Battle > Friendly Match (2 vs 2) on the online server; rollback runs the fight."
+    return nc == NC_NATIVE ? "Play in Online Battle > Friendly Match; rollback runs the fight."
          : nc == NC_ROLLBACK ? "Rollback replaces Delay: the game's own online is off once saved."
          : nc == NC_DELAY ? "Delay is the game's own online: Rollback is off once saved."
          : "Online play is off. Only one netcode can be on at a time.";
