@@ -466,6 +466,20 @@ static void test_flow_quick()
             CHECK(v.tiles[T_QUICK].chips.size() == 1 && v.tiles[T_QUICK].chips[0].text == "ROLLBACK");   // Quick Play unchanged
         }
     }
+    {   // FIX (test15 release review L5): the Quick Play help says the game's room search (its fallback) gets rollback only on the same version
+        uint64_t t0 = 72000; Flow h; h.update(snap_with(rooms_r3(t0), t0)); h.open_hub(t0); h.feed(0, t0);
+        h.zone = Z_MAIN; h.tile = T_QUICK;
+        const PageView v = h.view(1920, 1080);
+        CHECK(v.help == kQuickHelpText && v.help.size() <= 105 && v.help.find("rollback needs the same version") != std::string::npos);
+        CHECK(v.tiles[T_QUICK].chips.size() == 1 && v.tiles[T_QUICK].chips[0].text == "ROLLBACK");
+        for (const char* p : { "re-psn", "JSP_" }) CHECK(v.help.find(p) == std::string::npos);
+    }
+    {   // FIX (test15 release review L6): Circle on the hand-off notice says when Create already saved the room mode
+        CHECK(std::string(stopped_text(0)) == "Stopped. Nothing was opened.");
+        CHECK(std::string(stopped_text(1)) == "Stopped. Room mode 1 VS 1 was saved; nothing was opened.");
+        CHECK(std::string(stopped_text(2)) == "Stopped. Room mode 2 VS 2 was saved; nothing was opened.");
+        for (int m = 0; m < 3; m++) CHECK(std::string(stopped_text(m)).size() <= 70);
+    }
 }
 
 static void test_flow_rooms()

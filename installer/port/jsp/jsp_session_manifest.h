@@ -84,7 +84,7 @@ inline std::string cheat_text(Where w, Id id, int player = 0)
     const char* l = cheat_label(id);
     std::string what = l ? std::string(l) : std::string("a cheat or training option");
     switch (w) {
-    case Where::Here: what[0] = (char)(what[0] >= 'a' && what[0] <= 'z' ? what[0] - 32 : what[0]); return what + " is on on this PC. Turn it off in the launcher to play online.";
+    case Where::Here: return "This PC has " + what + " on. Turn it off in the launcher to play online.";   // FIX (test15 release review L7): not "is on on"
     case Where::Other: return (player > 0 ? "Player " + std::to_string(player) + "'s PC has " : std::string("The other player's PC has ")) + what + " on. It must be off to play online.";
     case Where::Room: return "A player's PC has Unlock everything or a training cheat on. It must be off to play online.";
     default: return "The host's PC has Unlock everything or a training cheat on. It must be off to play online.";

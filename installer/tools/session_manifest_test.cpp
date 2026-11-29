@@ -344,11 +344,11 @@ int main(int argc, char** argv)
         }
     }
     {   // FIX (test14 field): the cheat refusal names the option and the PC on both sides
-        CHECK(cheat_text(Where::Here, Id::UnlockAll) == "Unlock everything is on on this PC. Turn it off in the launcher to play online.");
+        CHECK(cheat_text(Where::Here, Id::UnlockAll) == "This PC has Unlock everything on. Turn it off in the launcher to play online.");   // release review L7
         CHECK(cheat_text(Where::Other, Id::TrainInfStamina).find("The other player's PC has the Training infinite stamina option on") == 0);
         CHECK(cheat_text(Where::Host, Id::Rollback) == "The host's PC has Unlock everything or a training cheat on. It must be off to play online.");
-        CHECK(cheat_text(Where::Here, Id::Rollback).find("A cheat or training option is on on this PC") == 0);
-        CHECK(cheat_text(Where::Here, Id::TrainNormalGain).find("The Training normal gauge gain option is on on this PC") == 0);
+        CHECK(cheat_text(Where::Here, Id::Rollback) == "This PC has a cheat or training option on. Turn it off in the launcher to play online.");
+        CHECK(cheat_text(Where::Here, Id::TrainNormalGain).find("This PC has the Training normal gauge gain option on.") == 0);
         // FIX (review M2): a host Cancel in a room of 3-4 players blames no one; the host names the player
         CHECK(cheat_text(Where::Room, Id::Rollback) == "A player's PC has Unlock everything or a training cheat on. It must be off to play online.");
         CHECK(cheat_text(Where::Other, Id::UnlockAll, 3) == "Player 3's PC has Unlock everything on. It must be off to play online.");
@@ -362,7 +362,7 @@ int main(int argc, char** argv)
                     for (int pl = 0; pl <= 4; ++pl) {
                         const std::string t = cheat_text(w, id, pl);
                         longest = std::max(longest, t.size());
-                        CHECK(t.size() <= 110 && t.find("field") == std::string::npos && t.find("JSP_") == std::string::npos);
+                        CHECK(t.size() <= 110 && t.find("field") == std::string::npos && t.find("JSP_") == std::string::npos && t.find("is on on") == std::string::npos);
                     }
             std::printf("  cheat texts: the longest is %zu characters\n", longest);
         }

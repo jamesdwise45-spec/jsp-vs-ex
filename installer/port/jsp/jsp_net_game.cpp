@@ -2388,7 +2388,7 @@ void start_session(ppu_context* c)
         const jptr::Teams tm = jptr::classify([](uint32_t ea) { return vm_read32(ea); });
         if (tm == jptr::Teams::ThreeVsThree) why = jptr::kRefusal;
         // FIX (test15 review L8): a ranked link refuses an unreadable team size (3 vs 3 must stay on the game's own netcode); other links go on as before
-        else if (tm == jptr::Teams::Unknown && g_rk.link && g_rk.lp.confirmed_end) why = "Rollback off for this ranked fight: the team size is not readable at the session start (3 vs 3 stays on the game's own netcode)";
+        else if (tm == jptr::Teams::Unknown && g_rk.link && g_rk.lp.confirmed_end) why = "Rollback off for this ranked fight: the team size could not be read (3 vs 3 plays on the game's netcode).";
         else if (tm == jptr::Teams::Unknown) std::fprintf(stderr, "[net] team size: the battle world is not readable at the session start; assumed 2 vs 2\n");
     }
     if (why.empty()) {
