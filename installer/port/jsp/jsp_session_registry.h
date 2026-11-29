@@ -114,6 +114,7 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "SHADOW_SCALE", "video: presentation only" }, { "UI_SCALE", "video: HUD size" }, { "AA_MODE", "video" },
     { "ANISO", "video: presentation only" }, { "SHARPEN", "video: presentation only" },
     { "DOWNSAMPLE", "video: presentation only (toolkit 8001, present-time filter)" },
+    { "CEL_SMOOTH", "video: presentation only (toolkit 8012, smooth two-tone terminator; off until its sheet is approved)" },
     { "MODEL_PREVIEW", "video: presentation only (off in a rollback run)" },
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
     { "BOOST_OFF_ON_EXIT", "machine power plan" }, { "CPU_BOOST", "machine power plan" },

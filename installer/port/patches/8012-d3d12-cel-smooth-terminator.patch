@@ -1,0 +1,174 @@
+Patch 8012 (after 8011): CEL_SMOOTH=<w>, a smooth two-tone terminator (presentation only, off by default).
+
+J-Stars' character programs shade with hard steps: (N.L >= threshold) picks the lit or the shadow colour per directional light,
+and a third step cuts a power term at 0.5 (the toon highlight/rim). The threshold is a constant the game writes into the program
+(OpBinaryThreshold). The hard step stair-steps along the terminator. With CEL_SMOOTH=<w> (guest pixels, 0 < w <= 4), every
+step of that kind becomes a linear ramp w x RES_SCALE render pixels wide (fwidth-based), centred on the same threshold, so the
+bands, colours and threshold stay the game's and only the edge is antialiased, at the same on-screen width at every RES_SCALE.
+
+Which steps: SGE/SGT/SLT/SLE writing one lane, comparing a register lane with a constant, where that lane comes (through plain
+moves) from a dot product or exp2. Programs with flow control are left alone. Offline check on Jonathan's 66 character fragment
+programs (decompiled with this toolkit's own decompiler): 3 steps each (2 lights + 1 power step), the vector sign tests untouched,
+all 66 rewritten programs compile with D3DCompile ps_5_0. Edits our HLSL text only; nothing the guest reads changes.
+Unset or 0: the program text is unchanged (same shader cache keys).
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index d01fe22..6ed0c0e 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4252,6 +4252,147 @@ static void vp_shadow_pack(const D3D12DrawRecord* dr, u32 off, u8 sh[16], u32 un
+ }
+ 
+ static __thread char** t_fp_defer;   /* 2057: set = return the finished HLSL (malloc'd) here instead of compiling */
++/* 8012 CEL_SMOOTH=<w> (presentation only, off by default): a smooth two-tone terminator. J-Stars' character programs shade
++ * with hard steps: (N.L >= threshold) picks the lit or the shadow colour per light, and a second step cuts the toon
++ * highlight (OpBinaryThreshold, a constant the game writes into the program). The hard step stair-steps along the
++ * terminator. With CEL_SMOOTH on, every step of that kind becomes a linear ramp that is w guest pixels wide (w x RES_SCALE
++ * render pixels, measured with fwidth), centred on the same threshold: the bands, colours and threshold stay the game's,
++ * only the one-pixel edge is antialiased, and its width on screen is the same at every RES_SCALE.
++ * Which steps: SGE/SGT/SLT/SLE that write one lane, of a register lane against a constant, where that lane comes from a dot
++ * product or exp2 (a lighting term: N.L, or the highlight power), followed back through plain moves. Programs with flow
++ * control are left alone (no derivatives there). Nothing the guest reads changes: it edits our HLSL text only. */
++static float cel_smooth_w(void)
++{
++    static float w = -1.0f;
++    if (w < 0.0f) { const char* e = getenv("CEL_SMOOTH"); w = e ? (float)atof(e) : 0.0f; if (!(w > 0.0f)) w = 0.0f; if (w > 4.0f) w = 4.0f; }
++    return w;
++}
++/* end of the balanced (...) group that starts at p (p[0] == '('), or NULL */
++static const char* cel_paren_end(const char* p)
++{
++    int d = 0;
++    for (; *p; p++) { if (*p == '(') d++; else if (*p == ')') { if (--d == 0) return p; } else if (*p == '\n' && d > 8) return NULL; }
++    return NULL;
++}
++/* "(r[12]).xyzw)" -> 1, *reg = 'r', *n = 12, swz = "xyzw" (a plain register read, any swizzle) */
++static int cel_reg_read(const char* a, const char* ae, char* reg, int* n, char swz[4])
++{
++    if (ae - a < 10 || a[0] != '(' || (a[1] != 'r' && a[1] != 'h') || a[2] != '[') return 0;
++    const char* q = a + 3; int v = 0;
++    if (*q < '0' || *q > '9') return 0;
++    while (*q >= '0' && *q <= '9') v = v * 10 + (*q++ - '0');
++    if (q[0] != ']' || q[1] != ')' || q[2] != '.') return 0;
++    q += 3;
++    if (ae - q != 4) return 0;
++    for (int i = 0; i < 4; i++) { if (!strchr("xyzw", q[i])) return 0; swz[i] = q[i]; }
++    *reg = a[1]; *n = v;
++    return 1;
++}
++/* The one lane the statement at p writes ("... ); h[5].w = _v.w; }"): its index 0-3, or -1 when it writes several. */
++static int cel_dest_lane(const char* p)
++{
++    const char* e = strstr(p, " = _v.");
++    const char* nl = strchr(p, '\n');
++    if (!e || (nl && nl < e)) return -1;
++    const char* m = e; int k = 0;
++    while (m > p && strchr("xyzw", m[-1])) { m--; k++; }
++    if (k != 1 || m[-1] != '.') return -1;
++    return m[0] == 'x' ? 0 : m[0] == 'y' ? 1 : m[0] == 'z' ? 2 : 3;
++}
++/* Is lane `lane` of reg[n], as read at `at`, a lighting term? Follows plain moves back up to 4 steps. */
++static int cel_lit_term(const char* hlsl, const char* at, char reg, int n, char lane, int depth)
++{
++    if (depth > 4) return 0;
++    char pat[24]; snprintf(pat, sizeof pat, "; %c[%d].", reg, n);
++    const size_t pl = strlen(pat);
++    const char* best = NULL;
++    for (const char* q = strstr(hlsl, pat); q && q < at; q = strstr(q + 1, pat)) {
++        const char* m = q + pl; const char* me = m;
++        while (*me && strchr("xyzw", *me)) me++;
++        if (strncmp(me, " = _v.", 6)) continue;
++        int has = 0; for (const char* c = m; c < me; c++) if (*c == lane) has = 1;
++        if (has) best = q;
++    }
++    if (!best) return 0;
++    const char* st = NULL;
++    for (const char* q = strstr(hlsl, "{ float4 _v = (float4)("); q && q < best; q = strstr(q + 1, "{ float4 _v = (float4)(")) st = q;
++    if (!st) return 0;
++    const size_t sl = (size_t)(best - st);
++    char ex[512]; if (sl >= sizeof ex) return 0;
++    memcpy(ex, st, sl); ex[sl] = 0;
++    if (strstr(ex, "dot(") || strstr(ex, "exp2(")) return 1;
++    /* a plain move "{ float4 _v = (float4)((r[m]).swiz)" (optionally saturated): follow the source lane */
++    const char* e0 = ex + 22;   /* the '(' after (float4) */
++    const char* e1 = cel_paren_end(e0);
++    if (!e1) return 0;
++    const char* a = e0 + 1;
++    if (a[0] != '(' || (a[1] != 'r' && a[1] != 'h') || a[2] != '[') return 0;
++    const char* q = a + 3; int v = 0;
++    while (*q >= '0' && *q <= '9') v = v * 10 + (*q++ - '0');
++    if (q[0] != ']' || q[1] != ')' || q[2] != '.') return 0;
++    q += 3;
++    if (e1 - q != 4) return 0;
++    const int li = lane == 'x' ? 0 : lane == 'y' ? 1 : lane == 'z' ? 2 : 3;
++    return cel_lit_term(hlsl, st, a[1], v, q[li], depth + 1);
++}
++/* Rewrites the lighting steps of one program; returns how many. */
++static int cel_smooth_fp(char* hlsl, size_t cap, u32 fp_addr)
++{
++    const float w = cel_smooth_w();
++    if (!(w > 0.0f) || strstr(hlsl, "_pc") || !strstr(hlsl, "PSOutput")) return 0;
++    static const char key[] = "(float4)((";
++    int nrep = 0;
++    for (char* p = strstr(hlsl, key); p; p = strstr(p + 1, key)) {
++        const char* a = p + 9;                       /* "(A)" */
++        const char* ae = cel_paren_end(a);
++        if (!ae) continue;
++        const char* op = ae + 1;
++        int ge;
++        if (!strncmp(op, " >= (", 5) || !strncmp(op, " >  (", 5)) ge = 1;
++        else if (!strncmp(op, " <  (", 5) || !strncmp(op, " <= (", 5)) ge = 0;
++        else continue;
++        const char* b = op + 4;
++        const char* be = cel_paren_end(b);
++        if (!be || be[1] != ')') continue;
++        char reg, swz[4]; int n;
++        if (!cel_reg_read(a + 1, ae, &reg, &n, swz)) continue;   /* A is "((r[n]).swiz)" */
++        const int dl = cel_dest_lane(be);
++        if (dl < 0) continue;                        /* one lane written: the step of one scalar */
++        const char lane = swz[dl];
++        int konst = 1;
++        for (const char* c = b; c < be; c++) if ((c[0] == 'r' || c[0] == 'h' || c[0] == 'v') && c[1] == '[') konst = 0;
++        if (!konst || (!(strstr(b, "fp_k[") && strstr(b, "fp_k[") < be) && !(strstr(b, "float4(") && strstr(b, "float4(") < be))) continue;
++        if (!cel_lit_term(hlsl, p, reg, n, lane, 0)) continue;
++        /* "(float4)((A) op (B))" -> "_cel_ge((A), (B))" or "_cel_lt((A), (B))"; same tail */
++        char head[16]; snprintf(head, sizeof head, "%s", ge ? "_cel_ge(" : "_cel_lt(");
++        const size_t len = strlen(hlsl);
++        const size_t old_head = 9;                   /* "(float4)(" */
++        const size_t hl = strlen(head);
++        if (len + hl + 8 >= cap) break;
++        /* head: replace the 9 chars "(float4)(" by "_cel_ge(" (8 chars) */
++        memmove(p + hl, p + old_head, len - (size_t)(p - hlsl) - old_head + 1);
++        memcpy(p, head, hl);
++        /* the operator: " >= " -> ", " (shift the rest left by 2) */
++        char* o2 = p + hl + (size_t)(ae - a) + 1;    /* just after A */
++        const size_t len2 = strlen(hlsl);
++        memmove(o2 + 2, o2 + 4, len2 - (size_t)(o2 + 4 - hlsl) + 1);
++        o2[0] = ','; o2[1] = ' ';
++        nrep++;
++    }
++    if (nrep) {
++        char pre[400];
++        snprintf(pre, sizeof pre,
++                 "static const float _cel_w = %.4f;\n"
++                 "float4 _cel_ge(float4 a, float4 b) { float4 d = a - b; return saturate(d / max(fwidth(d) * _cel_w, 1e-6) + 0.5); }\n"
++                 "float4 _cel_lt(float4 a, float4 b) { return 1.0 - _cel_ge(a, b); }\n", (double)(w * s_rs));
++        const size_t pl = strlen(pre), len = strlen(hlsl);
++        if (len + pl + 1 < cap) { memmove(hlsl + pl, hlsl, len + 1); memcpy(hlsl, pre, pl); }
++        else nrep = 0;   /* cannot happen with the 256 KB buffer; then the program would not compile, so say so */
++        static int _n = 0; if (PS3_LOG_FIRST(_n, 32))
++            fprintf(stderr, "[CEL] fp=0x%08X %d lighting step(s) smoothed over %.2f render px%c", fp_addr, nrep, (double)(w * s_rs), 10);
++    }
++    return nrep;
++}
+ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mask, const u8 sh[16],
+                                     u32 unnorm_mask, const u32 unnorm_dim[16][3])
+ {
+@@ -4663,6 +4804,7 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
+           for (char c = '0'; c < '8'; c++) { t[9] = c;
+               for (char* q = strstr(hlsl, t); q; q = strstr(q + 1, t)) q[9] = '8'; }
+           static int _n = 0; if (PS3_LOG_FIRST(_n, 4)) fprintf(stderr, "[FX_NOBLUR] fp=0x%08X alpha blur off%c", fp_addr, 10); } }
++    cel_smooth_fp(hlsl, sizeof hlsl, fp_addr);   /* 8012 CEL_SMOOTH (presentation only) */
+     if (t_fp_defer) { *t_fp_defer = _strdup(hlsl); return NULL; }   /* 2057 */
+     ID3DBlob* pb = NULL; ID3DBlob* e = NULL;
+     hr = sc_compile(hlsl, "guest_fp", "ps_5_0", &pb, &e);
