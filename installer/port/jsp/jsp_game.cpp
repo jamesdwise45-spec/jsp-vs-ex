@@ -4708,6 +4708,7 @@ extern "C" int jsp_model_viewer_allowed(int setting)
 extern "C" int jsp_ghost_p1_can_move(void) { return g_p1_can_move.load() ? 1 : 0; }
 extern "C" int jsp_ghost_stage(void) { return g_ghost_stage; }
 extern "C" int jsp_ghost_time_limit(void) { return g_ghost_time; }
+extern "C" int jsp_ghost_training(void) { return training_active() ? (g_tb_mode ? 2 : 1) : 0; }   /* for jsp_ghost.cpp's mode allow-list (read only) */
 extern "C" int jsp_tr_session(void) { return jsp_session_on(); }
 extern "C" int jsp_tr_two_players(void) { return g_two_players ? 1 : 0; }
 extern "C" int jsp_tr_active(void) { return training_active() && !g_tb_mode && !jsp_tr_session() ? 1 : 0; }   /* plain Training (not Turn-based), and no online session */

@@ -25,6 +25,21 @@ int main()
     CHECK(!gate(true, false, true, true));         // (cannot be both, but online wins)
     CHECK(!gate(true, false, false, false));       // no battle mode object (menus) or an unknown one
 
+    // review G3: a failed write is remembered (a read-only stream stands in for a full disk)
+    {
+        const char* p = "ghost_rec_test_ro.tmp";
+        if (FILE* w = std::fopen(p, "wb")) { std::fputs("x", w); std::fclose(w); }
+        FILE* ro = std::fopen(p, "rb");
+        bool err = false;
+        CHECK(ro != nullptr);
+        if (ro) { std::setvbuf(ro, nullptr, _IONBF, 0); put(ro, "abc", 3, &err); flush(ro, &err); std::fclose(ro); }
+        CHECK(err);
+        bool e2 = false; CHECK(!put(nullptr, "a", 1, &e2) && e2);
+        FILE* ok = std::fopen(p, "wb"); bool e3 = false;
+        CHECK(ok && put(ok, "row\n", 4, &e3)); if (ok) { flush(ok, &e3); std::fclose(ok); } CHECK(!e3);
+        std::remove(p);
+    }
+
     // file name
     Meta m; m.date = "20261129-153000"; m.chars[0] = 39; m.chars[1] = 17; m.chars[2] = 28; m.chars[3] = 6;
     CHECK(file_name(m) == "20261129-153000_39-17-28-6.csv");

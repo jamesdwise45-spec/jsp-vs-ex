@@ -33,6 +33,8 @@
 
 extern "C" int jsp_setting_get(const char* key, char* out, int n);   // jsp_settings.cpp
 extern "C" int jsp_tr_two_players(void);                              // jsp_game.cpp: Free Battle > 2 Players (port 1 is a human)
+extern "C" int jsp_ghost_training(void);                              // jsp_game.cpp: 0 no Training, 1 Training, 2 Turn-based Training
+extern "C" uint32_t jsp_ghost_mode_vt(void);                          // jsp_ghost_rec.cpp: the battle mode object's class
 
 extern "C" volatile int g_ghost_play_on = 0;
 
@@ -52,6 +54,7 @@ bool pad_getter(uint32_t t)
 jgh::Ghost g_ghost, g_house;
 bool g_have_house = false;
 int g_level = 4, g_slot = 2;
+unsigned g_modes = jgh::kAllowFreeBattle;   // JSP_GHOST_MODES
 bool g_trace_on = false;
 
 std::mutex g_mu;   // the notes (game threads) against the tick (pad read)
@@ -157,6 +160,9 @@ std::string run_dir()
 void start(uint32_t fight_no)
 {
     g.refused = true; g.on = false; g.fight = fight_no; g.ticks = 0; g.cam_miss = 0; g.served = 0; g.us_sum = g.us_max = 0; g.pad = 0; g.flipped = false;
+    { const int kind = jgh::mode_kind(jsp_ghost_mode_vt(), jsp_ghost_training());
+      if (!jgh::mode_allowed(kind, g_modes)) { std::printf("[ghost] fight %u: %s (mode class %08X) is not in the ghost's modes (%s): off\n", fight_no, jgh::mode_name(kind),
+                                                         jsp_ghost_mode_vt(), (g_modes & jgh::kAllowTraining) ? ((g_modes & jgh::kAllowFreeBattle) ? "Free Battle, Training" : "Training") : "Free Battle"); std::fflush(stdout); return; } }
     if (vm_read32(setup_field(g_slot, 0x08)) == 2) { std::printf("[ghost] fight %u: slot %d does not take part: off\n", fight_no, g_slot); std::fflush(stdout); return; }
     if (vm_read32(setup_field(g_slot, 0x00)) != 2) { std::printf("[ghost] fight %u: slot %d is not a CPU: off\n", fight_no, g_slot); std::fflush(stdout); return; }
     if (jsp_tr_two_players()) { std::printf("[ghost] fight %u: 2 Players (port 1 is a human): off\n", fight_no); std::fflush(stdout); return; }
@@ -206,9 +212,11 @@ extern "C" int jsp_ghost_play_install(void)
     if (jsp_setting_get(jgh::kLevelKey, v, sizeof v) && v[0] >= '1' && v[0] <= '4') g_level = v[0] - '0';
     if (jsp_setting_get(jgh::kSlotKey, v, sizeof v) && v[0] >= '0' && v[0] <= '3') g_slot = v[0] - '0';
     g_trace_on = jsp_setting_get(jgh::kTraceKey, v, sizeof v) && v[0] == '1';
+    { char mv[64] = {}; g_modes = jgh::parse_modes(jsp_setting_get(jgh::kModesKey, mv, sizeof mv) ? mv : nullptr); }
     g_ghost_play_on = 1;
-    std::printf("[ghost] ghost on: level %d (%s), slot %d, offline Free Battle only; a rollback session refuses to start while %s is set\n", g_level,
-                g_level == 1 ? "Easy" : g_level == 2 ? "Normal" : g_level == 3 ? "Hard" : "Full", g_slot, jgh::kPlayKey);
+    std::printf("[ghost] ghost on: level %d (%s), slot %d, offline only, in %s; a rollback session refuses to start while %s is set\n", g_level,
+                g_level == 1 ? "Easy" : g_level == 2 ? "Normal" : g_level == 3 ? "Hard" : "Full", g_slot,
+                (g_modes & jgh::kAllowTraining) ? ((g_modes & jgh::kAllowFreeBattle) ? "Free Battle and Training" : "Training") : "Free Battle", jgh::kPlayKey);
     std::fflush(stdout);
     return 1;
 }

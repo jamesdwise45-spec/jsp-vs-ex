@@ -38,6 +38,7 @@ extern "C" int jsp_ghost_stage(void);                                 // jsp_gam
 extern "C" int jsp_ghost_time_limit(void);                            // jsp_game.cpp: Stage Select's time limit (s, 0 unlimited), -1
 extern "C" uint32_t jsp_net_build_word(void);                         // jsp_net_game.cpp
 
+extern "C" uint32_t jsp_ghost_mode_vt(void);   // below: the battle mode object's class (0 none), for the ghost's mode allow-list
 extern "C" volatile int g_ghost_rec_on = 0;   // the notes and the per-frame read run (recording, or a ghost playing: jsp_ghost.cpp)
 // jsp_ghost.cpp (Phase 1, JSP_GHOST_PLAY): the ghost driver is fed the same rows the recorder writes
 extern "C" int jsp_ghost_play_install(void);
@@ -218,13 +219,27 @@ void load_feed()   // TEST: JSP_GHOST_FEED=<csv> (feed format: tick,buttons,lx,l
     std::printf("[ghost] TEST feed: %zu rows from %s drive Player 1 in this recorded fight\n", g_feed.size(), fp); std::fflush(stdout);
 }
 
+bool g_write_err = false;   // a write, flush or close of this recording failed (a full disk): the file is deleted, never kept cut off
+
 void close_file(const char* why)
 {
     if (!g_f) return;
-    std::fclose(g_f); g_f = nullptr;
-    if (g_dropped) { std::remove(g_path.c_str()); std::printf("[ghost] recording dropped (%s): %s\n", why, g_path.c_str()); }
+    jgr::flush(g_f, &g_write_err);
+    if (std::fclose(g_f) != 0) g_write_err = true;
+    g_f = nullptr;
+    if (g_write_err) { std::remove(g_path.c_str()); std::printf("[ghost] recording INCOMPLETE (a write failed, disk full?) and deleted (%s) at tick %u: %s\n", why, g_tick, g_path.c_str()); }
+    else if (g_dropped) { std::remove(g_path.c_str()); std::printf("[ghost] recording dropped (%s): %s\n", why, g_path.c_str()); }
     else std::printf("[ghost] recording closed (%s): %u ticks, %s\n", why, g_tick, g_path.c_str());
     std::fflush(stdout);
+}
+
+bool disk_has_room(const std::string& dir)   // at least kMinFreeMB free on the recordings' drive (a fight minute is about 1 MB)
+{
+#ifdef _WIN32
+    ULARGE_INTEGER fr;
+    if (GetDiskFreeSpaceExA(dir.c_str(), &fr, nullptr, nullptr)) return fr.QuadPart >= jgr::kMinFreeMB * 1024ull * 1024ull;
+#endif
+    (void)dir; return true;
 }
 
 void open_file()
@@ -249,12 +264,14 @@ void open_file()
     _mkdir(run_dir().c_str()); _mkdir(dir.c_str());
 #endif
     g_path = dir + "\\" + jgr::file_name(m);
+    g_write_err = false;
+    if (!disk_has_room(dir)) { std::printf("[ghost] under %u MB free on the recordings' drive: no recording of this fight\n", (unsigned)jgr::kMinFreeMB); std::fflush(stdout); return; }
     g_f = std::fopen(g_path.c_str(), "wb");
     if (!g_f) { std::printf("[ghost] cannot write %s: no recording\n", g_path.c_str()); std::fflush(stdout); return; }
     static char buf[1 << 16];
     std::setvbuf(g_f, buf, _IOFBF, sizeof buf);
     const std::string h = jgr::header(m);
-    std::fwrite(h.data(), 1, h.size(), g_f);
+    jgr::put(g_f, h.data(), h.size(), &g_write_err);
     g_dropped = false;
     std::printf("[ghost] recording %s\n", g_path.c_str()); std::fflush(stdout);
     load_feed();
@@ -277,6 +294,8 @@ extern "C" void jsp_ghost_rec_install(void)
     g_ghost_rec_on = 1;
     if (on) { std::printf("[ghost] recorder on (JSP_GHOST_RECORD=1): offline fights go to %s\\ghost_rec\n", run_dir().c_str()); std::fflush(stdout); }
 }
+
+extern "C" uint32_t jsp_ghost_mode_vt(void) { return mode_vt(); }
 
 // Port 0's pad read, after every other filter: the pad the game reads this frame.
 extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint16_t rx, uint16_t ry)
@@ -308,6 +327,7 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     if (!g_f) return;
     char line[1024];
     const int n = jgr::format_row(r, line, sizeof line);
-    if (n > 0) std::fwrite(line, 1, (size_t)n, g_f);
-    if (g_tick % 30 == 0) std::fflush(g_f);   // about once a second: a crash or a kill loses at most a second
+    if (n > 0) jgr::put(g_f, line, (size_t)n, &g_write_err);
+    if (g_tick % 30 == 0) jgr::flush(g_f, &g_write_err);   // about once a second: a crash or a kill loses at most a second
+    if (g_write_err) { close_file("a write failed"); return; }   // deleted and logged; the next fight tries again
 }

@@ -42,7 +42,7 @@ SQ, TRI, CIR, X, R1, R2, L1, L2 = 0x8000, 0x1000, 0x2000, 0x4000, 0x0800, 0x0200
 MAX_STEPS, MAX_TICKS = 16, 45
 
 BAND = dict(dist=[2.5, 5.0, 9.0, 15.0, 25.0], h_lo=-1.5, h_hi=1.5, a_front=60.0, a_side=120.0, hp_low=300, hp_gap=150, vg=[2500, 7500],
-            air_y=0.5, min_count=[6, 4, 3, 2])
+            air_y=100.0, min_count=[6, 4, 3, 2])   # air_y 100: off (stage floors are not at y = 0; AIR comes from the action class)
 # levels 1-4 (Easy, Normal, Hard, Full): temperature, added reaction delay (ticks), delay mode (0 the fighter's histogram, 1 its 25th
 # percentile, 2 fixed), mistakes per mille, punish factor x100 (0 off). Level 4 is the full ghost: its own mix and its own reactions.
 LEVELS = [(1.8, 10, 0, 250, 0), (1.4, 6, 0, 120, 70), (1.15, 3, 0, 50, 60), (1.0, 0, 0, 0, 50)]
@@ -83,6 +83,19 @@ class Rec:
                                act=g("act", int), mot=g("mot", int)))
         self.pad = [(int(r[1]), int(r[2]), int(r[3])) for r in self.rows]
         self.vg = [(int(r[8]), int(r[9])) for r in self.rows]
+        # the match can end with the fight HUD still up (result): everything stands still. Cut the rows after the last change of any
+        # fighter's place, action or health (+30 ticks)
+        last = 0
+        for t in range(1, self.n):
+            for F in self.f:
+                if F["x"][t] != F["x"][t - 1] or F["z"][t] != F["z"][t - 1] or F["act"][t] != F["act"][t - 1] or F["hp"][t] != F["hp"][t - 1]:
+                    last = t; break
+        cut = min(self.n, last + 30)
+        self.trimmed = self.n - cut
+        if self.trimmed > 0:
+            self.n = cut; self.rows = self.rows[:cut]; self.pad = self.pad[:cut]; self.vg = self.vg[:cut]
+            for F in self.f:
+                for k in F: F[k] = F[k][:cut]
 
     def team(self, k):
         return self.slots[k][2] if k < len(self.slots) and self.slots[k][2] >= 0 else (0 if k < 2 else 1)
@@ -231,6 +244,14 @@ def hit_ticks(F):
             s.update(range(t - 2, t + 3))
     return s
 
+AIR_ACTS = set()   # filled from the dictionary's classes (jump actions), used for the "pressed in the air" split
+
+def cur_act(F, t):
+    a = -1
+    for u in range(t, -1, -1):
+        if F["ok"][u] and F["act"][u] >= 0: return F["act"][u]
+    return a
+
 def button_class(b):
     if b & (R1 | L1 | L2) and b & (SQ | TRI | CIR): return SPECIAL
     if b & SQ: return LIGHT
@@ -256,12 +277,19 @@ def build_dict(recs):
         for t, a in ch:
             entries[a] += 1
             if t in hits: hit[a] += 1
+        for t in range(1, rec.n):   # stick starts (no button): which action follows
+            b, lx, ly = rec.pad[t]; d, m = raw_dir(lx, ly); d0, m0 = raw_dir(*rec.pad[t - 1][1:])
+            if d and not d0 and not (b & FIGHT_BUTTONS):
+                for dt in range(1, 7):
+                    if t + dt in at:
+                        if t + dt not in hits: vote[at[t + dt]][MOVE] += 1
+                        break
         for t, steps in press_templates(rec, k):
             for dt in range(1, 7):   # the first action change 1..6 ticks after the press
                 if t + dt in at:
                     a = at[t + dt]
                     if t + dt in hits: break
-                    air = 1 if F["y"][t] > BAND["air_y"] else 0
+                    air = 1 if cur_act(F, t) in AIR_ACTS else 0
                     key = json.dumps(steps)
                     press[a][air][key] += 1; pressed[a] += 1
                     vote[a][button_class(steps[-1][0])] += 1
@@ -285,6 +313,8 @@ def build_dict(recs):
     classes = {}
     for a, n in entries.items():
         if a == 0: classes[a] = NEUTRAL; continue
+        # a stick start that is the most common way in: a move (run / walk), not the button noise around it
+        if vote[a] and vote[a].most_common(1)[0][0] == MOVE: classes[a] = MOVE; continue
         if hit[a] >= 0.5 * n and pressed[a] < 0.3 * n: classes[a] = HIT; continue
         if vote[a]: classes[a] = vote[a].most_common(1)[0][0]
     # raw stick dir -> relative dir offset (circular mean per raw dir)
@@ -377,16 +407,18 @@ def cpu_decisions(rec, k, mm, dic, stats):
             while n > 0:   # waits: a decision every 15 ticks of standing
                 q = min(15, n); out.append((u, chunk_norm([(0, 0, 0, q)]))); u += q; n -= q
             continue
-        if c == MOVE and str(a) not in press:
+        best = ((press.get(str(a)) or {}).get("0") or (press.get(str(a)) or {}).get("1") or [[None]])[0][0]
+        dash = bool(best) and bool(best[-1][0] & (R2 | L2))
+        if c == MOVE and not dash:
             e = min(t + 15, t2 - 1, rec.n - 1)
             vx, vz = F["x"][e] - F["x"][t], F["z"][e] - F["z"][t]
             d = rel_dir(vx, vz, tv)
             out.append((t, chunk_norm([(0, d, 2 if d else 0, quant_ticks(min(seg, MAX_TICKS)))]))); stats["move"] += 1
             continue
-        if c == GUARD and str(a) not in press:
+        if c == GUARD:
             out.append((t, chunk_norm([(R1, 0, 0, quant_ticks(min(seg, MAX_TICKS)))]))); stats["guard"] += 1; continue
         pa = press.get(str(a))
-        air = "1" if F["y"][max(0, t - 1)] > BAND["air_y"] else "0"
+        air = "1" if mm.get(cur_act(F, max(0, t - 1)), U) == AIR else "0"
         cand = (pa or {}).get(air) or (pa or {}).get("1" if air == "0" else "0")
         if not cand:
             stats["unmapped"] += 1; stats["unmapped_acts"][a] += 1; continue
@@ -450,6 +482,7 @@ def build(a):
     if not recs: raise SystemExit("no recordings")
     dic = json.load(open(a.dict)) if a.dict else {}
     builds = sorted({r.build for r in recs})
+    trimmed = sum(r.trimmed for r in recs)
     mm = move_map(dic, recs, a.char, a.movemap)
     stats = dict(state=0, move=0, guard=0, press=0, unmapped=0, unmapped_acts=Counter())
     rows = []   # (rec index, fighter, tick, chunk)
@@ -511,7 +544,7 @@ def build(a):
     tot = stats["press"] + stats["move"] + stats["guard"] + stats["unmapped"]
     st[9] = int(1000 * stats["unmapped"] / tot) if tot else 0
     data = write(a.out, meta, mm, keep, tables, hist, st, style=json.load(open(a.style)) if a.style else None)
-    rep = dict(out=a.out, bytes=len(data), recordings=len(recs), builds=builds, decisions=len(recs_dec), actions=len(keep),
+    rep = dict(out=a.out, bytes=len(data), recordings=len(recs), builds=builds, trimmed_still_ticks=trimmed, decisions=len(recs_dec), actions=len(keep),
                keys=[len(t) for t in tables], source_stats={k: (dict(v.most_common(12)) if isinstance(v, Counter) else v) for k, v in stats.items()},
                reaction=dict(n=len(reac), median=sorted(reac)[len(reac) // 2] if reac else None), eval=ev,
                class_mix={CLS_NAME[c]: n for c, n in sorted(Counter(chunk_class(keep[r[4]]) for r in recs_dec).items())},

@@ -31,6 +31,11 @@ inline constexpr const char* kKey = "JSP_GHOST_RECORD";
 inline constexpr const char* kFeedKey = "JSP_GHOST_FEED";   // TEST: <csv> (feed format) drives Player 1 in a recorded fight (offline only)
 inline constexpr int kFormat = 1;
 inline constexpr int kFighters = 4;
+inline constexpr unsigned kMinFreeMB = 200;   // no new recording with less free space on its drive (review G3)
+
+// Writes that remember a failure (review G3: a full disk must not leave a cut-off file that the log calls complete). *err stays set.
+inline bool put(FILE* f, const void* d, size_t n, bool* err) { if (!f || std::fwrite(d, 1, n, f) != n) *err = true; return !*err; }
+inline void flush(FILE* f, bool* err) { if (!f || std::fflush(f) != 0 || std::ferror(f)) *err = true; }
 
 // Off unless the value starts with '1' (a stray "0", "off" or empty line stays off).
 inline bool key_on(const char* v) { return v && v[0] == '1'; }

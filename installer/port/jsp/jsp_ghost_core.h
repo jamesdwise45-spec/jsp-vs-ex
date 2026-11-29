@@ -40,6 +40,36 @@ inline constexpr const char* kLevelKey = "JSP_GHOST_LEVEL";   // 1-4 (Easy, Norm
 inline constexpr const char* kHouseKey = "JSP_GHOST_HOUSE";   // <file.jghost>: asked when the player ghost has no answer
 inline constexpr const char* kSlotKey = "JSP_GHOST_SLOT";     // setup slot the ghost plays, default 2 (the human's opponent)
 inline constexpr const char* kTraceKey = "JSP_GHOST_TRACE";   // 1: ghost_trace_<date>.csv per fight in run/
+inline constexpr const char* kModesKey = "JSP_GHOST_MODES";   // allow-list: "fb" (default, Free Battle) and/or "training" ("fb,training")
+
+// The modes a ghost may play (review G4): an explicit allow-list, never "any offline mode". The battle mode object's class tells Free Battle
+// (0x008794A8, run explore2) from the others (Arcade, Story, ... other classes; online 0x00878A70); Training runs inside Free Battle's mode
+// with the port's Training flag, Turn-based Training drives port 1 itself and is never allowed.
+enum Mode : int { kModeNone = 0, kModeFreeBattle = 1, kModeTraining = 2, kModeTurnBased = 3 };
+inline constexpr uint32_t kFreeBattleVt = 0x008794A8u, kOnlineVt = 0x00878A70u;
+inline constexpr unsigned kAllowFreeBattle = 1u, kAllowTraining = 2u;
+// training: 0 off, 1 Training, 2 Turn-based Training
+inline int mode_kind(uint32_t mode_vt, int training)
+{
+    if (mode_vt != kFreeBattleVt) return kModeNone;
+    return training == 2 ? kModeTurnBased : training == 1 ? kModeTraining : kModeFreeBattle;
+}
+inline bool mode_allowed(int kind, unsigned allow)
+{
+    return (kind == kModeFreeBattle && (allow & kAllowFreeBattle)) || (kind == kModeTraining && (allow & kAllowTraining));
+}
+// "fb", "training", "fb,training" (case, spaces ignored); empty or unknown words = Free Battle only
+inline unsigned parse_modes(const char* v)
+{
+    if (!v || !*v) return kAllowFreeBattle;
+    unsigned m = 0; std::string w;
+    for (const char* p = v; ; p++) {
+        if (*p == ',' || !*p) { if (w == "fb" || w == "freebattle") m |= kAllowFreeBattle; else if (w == "training") m |= kAllowTraining; w.clear(); if (!*p) break; }
+        else if (*p != ' ') w += (char)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p);
+    }
+    return m ? m : kAllowFreeBattle;
+}
+inline const char* mode_name(int k) { return k == kModeFreeBattle ? "Free Battle" : k == kModeTraining ? "Training" : k == kModeTurnBased ? "Turn-based Training" : "another mode"; }
 inline constexpr int kVersion = 1, kHeader = 160, kActRec = 100, kMaxSteps = 16, kMaxTicks = 45;
 inline constexpr size_t kMaxFile = 4u << 20;
 

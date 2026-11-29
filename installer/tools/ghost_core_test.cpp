@@ -69,6 +69,31 @@ int main(int argc, char** argv)
     CHECK(good.size() > 1000);
     CHECK(load(good.data(), good.size(), &g, &why)); if (!why.empty()) std::printf("load: %s\n", why.c_str());
     CHECK(g.character == 39 && g.alias == "synth test" && (g.flags & 1) && g.level == 4 && g.gameplay == kGameplayId && !g.style.on);
+    {   // review G1: the band a builder-written file carries is the band the shared vectors were made with (and the C++ default), so the
+        // runtime key (which uses the file's BAND) cannot drift from the builder's; and the vectors again with the file's own band
+        const Band d;
+        bool same = g.band.h_lo == d.h_lo && g.band.h_hi == d.h_hi && g.band.a_front == d.a_front && g.band.a_side == d.a_side && g.band.air_y == d.air_y
+                    && g.band.hp_low == d.hp_low && g.band.hp_gap == d.hp_gap && g.band.vg[0] == d.vg[0] && g.band.vg[1] == d.vg[1];
+        for (int i = 0; i < 5; i++) same = same && g.band.dist[i] == d.dist[i];
+        CHECK(same);
+        CHECK(g.band.air_y >= 100.0f);   // airborne comes from the action class only (stage floors differ: 0.6 and -0.05 on stage 2)
+        tg.band = g.band;
+        std::ifstream f(argv[1]); std::string line; int n = 0, bad = 0;
+        while (std::getline(f, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::vector<std::string> c; std::stringstream ss(line); std::string x;
+            while (std::getline(ss, x, ',')) c.push_back(x);
+            if (c.size() != 31) continue;
+            auto ob = [&](int b) { Obs o; o.ok = std::stoi(c[b]) != 0; o.x = std::stof(c[b + 1]); o.y = std::stof(c[b + 2]); o.z = std::stof(c[b + 3]); o.yaw = std::stof(c[b + 4]);
+                                   o.hp = std::stoi(c[b + 5]); o.hp_max = std::stoi(c[b + 6]); o.act = std::stoi(c[b + 7]); return o; };
+            tg.mask = (uint16_t)std::stoi(c[26]);
+            uint8_t fe[kFeats]; features(tg, ob(0), ob(8), ob(16), std::stoi(c[24]), std::stoi(c[25]), fe);
+            for (int lv = 0; lv < 4; lv++) if (make_key(lv, fe) != std::stoull(c[27 + lv], nullptr, 16)) bad++;
+            n++;
+        }
+        CHECK(n >= 300 && bad == 0);
+        std::printf("key vectors with the file's own BAND: %d rows, %d mismatches\n", n, bad);
+    }
     CHECK(!g.act.empty() && !g.keys[3].empty() && !g.choi.empty() && g.lev[3].temp == 1.0f && g.lev[0].mistakes > 0);
     Ghost gs; CHECK(load(sty.data(), sty.size(), &gs, &why) && gs.style.on && gs.style.cls[kLight] == 2.0f);
     { Ghost x; CHECK(!load(good.data(), good.size(), &x, &why, kGameplayId ^ 1) && why.find("gameplay id") != std::string::npos); }   // another game build of fighting
@@ -146,6 +171,14 @@ int main(int argc, char** argv)
       uint8_t sx, sy; stick_for(0, 1, 1, 0, 0, 1, 2, &sx, &sy); CHECK(sx == 128 && sy == 1);
       stick_for(1, 0, 1, 0, 0, 1, 2, &sx, &sy); CHECK(sx == 255 && sy == 128);
       stick_for(1, 0, 1, 0, 0, 1, 0, &sx, &sy); CHECK(sx == 128 && sy == 128); }
+    // review G4: the mode allow-list (Free Battle by default; Training only when listed; Turn-based, Arcade / Story / online never)
+    CHECK(mode_kind(kFreeBattleVt, 0) == kModeFreeBattle && mode_kind(kFreeBattleVt, 1) == kModeTraining && mode_kind(kFreeBattleVt, 2) == kModeTurnBased);
+    CHECK(mode_kind(kOnlineVt, 0) == kModeNone && mode_kind(0x008789D0u, 0) == kModeNone && mode_kind(0, 0) == kModeNone);
+    CHECK(parse_modes(nullptr) == kAllowFreeBattle && parse_modes("") == kAllowFreeBattle && parse_modes("Training") == kAllowTraining
+          && parse_modes("fb, training") == (kAllowFreeBattle | kAllowTraining) && parse_modes("story") == kAllowFreeBattle);
+    CHECK(mode_allowed(kModeFreeBattle, parse_modes(nullptr)) && !mode_allowed(kModeTraining, parse_modes(nullptr)));
+    CHECK(mode_allowed(kModeTraining, parse_modes("fb,training")) && !mode_allowed(kModeTurnBased, parse_modes("fb,training")) && !mode_allowed(kModeNone, ~0u));
+    CHECK(!mode_allowed(kModeFreeBattle, parse_modes("training")));
     // ids are fixed texts (a change is a format change: ghost_build.py must change with it)
     CHECK(kGameplayId == fnv("J-Stars Victory VS+ BLUS31519 1.00 | ghost state map 1 (STATE_MAP.md 2026-11-29)"));
     std::printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
