@@ -1,0 +1,265 @@
+/* ENHANCEMENT (opt-in, off by default): the ghost CPU recorder, Phase 0. With JSP_GHOST_RECORD=1, every OFFLINE fight is written to
+ * run/ghost_rec/<date>-<time>_<chars>.csv, one row per fight tick: Player 1's pad (the feed CSV columns) and every fighter's state.
+ * Format, switch and gate: jsp_ghost_rec.h (pure, host-tested by installer/tools/ghost_rec_test.cpp). The field map and how each field
+ * was verified: the ghost notes (STATE_MAP.md).
+ *
+ * Read only: nothing here writes guest memory. The one write is the TEST feed (JSP_GHOST_FEED=<csv>, honoured only while a recording
+ * runs, so only offline): Player 1's pad of tick t is replaced by row t of the file (the pad the game reads, host side).
+ *
+ * Fed from jsp_game.cpp:
+ *   jsp_ghost_rec_icall  the indirect-call hook, only while g_ghost_rec_on: the fight HUD's health getter 0x00085CEC (r3 = a fighter's
+ *                        health object, every fighter every frame), a fighter entering a state 0x0004296C (r3 = the state; +4 the
+ *                        fighter's battle unit, +0x34 its action entry, *entry = the action id) and a motion start 0x00029E04
+ *                        (r3 = the motion object = health object + 0x3C, r4 = the motion id).
+ *   jsp_ghost_rec_pad    the end of the port 0 pad filter: one call per pad read = one game frame (the game polls once per frame).
+ * Cost when off: g_ghost_rec_on is 0, the hooks are never called. When on: a few guest reads and one short row per frame. */
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <mutex>
+#include <string>
+#include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#include <direct.h>
+#endif
+#include "ppu_recomp.h"
+#include "jsp_region.h"
+#include "jsp_ghost_rec.h"
+
+extern "C" int jsp_setting_get(const char* key, char* out, int n);   // jsp_settings.cpp
+extern "C" int jsp_session_on(void);                                  // jsp_game.cpp: a rollback run, a running session or a re-run tick
+extern "C" int jsp_training_fight_scene(void);                        // jsp_game.cpp: the fight HUD is up
+extern "C" int jsp_ghost_p1_can_move(void);                           // jsp_game.cpp: Player 1 entered its first state (intros over)
+extern "C" int jsp_ghost_stage(void);                                 // jsp_game.cpp: Stage Select's chosen stage (+0x6C), -1 unknown
+extern "C" int jsp_ghost_time_limit(void);                            // jsp_game.cpp: Stage Select's time limit (s, 0 unlimited), -1
+extern "C" uint32_t jsp_net_build_word(void);                         // jsp_net_game.cpp
+
+extern "C" volatile int g_ghost_rec_on = 0;
+
+namespace {
+
+constexpr uint32_t kToc = 0x008D3888u;
+constexpr uint32_t kHealthVt = 0x00875198u;
+constexpr uint32_t kOnlineVt = 0x00878A70u;   // the online battle mode (Friendly / Rank Match); offline modes have other classes
+constexpr uint32_t kSetup = 0x009540E4u;
+
+bool plausible(uint32_t p) { return p >= 0x10000u && p < 0xF0000000u && !(p & 3u); }
+float fget(uint32_t ea) { union { uint32_t u; float f; } c; c.u = vm_read32(ea); return c.f; }
+uint32_t setup_field(int slot, uint32_t off) { return kSetup + 0x2Cu * (uint32_t)slot + off; }
+
+// the battle mode object: S = *(*(TOC - 0x3F9C)), X = *S, Y = *(X + 0x58), mode = *(Y + 0x28) (jsp_net_native_fight.cpp mode_obj)
+uint32_t mode_vt()
+{
+    uint32_t p = vm_read32(kToc - 0x3F9Cu); if (!plausible(p)) return 0;
+    const uint32_t s = vm_read32(p); if (!plausible(s)) return 0;
+    const uint32_t x = vm_read32(s); if (!plausible(x)) return 0;
+    const uint32_t y = vm_read32(x + 0x58u); if (!plausible(y)) return 0;
+    const uint32_t m = vm_read32(y + 0x28u); if (!plausible(m)) return 0;
+    return vm_read32(m);
+}
+
+std::mutex g_mu;            // the hook's notes (game threads) against the pad read (main thread)
+bool g_log = false;   // JSP_GHOST_LOG=1: the first objects of each kind seen, for the field map's checks
+std::vector<uint32_t> g_health;   // health objects the HUD read in this fight, first-seen order
+std::vector<std::pair<uint32_t, int32_t>> g_mot;   // motion object -> last motion id
+int32_t g_act_unit[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };   // battle unit -> action id of its last state
+
+FILE* g_f = nullptr;
+std::string g_path;
+jgr::Span g_span(45);
+uint32_t g_tick = 0;
+std::vector<jgr::Pad> g_feed; size_t g_feed_i = 0; bool g_feed_said = false;
+bool g_dropped = false;     // this fight's recording was dropped (the gate closed during it)
+
+}  // namespace
+
+extern "C" void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr)
+{
+    if (target == 0x00085CECu) {
+        const uint32_t o = (uint32_t)gpr[3];
+        if (!plausible(o) || vm_read32(o) != kHealthVt) return;
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (uint32_t h : g_health) if (h == o) return;
+        if (g_health.size() < 8) g_health.push_back(o);
+        if (g_log) { std::printf("[ghost] health object %08X unit %u team %u char %u owner %08X (vt %08X) motion obj %08X\n", o, vm_read32(o + 0x18), vm_read32(o + 0x14),
+                                 vm_read32(o + 0x28), vm_read32(o + 8), vm_read32(vm_read32(o + 8)), vm_read32(o + 0x3C)); std::fflush(stdout); }
+    } else if (target == 0x0004296Cu) {
+        const uint32_t st = (uint32_t)gpr[3];
+        if (!plausible(st)) return;
+        const uint32_t unit = vm_read32(st + 4), e = vm_read32(st + 0x34);
+        if (unit >= 8 || !plausible(e)) return;
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_act_unit[unit] = (int32_t)vm_read32(e);
+        if (g_log) { static uint32_t seen[16]; static int ns = 0; int i = 0; while (i < ns && seen[i] != st) i++;
+            if (i == ns && ns < 16) { seen[ns++] = st; std::printf("[ghost] state object %08X +4 (unit) %u action %d\n", st, unit, (int)vm_read32(e)); std::fflush(stdout); } }
+    } else if (target == 0x00029E04u) {
+        const uint32_t o = (uint32_t)gpr[3];
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (auto& m : g_mot) if (m.first == o) { m.second = (int32_t)(uint32_t)gpr[4]; return; }
+        if (g_mot.size() < 32) g_mot.push_back({ o, (int32_t)(uint32_t)gpr[4] });
+        if (g_log) { std::printf("[ghost] motion object %08X first motion %u\n", o, (uint32_t)gpr[4]); std::fflush(stdout); }
+    }
+}
+
+namespace {
+
+constexpr uint32_t kOwnerVt = 0x00876538u;   // a fighter's owner object (*(health + 8))
+constexpr uint32_t kBurstMgrP = 0x00952198u; // the Victory Burst manager (feat_training_opts.cpp): +0x128 team 0, +0x12C team 1, full 7500
+
+// battle unit -> setup slot: unit 0 Player 1 (slot 0), unit 1 the other team's first (slot 2), unit 2 Player 1's partner (slot 1), unit 3 slot 3
+int slot_of_unit(uint32_t u) { return u == 0 ? 0 : u == 1 ? 2 : u == 2 ? 1 : u == 3 ? 3 : -1; }
+
+// One tick's state, read only. Each fighter from its health object H (the HUD read it this fight; class 0x00875198):
+//   H+0x18 battle unit, H+0x28 character, H+0x90 health, +0x94 recoverable, +0x98 max, +0x9C Stamina, +0xA0 Stamina max,
+//   H+0x08 the owner object O (class 0x00876538): O+0x130 x, y, z; O+0x164 yaw (radians).
+void read_state(jgr::Row* r)
+{
+    uint32_t hs[8]; int nh = 0; int32_t acts[8]; std::vector<std::pair<uint32_t, int32_t>> mots;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (uint32_t h : g_health) if (nh < 8) hs[nh++] = h;
+        for (int i = 0; i < 8; i++) acts[i] = g_act_unit[i];
+        mots = g_mot;
+    }
+    for (int i = 0; i < nh; i++) {
+        const uint32_t h = hs[i];
+        if (vm_read32(h) != kHealthVt) continue;
+        const uint32_t unit = vm_read32(h + 0x18);
+        const int slot = slot_of_unit(unit);
+        if (slot < 0 || vm_read32(setup_field(slot, 0x08)) == 2 || vm_read32(h + 0x28) != vm_read32(setup_field(slot, 0x0C))) continue;
+        const uint32_t o = vm_read32(h + 8);
+        if (!plausible(o) || vm_read32(o) != kOwnerVt) continue;
+        jgr::Fighter& f = r->f[slot];
+        f.ok = true;
+        f.x = fget(o + 0x130); f.y = fget(o + 0x134); f.z = fget(o + 0x138);
+        f.yaw = jgr::yaw_from_rad(fget(o + 0x164));
+        f.hp = (int32_t)vm_read32(h + 0x90); f.hp_rec = (int32_t)vm_read32(h + 0x94); f.hp_max = (int32_t)vm_read32(h + 0x98);
+        f.st = (int32_t)vm_read32(h + 0x9C); f.st_max = (int32_t)vm_read32(h + 0xA0);
+        f.act = acts[unit];
+        const uint32_t mo = vm_read32(h + 0x3C);
+        for (const auto& m : mots) if (m.first == mo || m.first == h + 0x3C) { f.mot = m.second; break; }
+    }
+    const uint32_t bm = vm_read32(kBurstMgrP);
+    if (plausible(bm)) { r->vg[0] = (int32_t)vm_read32(bm + 0x128); r->vg[1] = (int32_t)vm_read32(bm + 0x12C); }
+}
+
+std::string run_dir()   // the folder of the game's run files (the exe's folder + \run, as the other logs)
+{
+#ifdef _WIN32
+    char p[MAX_PATH * 2];
+    const DWORD n = GetModuleFileNameA(NULL, p, sizeof p);
+    if (!n || n >= sizeof p) return "run";
+    std::string s(p, n);
+    const size_t sl = s.find_last_of("\\/");
+    return (sl == std::string::npos ? std::string(".") : s.substr(0, sl)) + "\\run";
+#else
+    return "run";
+#endif
+}
+
+void load_feed()   // TEST: JSP_GHOST_FEED=<csv> (feed format: tick,buttons,lx,ly,rx,ry,connected), one row per recorded tick
+{
+    g_feed.clear(); g_feed_i = 0; g_feed_said = false;
+    char fp[400] = {};
+    if (!jsp_setting_get(jgr::kFeedKey, fp, sizeof fp) || !fp[0]) return;
+    if (FILE* fi = std::fopen(fp, "rb")) {
+        char line[512];
+        while (std::fgets(line, sizeof line, fi)) {
+            if (line[0] < '0' || line[0] > '9') continue;
+            unsigned t = 0, bt = 0, lx = 128, ly = 128, rx = 128, ry = 128, cn = 1;
+            if (std::sscanf(line, "%u,%u,%u,%u,%u,%u,%u", &t, &bt, &lx, &ly, &rx, &ry, &cn) < 6) continue;
+            jgr::Pad p; p.buttons = (uint16_t)bt; p.lx = (uint8_t)lx; p.ly = (uint8_t)ly; p.rx = (uint8_t)rx; p.ry = (uint8_t)ry; p.connected = cn != 0;
+            g_feed.push_back(p);
+        }
+        std::fclose(fi);
+    }
+    std::printf("[ghost] TEST feed: %zu rows from %s drive Player 1 in this recorded fight\n", g_feed.size(), fp); std::fflush(stdout);
+}
+
+void close_file(const char* why)
+{
+    if (!g_f) return;
+    std::fclose(g_f); g_f = nullptr;
+    if (g_dropped) { std::remove(g_path.c_str()); std::printf("[ghost] recording dropped (%s): %s\n", why, g_path.c_str()); }
+    else std::printf("[ghost] recording closed (%s): %u ticks, %s\n", why, g_tick, g_path.c_str());
+    std::fflush(stdout);
+}
+
+void open_file()
+{
+    jgr::Meta m;
+    char b[32];
+    std::snprintf(b, sizeof b, "%08x", jsp_net_build_word()); m.build = b;
+    const std::time_t now = std::time(nullptr); std::tm lt{};
+#ifdef _WIN32
+    localtime_s(&lt, &now);
+#else
+    localtime_r(&now, &lt);
+#endif
+    std::strftime(b, sizeof b, "%Y%m%d-%H%M%S", &lt); m.date = b;
+    m.stage = jsp_ghost_stage(); m.time_limit = jsp_ghost_time_limit();
+    for (int k = 0; k < jgr::kFighters; k++) {
+        if (vm_read32(setup_field(k, 0x08)) == 2) continue;   // +0x08 = 2: the slot is not in the fight
+        m.chars[k] = (int)vm_read32(setup_field(k, 0x0C)); m.ctl[k] = (int)vm_read32(setup_field(k, 0x00)); m.team[k] = (int)vm_read32(setup_field(k, 0x10));
+    }
+    const std::string dir = run_dir() + "\\ghost_rec";
+#ifdef _WIN32
+    _mkdir(run_dir().c_str()); _mkdir(dir.c_str());
+#endif
+    g_path = dir + "\\" + jgr::file_name(m);
+    g_f = std::fopen(g_path.c_str(), "wb");
+    if (!g_f) { std::printf("[ghost] cannot write %s: no recording\n", g_path.c_str()); std::fflush(stdout); return; }
+    static char buf[1 << 16];
+    std::setvbuf(g_f, buf, _IOFBF, sizeof buf);
+    const std::string h = jgr::header(m);
+    std::fwrite(h.data(), 1, h.size(), g_f);
+    g_tick = 0; g_dropped = false;
+    std::printf("[ghost] recording %s\n", g_path.c_str()); std::fflush(stdout);
+    load_feed();
+}
+
+}  // namespace
+
+extern "C" void jsp_ghost_rec_install(void)
+{
+    char v[16] = {};
+    const bool on = jgr::key_on(jsp_setting_get(jgr::kKey, v, sizeof v) ? v : nullptr);
+    if (!on) return;
+    if (!jsp_game_is_us()) { std::printf("[ghost] recorder: " JSP_NOT_THIS_DISC "\n"); std::fflush(stdout); return; }
+    char lg[8] = {}; g_log = jsp_setting_get("JSP_GHOST_LOG", lg, sizeof lg) && lg[0] == '1';
+    g_ghost_rec_on = 1;
+    std::printf("[ghost] recorder on (JSP_GHOST_RECORD=1): offline fights go to %s\\ghost_rec\n", run_dir().c_str()); std::fflush(stdout);
+}
+
+// Port 0's pad read, after every other filter: the pad the game reads this frame.
+extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint16_t rx, uint16_t ry)
+{
+    const uint32_t vt = mode_vt();
+    const bool gate = jgr::gate(true, jsp_session_on() != 0, vt == kOnlineVt, vt != 0 && vt != kOnlineVt);
+    const bool fight = jsp_training_fight_scene() != 0 && jsp_ghost_p1_can_move() != 0 && vm_read32(0x0094DEC4u) >= 0xBu;
+    if (g_f && !gate) { g_dropped = true; close_file("an online or rollback session"); g_span.reset(); }
+    switch (g_span.step(fight && gate)) {
+    case jgr::Span::Ev::Open:
+        { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); for (auto& a : g_act_unit) a = -1; }
+        open_file();
+        break;
+    case jgr::Span::Ev::Close: close_file("fight over"); return;
+    default: break;
+    }
+    if (!g_f || !g_span.open() || !fight) return;
+    if (!g_feed.empty()) {   // TEST: the fed row replaces Player 1's pad (offline only: g_f exists only past the gate)
+        if (g_feed_i < g_feed.size()) { const jgr::Pad& p = g_feed[g_feed_i++]; *b = p.buttons; *lx = p.lx; *ly = p.ly; rx = p.rx; ry = p.ry; }
+        else if (!g_feed_said) { g_feed_said = true; std::printf("[ghost] TEST feed ended at tick %u: the pad again\n", g_tick); std::fflush(stdout); }
+    }
+    jgr::Row r;
+    r.tick = g_tick++;
+    r.pad.buttons = *b; r.pad.lx = (uint8_t)*lx; r.pad.ly = (uint8_t)*ly; r.pad.rx = (uint8_t)rx; r.pad.ry = (uint8_t)ry; r.pad.connected = true;
+    read_state(&r);
+    char line[1024];
+    const int n = jgr::format_row(r, line, sizeof line);
+    if (n > 0) std::fwrite(line, 1, (size_t)n, g_f);
+}

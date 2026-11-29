@@ -117,6 +117,11 @@ void mp_tex_upload(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt);
 extern "C" __attribute__((weak)) int jsp_native_nav_busy(void);   /* jsp_net_native.cpp: 1 = a menu drive (hand-off / Discord Join) runs */
 extern "C" __attribute__((weak)) int jsp_ps_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);   /* feat_port_settings.cpp (may be absent): 1 = the screen used the input */
 extern volatile bool g_mp_training_start; extern volatile int g_mp_entry;
+/* jsp_ghost_rec.cpp (ENHANCEMENT, opt-in JSP_GHOST_RECORD=1: the ghost CPU recorder, offline fights only); weak: absent = no recorder */
+extern "C" volatile int g_ghost_rec_on;
+extern "C" __attribute__((weak)) void jsp_ghost_rec_install(void);
+extern "C" __attribute__((weak)) void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr);
+extern "C" __attribute__((weak)) void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint16_t rx, uint16_t ry);
 /* feat_3v3.cpp (3v3 Free Battle; weak: absent = no 3v3) */
 __attribute__((weak)) void six_pad_lock(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void six_pad_watch(uint32_t port, uint16_t* b);
@@ -1139,6 +1144,7 @@ bool g_readout_show = false;    /* the readout is to be seen now (readout_tick);
  * game's thread, cleared by readout_tick when the scene word shows a menu or a loading screen. The readout waits for it: it is not
  * shown over the intros (the maintainer 2026-11-25). Display only: nothing of the game is written. */
 std::atomic<bool> g_p1_can_move{false};
+int g_ghost_stage = -1, g_ghost_time = -1;   /* Stage Select's +0x6C and +0x78 as last seen, for the ghost recorder's header */
 bool g_readout_carried = false; /* feat_training_opts.cpp's drawing carries the readout (its key line is on the same layer) */
 
 FILE* bal_file()
@@ -2771,6 +2777,7 @@ void impossible_icall(uint32_t target, uint64_t* gpr)
 
 int training_icall(uint32_t target, uint64_t* gpr)
 {
+    if (g_ghost_rec_on && jsp_ghost_rec_icall) jsp_ghost_rec_icall(target, gpr);   /* the ghost recorder's notes (read only); 0 = off, the default */
     if (six_icall) six_icall(target, gpr);   /* feat_3v3.cpp */
     if (train_opt_icall) train_opt_icall(target, gpr);   /* feat_training_opts.cpp */
     if (arc_coop_icall) arc_coop_icall(target, gpr);   /* feat_arcade_coop.cpp */
@@ -3982,7 +3989,7 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
               break;
           }
           off_since = 0; }
-        if (std::getenv("AUTO_FB")) { vm_write32(g_seen_stage.obj + 0x78, 0); vm_write32(g_seen_stage_time.obj + 0x40, 0); }   /* no time limit */
+        if (std::getenv("AUTO_FB") && !std::getenv("AUTO_FB_TIME")) { vm_write32(g_seen_stage.obj + 0x78, 0); vm_write32(g_seen_stage_time.obj + 0x40, 0); }   /* no time limit (AUTO_FB_TIME=1, test only: the game's own limit) */
         if (now - g_auto.t >= 500 && (stage_time() == 0 || now - g_auto.t > 10000)) {
             /* a chosen stage: Cross opens the stage list, the value goes in, Cross confirms it (m99) */
             static int stage_phase = 0;
@@ -4280,6 +4287,7 @@ static void tex_patch_all(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt)
 void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     if (port == 0) { shadow_range_tick(); fps_counter_apply(); }
+    if (port == 0 && g_ghost_rec_on && on_stagesel()) { g_ghost_stage = (int)vm_read32(g_seen_stage.obj + 0x6C); g_ghost_time = (int)vm_read32(g_seen_stage.obj + 0x78); }   /* the ghost recorder's header (read only) */
     if (port == 0 && on_stagesel()) g_presence_stage = presence_stage();   /* ENHANCEMENT (Discord presence): the stage chosen when the screen closes (read only; FIX: +0x6C, not the focused box) */
     if (!(jsp_ps_active && jsp_ps_active())) {   /* the feature files (not while the Port Settings screen is up) */
         if (train_menu_pad && train_menu_pad(port, b, lx, ly)) return;   /* the Training pause menu is up (feat_training_menu.cpp) */
@@ -4570,6 +4578,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (g_probe_on != 2 && exp_env("TRAINING_PROBE")) probe_tick();
         probe_flag_tick();
     }
+    if (port == 0 && g_ghost_rec_on && jsp_ghost_rec_pad) jsp_ghost_rec_pad(b, lx, ly, g_cam_rx, g_cam_ry);   /* the ghost recorder: one row per frame (offline fights) */
     if (port == 1 && g_free_battle_box) free_battle_box(port, b, lx, ly);   /* player 2's pad (see free_battle_box) */
     if (g_exit_filter_on) exit_option_filter(port, b, lx, ly);
 }
@@ -4691,6 +4700,10 @@ extern "C" int jsp_model_viewer_allowed(int setting)
     if (setting == 1 && !on && !said) { said = true; std::printf("[modelpv] Model Viewer off for this run: rollback is on (JSP_ROLLBACK; the two PCs must not differ in the menus' heap layout)\n"); std::fflush(stdout); }
     return on ? 1 : 0;
 }
+/* for jsp_ghost_rec.cpp (read only): intros over, the stage and time limit Stage Select left (-1 not seen) */
+extern "C" int jsp_ghost_p1_can_move(void) { return g_p1_can_move.load() ? 1 : 0; }
+extern "C" int jsp_ghost_stage(void) { return g_ghost_stage; }
+extern "C" int jsp_ghost_time_limit(void) { return g_ghost_time; }
 extern "C" int jsp_tr_session(void) { return jsp_session_on(); }
 extern "C" int jsp_tr_two_players(void) { return g_two_players ? 1 : 0; }
 extern "C" int jsp_tr_active(void) { return training_active() && !g_tb_mode && !jsp_tr_session() ? 1 : 0; }   /* plain Training (not Turn-based), and no online session */
@@ -4967,6 +4980,7 @@ extern "C" void jsp_register_game_overrides(void)
       if (tr && tr[0] == '1') g_training_test = true; }
     { const char* fb = std::getenv("TRAINING_MODE");   /* TRAINING_MODE=0: no Free Battle box */
       if (fb && fb[0] == '0') g_free_battle_box = false; }
+    if (jsp_ghost_rec_install) jsp_ghost_rec_install();   /* JSP_GHOST_RECORD=1 sets g_ghost_rec_on; off: nothing */
     g_ppu_icall_hook = training_icall;
     g_rsx_copy_rects = training_copy_rects;
     g_rsx_stamp = stage_lock_stamp;
