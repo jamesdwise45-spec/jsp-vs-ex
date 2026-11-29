@@ -63,10 +63,15 @@ uint32_t mode_vt()
 }
 
 std::mutex g_mu;            // the hook's notes (game threads) against the pad read (main thread)
+std::atomic<uint32_t> g_timer_obj{0};   // the timer HUD part of this fight (0 = not seen yet)
+constexpr uint32_t kTimerVt = 0x00879000u + 0x1160u;   // 0x0087A160: the HUD part that shows the fight timer, +0x2C = seconds left
 bool g_log = false;   // JSP_GHOST_LOG=1: the first objects of each kind seen, for the field map's checks
 std::vector<uint32_t> g_health;   // health objects the HUD read in this fight, first-seen order
 std::vector<std::pair<uint32_t, int32_t>> g_mot;   // motion object -> last motion id
-int32_t g_act_unit[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };   // battle unit -> action id of its last state
+// A fighter's state object (r3 of 0x0004296C, one per fighter): its action entry at +0x34. Its +4 is NOT the battle unit (p0check: 0, 1, 4, 5
+// for units 0, 2, 1, 3), so the fighter is found by address: the state object sits after its fighter's owner object (see owner_of_state).
+struct StateSeen { uint32_t st; int32_t act; int slot; };   // slot -2 = not resolved yet, -1 = not a fighter's
+std::vector<StateSeen> g_state;
 
 FILE* g_f = nullptr;
 std::string g_path;
@@ -79,6 +84,10 @@ bool g_dropped = false;     // this fight's recording was dropped (the gate clos
 
 extern "C" void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr)
 {
+    if (!g_timer_obj) {   // the fight timer's HUD part (class 0x0087A160): its update (vtable slot 0x10) and draw (0x14) get r3 = itself
+        static const uint32_t upd = vm_read32(vm_read32(kTimerVt + 0x10)), drw = vm_read32(vm_read32(kTimerVt + 0x14));
+        if (target == upd || target == drw) { const uint32_t o = (uint32_t)gpr[3]; if (plausible(o) && vm_read32(o) == kTimerVt) g_timer_obj = o; }
+    }
     if (target == 0x00085CECu) {
         const uint32_t o = (uint32_t)gpr[3];
         if (!plausible(o) || vm_read32(o) != kHealthVt) return;
@@ -90,12 +99,12 @@ extern "C" void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr)
     } else if (target == 0x0004296Cu) {
         const uint32_t st = (uint32_t)gpr[3];
         if (!plausible(st)) return;
-        const uint32_t unit = vm_read32(st + 4), e = vm_read32(st + 0x34);
-        if (unit >= 8 || !plausible(e)) return;
+        const uint32_t e = vm_read32(st + 0x34);
+        if (!plausible(e)) return;
+        const int32_t act = (int32_t)vm_read32(e);
         std::lock_guard<std::mutex> lk(g_mu);
-        g_act_unit[unit] = (int32_t)vm_read32(e);
-        if (g_log) { static uint32_t seen[16]; static int ns = 0; int i = 0; while (i < ns && seen[i] != st) i++;
-            if (i == ns && ns < 16) { seen[ns++] = st; std::printf("[ghost] state object %08X +4 (unit) %u action %d\n", st, unit, (int)vm_read32(e)); std::fflush(stdout); } }
+        for (auto& s : g_state) if (s.st == st) { s.act = act; return; }
+        if (g_state.size() < 32) g_state.push_back(StateSeen{ st, act, -2 });
     } else if (target == 0x00029E04u) {
         const uint32_t o = (uint32_t)gpr[3];
         std::lock_guard<std::mutex> lk(g_mu);
@@ -108,6 +117,7 @@ extern "C" void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr)
 namespace {
 
 constexpr uint32_t kOwnerVt = 0x00876538u;   // a fighter's owner object (*(health + 8))
+constexpr uint32_t kStateSpan = 0x10000u;    // p0check: a state object sat 0x1A0..0x3870 bytes after its fighter's owner object
 constexpr uint32_t kBurstMgrP = 0x00952198u; // the Victory Burst manager (feat_training_opts.cpp): +0x128 team 0, +0x12C team 1, full 7500
 
 // battle unit -> setup slot: unit 0 Player 1 (slot 0), unit 1 the other team's first (slot 2), unit 2 Player 1's partner (slot 1), unit 3 slot 3
@@ -118,13 +128,13 @@ int slot_of_unit(uint32_t u) { return u == 0 ? 0 : u == 1 ? 2 : u == 2 ? 1 : u =
 //   H+0x08 the owner object O (class 0x00876538): O+0x130 x, y, z; O+0x164 yaw (radians).
 void read_state(jgr::Row* r)
 {
-    uint32_t hs[8]; int nh = 0; int32_t acts[8]; std::vector<std::pair<uint32_t, int32_t>> mots;
+    uint32_t hs[8]; int nh = 0; std::vector<std::pair<uint32_t, int32_t>> mots;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         for (uint32_t h : g_health) if (nh < 8) hs[nh++] = h;
-        for (int i = 0; i < 8; i++) acts[i] = g_act_unit[i];
         mots = g_mot;
     }
+    uint32_t own[jgr::kFighters] = { 0, 0, 0, 0 };   // the owner object of each slot this tick (0 = none)
     for (int i = 0; i < nh; i++) {
         const uint32_t h = hs[i];
         if (vm_read32(h) != kHealthVt) continue;
@@ -139,9 +149,29 @@ void read_state(jgr::Row* r)
         f.yaw = jgr::yaw_from_rad(fget(o + 0x164));
         f.hp = (int32_t)vm_read32(h + 0x90); f.hp_rec = (int32_t)vm_read32(h + 0x94); f.hp_max = (int32_t)vm_read32(h + 0x98);
         f.st = (int32_t)vm_read32(h + 0x9C); f.st_max = (int32_t)vm_read32(h + 0xA0);
-        f.act = acts[unit];
+        own[slot] = o;
         const uint32_t mo = vm_read32(h + 0x3C);
         for (const auto& m : mots) if (m.first == mo || m.first == h + 0x3C) { f.mot = m.second; break; }
+    }
+    {   // actions: each state object belongs to the fighter whose owner object is the nearest one below it (within kStateSpan)
+        bool all_known = true;
+        for (int k = 0; k < jgr::kFighters; k++) if (vm_read32(setup_field(k, 0x08)) != 2 && !own[k]) all_known = false;
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (auto& s : g_state) {
+            if (s.slot == -2) {
+                int best = -1; uint32_t bd = kStateSpan;
+                for (int k = 0; k < jgr::kFighters; k++) if (own[k] && s.st > own[k] && s.st - own[k] < bd) { bd = s.st - own[k]; best = k; }
+                if (!all_known) continue;   // resolved only once every fighter of the fight is known (a partial list could pick the wrong one)
+                s.slot = best;
+                if (g_log) { std::printf("[ghost] state object %08X +4 %u -> slot %d (owner %+d bytes below)\n", s.st, vm_read32(s.st + 4), best, best >= 0 ? (int)bd : 0); std::fflush(stdout); }
+            }
+            if (s.slot >= 0 && r->f[s.slot].ok) r->f[s.slot].act = s.act;
+        }
+    }
+    {   // the timer: seconds left, only in a fight with a time limit (Stage Select's +0x78 > 0); an unlimited fight stays -1
+        const uint32_t to = g_timer_obj.load();
+        if (to && vm_read32(to) == kTimerVt && jsp_ghost_time_limit() > 0) { const int32_t v = (int32_t)vm_read32(to + 0x2C); if (v >= 0 && v <= 9999) r->timer = v; }
+        else if (to && vm_read32(to) != kTimerVt) g_timer_obj = 0;
     }
     const uint32_t bm = vm_read32(kBurstMgrP);
     if (plausible(bm)) { r->vg[0] = (int32_t)vm_read32(bm + 0x128); r->vg[1] = (int32_t)vm_read32(bm + 0x12C); }
@@ -244,7 +274,8 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     if (g_f && !gate) { g_dropped = true; close_file("an online or rollback session"); g_span.reset(); }
     switch (g_span.step(fight && gate)) {
     case jgr::Span::Ev::Open:
-        { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); for (auto& a : g_act_unit) a = -1; }
+        { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); g_state.clear(); }
+        g_timer_obj = 0;
         open_file();
         break;
     case jgr::Span::Ev::Close: close_file("fight over"); return;
@@ -262,4 +293,5 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     char line[1024];
     const int n = jgr::format_row(r, line, sizeof line);
     if (n > 0) std::fwrite(line, 1, (size_t)n, g_f);
+    if (g_tick % 30 == 0) std::fflush(g_f);   // about once a second: a crash or a kill loses at most a second
 }
