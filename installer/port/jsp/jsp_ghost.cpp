@@ -323,6 +323,7 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
     if (decided && g.trace)
         std::fprintf(g.trace, "%u,%u,%u,%u,%u,%016llX,%d,%.3f,%s,%u,%u,%u,%d,%d\n", r.tick, tr.src, tr.level, tr.delay, tr.cls, (unsigned long long)tr.key, tr.action,
                      tr.weight, tr.why, b, lx, ly, (int)me.act, opp >= 0 ? (int)op.act : -1);
+    if (decided && g.trace && (g.pol.stats().decisions % 8) == 0) std::fflush(g.trace);   // a killed copy keeps its trace
 #ifdef _WIN32
     QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf);
     const double us = (q1.QuadPart - q0.QuadPart) * 1e6 / (double)qf.QuadPart;
