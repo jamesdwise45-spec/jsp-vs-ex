@@ -1,0 +1,623 @@
+// ENHANCEMENT (Training menu in the game's own look; the owner 2026-11-29: "Redo all in game art", no Fira): the two-window Training pause
+// menu (feat_training_menu.cpp) and the Battle Modes page's "Training Mode" row label (feat_menu_pages.cpp), painted ONLY from the game's own
+// art, decoded at run time from the player's disc copy, and the game's system font SpFt:
+//   - windows: the pause panel 9-slice (pause_pl_000..008), its header rule (pause_line_000), the row band (pause_gurade_000), the cursor
+//     sweep and its line (pause_cursor_000, pause_cursorline_000): jsp_pick_art.h's Art;
+//   - CPU Level stars: Character Select's COM-level stars, the empty row com_star_emp_000 and the lit star com_star_000 (load_extra below);
+//   - value arrows: Character Select's window arrow window_yazirushi_000 (mirrored for Left, turned for the scroll marks);
+//   - the button legend: the guide strip (main_guide_000..002) with the game's button glyphs (pad_texture.srd), as the game's menus;
+//   - every word in SpFt; the rows the game itself has (Skill table, Re-select character(s), Return to main menu) and the legend words
+//     (Confirm, Back, Switch, Close menu) are the game's own strings (V_Pause PAU_*, I_Button BUT_*), read from its message tables.
+// Nothing is code-drawn: no panel, star, band or arrow shape and no overlay (Fira) text. A piece the disc did not give makes usable() false,
+// and the caller then keeps the game's own pause menu (its Training settings row, drawn by the game) instead of a drawn stand-in.
+// Header only and pure (no Windows, toolkit or game calls); host-tested by installer/tools/train_skin_test.cpp with synthetic art. No game
+// data is kept in the repository: only names and format rules.
+//
+// GHOST EXTENSION POINT: the menu model (Model / build_model) takes a `ghost_rows` count from the caller. 0 (today, and always while no
+// ghost code is in the build) = no Ghost category. The GT0 lane fills it from feat_ghost_training.cpp through the weak hooks declared in
+// feat_training_menu.cpp (jsp_ghost_menu_*); the category then sits right after "CPU Settings" and is painted like every other one.
+#ifndef JSP_TRAIN_SKIN_H
+#define JSP_TRAIN_SKIN_H
+
+#include "jsp_pick_skin.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace jptskin {
+
+using jpart::Bytes;
+using jpart::Image;
+using jpskin::Canvas;
+
+// ---- the pieces of Character Select the menu adds to jsp_pick_art.h's set ---------------------------------------------------------------
+// $TXR format 0x05: 16-bit A4 R4 G4 B4, big-endian, rows (Character Select's com_star_emp_000 and star_sitazi_000; a desk decode on the US
+// disc: every other reading gives broken colours)
+inline Image decode_argb4444(const uint8_t* d, size_t n, int w, int h)
+{
+    Image im;
+    if (!jpart::tex_dims_ok(w, h) || n < size_t(w) * size_t(h) * 2) return im;
+    im.w = w; im.h = h; im.px.resize(size_t(w) * size_t(h) * 4);
+    for (size_t i = 0; i < size_t(w) * size_t(h); i++) {
+        const uint32_t x = uint32_t(d[2 * i]) << 8 | d[2 * i + 1];
+        uint8_t* o = &im.px[i * 4];
+        o[0] = uint8_t((x >> 8 & 15) * 17); o[1] = uint8_t((x >> 4 & 15) * 17); o[2] = uint8_t((x & 15) * 17); o[3] = uint8_t((x >> 12 & 15) * 17);
+    }
+    return im;
+}
+inline Image srd_image16(const Bytes& srd, const Bytes& srdv, const std::string& name)
+{
+    for (const jpart::TexInfo& t : jpart::srd_textures(srd)) {
+        if (t.name != name) continue;
+        if (t.fmt != 0x05) return jpart::decode_tex(t, srdv);
+        if (uint64_t(t.off) + t.len > srdv.size()) return Image();
+        return decode_argb4444(srdv.data() + t.off, t.len, t.w, t.h);
+    }
+    return Image();
+}
+inline Image mirror_x(const Image& s)
+{
+    Image o = s;
+    if (!s.ok()) return o;
+    for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) std::copy_n(&s.px[(size_t(y) * s.w + x) * 4], 4, &o.px[(size_t(y) * s.w + (s.w - 1 - x)) * 4]);
+    return o;
+}
+// a quarter turn: cw = clockwise (the right-pointing arrow then points down)
+inline Image turn(const Image& s, bool cw)
+{
+    Image o;
+    if (!s.ok()) return o;
+    o.w = s.h; o.h = s.w; o.px.resize(s.px.size());
+    for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) {
+        const int nx = cw ? s.h - 1 - y : y, ny = cw ? x : s.w - 1 - x;
+        std::copy_n(&s.px[(size_t(y) * s.w + x) * 4], 4, &o.px[(size_t(ny) * o.w + nx) * 4]);
+    }
+    return o;
+}
+// The centres (x, in picture pixels) of the n stars of the empty-star row: the columns that are solid across its middle band (the stars' soft
+// shadows touch at the top and bottom, a desk look at the US disc), cut into runs; n runs = found.
+inline std::vector<float> slot_centres(const Image& row, int n = 5)
+{
+    std::vector<float> c;
+    if (!row.ok()) return c;
+    int start = -1;
+    const int y0 = row.h * 2 / 5, y1 = std::max(y0 + 1, row.h * 3 / 5);
+    for (int x = 0; x <= row.w; x++) {
+        bool any = false;
+        if (x < row.w) for (int y = y0; y < y1 && !any; y++) any = row.px[(size_t(y) * row.w + x) * 4 + 3] > 128;
+        if (any && start < 0) start = x;
+        if (!any && start >= 0) { c.push_back((start + x - 1) * 0.5f + 0.5f); start = -1; }
+    }
+    if (int(c.size()) != n) c.clear();
+    return c;
+}
+struct Extra {
+    Image star_on;            // com_star_000: one lit COM-level star
+    Image star_row;           // com_star_emp_000: the row of five empty stars
+    std::vector<float> slot;  // the centres of star_row's five stars
+    Image arrow_r, arrow_l, arrow_up, arrow_dn;   // window_yazirushi_000 and its mirror / turns
+    Image btn_select, btn_triangle, btn_square, btn_r1;   // pad_texture.srd glyphs the in-fight key line needs (Cross / Circle are Art.pad)
+    bool keys_ok() const { return btn_select.ok() && btn_triangle.ok() && btn_square.ok() && btn_r1.ok(); }
+    bool stars_ok() const { return star_on.ok() && star_row.ok() && slot.size() == 5; }
+    bool arrows_ok() const { return arrow_r.ok() && arrow_l.ok() && arrow_up.ok() && arrow_dn.ok(); }
+    std::string summary() const { return std::string("COM stars ") + (stars_ok() ? "yes" : "no") + ", value arrow " + (arrows_ok() ? "yes" : "no") + ", key glyphs " + (keys_ok() ? "yes" : "no"); }
+};
+inline void extra_from(Extra& e, const Image& star_on, const Image& star_row, const Image& arrow)
+{
+    e.star_on = star_on; e.star_row = star_row; e.slot = slot_centres(star_row);
+    e.arrow_r = arrow; e.arrow_l = mirror_x(arrow); e.arrow_up = turn(arrow, false); e.arrow_dn = turn(arrow, true);
+}
+// Reads the Character Select pieces (US message set, the one the port's US build shows) from partition_op_progress_ps3.cpk. Slow part: one
+// CPK table of contents (~14000 rows) and two small packages; background thread.
+inline Extra load_extra(jmods::Io& io, std::vector<std::string>& log)
+{
+    Extra e;
+    const jmods::Archive p = jmods::load_archive(io, "partition_op_progress_ps3.cpk");
+    if (p.rows.empty()) { log.push_back("partition_op_progress_ps3.cpk: " + (p.err.empty() ? std::string("no entries") : p.err)); return e; }
+    Bytes m, v, pm, pv, s, sv;
+    if (!jpart::cpk_get(io, p, "progress/character_select/progress_scene_character_select_US_m.pak", m) ||
+        !jpart::cpk_get(io, p, "progress/character_select/progress_scene_character_select_US_v.pak", v)) { log.push_back("character_select_US: not read"); return e; }
+    Image on, row, arrow;
+    if (jpart::stpk_get(m, "character_select_waku_US_m.pak", pm) && jpart::stpk_get(v, "character_select_waku_US_v.pak", pv) &&
+        jpart::stpk_get(pm, "characterselect_waku_US.srd", s) && jpart::stpk_get(pv, "characterselect_waku_US.srdv", sv)) {
+        on = srd_image16(s, sv, "com_star_000.png"); row = srd_image16(s, sv, "com_star_emp_000.png");
+    } else log.push_back("characterselect_waku_US: not found");
+    if (jpart::stpk_get(m, "character_select_window_1_US_m.p", pm) && jpart::stpk_get(v, "character_select_window_1_US_v.p", pv) &&
+        jpart::stpk_get(pm, "characterselect_window_1_US.srd", s) && jpart::stpk_get(pv, "characterselect_window_1_US.srdv", sv))
+        arrow = srd_image16(s, sv, "window_yazirushi_000.png");
+    else log.push_back("characterselect_window_1_US: not found");
+    extra_from(e, on, row, arrow);
+    // the key line's button glyphs: the same pad_texture.srd jsp_pick_art.h reads Cross / Circle from
+    const jmods::Archive g = jmods::load_archive(io, "partition_op_game_ps3.cpk");
+    Bytes am, av;
+    if (!g.rows.empty() && jpart::cpk_get(io, g, "game/resident/game_resident_ALL_m.pak", am) && jpart::cpk_get(io, g, "game/resident/game_resident_ALL_v.pak", av) &&
+        jpart::stpk_get(am, "pad_texture.srd", s) && jpart::stpk_get(av, "pad_texture.srdv", sv)) {
+        e.btn_select = srd_image16(s, sv, "00_sys_select.png"); e.btn_triangle = srd_image16(s, sv, "04_sys_triangle.png");
+        e.btn_square = srd_image16(s, sv, "03_sys_square.png"); e.btn_r1 = srd_image16(s, sv, "09_sys_r1.png");
+    } else log.push_back("pad_texture (key glyphs): not found");
+    return e;
+}
+// The game's strings the menu shows, beyond the ones jsp_pick_art.h reads (V_Pause and I_Button, US). Same message tables as load_art.
+inline void load_words(jmods::Io& io, std::map<std::string, std::string>& out, std::vector<std::string>& log)
+{
+    const jmods::Archive b = jmods::load_archive(io, "partition_op_battle_ps3.cpk");
+    Bytes um, pu, pm;
+    if (!b.rows.empty() && jpart::cpk_get(io, b, "battle/resident/battle_resident_US_m.pak", um) && jpart::stpk_get(um, "pause_menu_US_m.pak", pu) &&
+        jpart::stpk_get(pu, "V_Pause_US.pak", pm))
+        jpart::read_words(pm, { "PAU_000", "PAU_003", "PAU_009", "PAU_010" }, out);   // Close menu, Skill table, Re-select character(s), Return to main menu
+    else log.push_back("V_Pause_US: not read");
+    const jmods::Archive g = jmods::load_archive(io, "partition_op_game_ps3.cpk");
+    Bytes gm, sf, mp;
+    if (!g.rows.empty() && jpart::cpk_get(io, g, "game/resident/game_resident_US_m.pak", gm) && jpart::stpk_get(gm, "game_system_font_US_m.pak", sf) &&
+        jpart::stpk_get(sf, "I_Button_US.pak", mp))
+        jpart::read_words(mp, { "BUT_000", "BUT_013", "BUT_045" }, out);              // Confirm, Back, Switch
+    else log.push_back("I_Button_US: not read");
+}
+
+// Everything the menu draws with. usable(): every piece is there (else the caller keeps the game's own pause menu).
+struct Set {
+    const jpart::Art* art = nullptr;
+    Extra extra;
+    std::map<std::string, std::string> words;
+    bool usable() const
+    {
+        return art && art->panel_ok() && art->cursor.ok() && art->cursorline.ok() && art->rule.ok() && art->band.ok() && art->guide_ok() && art->pad_ok() &&
+               art->font.ok() && extra.stars_ok() && extra.arrows_ok();
+    }
+    std::string word(const char* id, const char* dflt) const
+    {
+        const auto it = words.find(id);
+        if (it != words.end() && !it->second.empty()) return it->second;
+        return art ? art->word(id, dflt) : std::string(dflt);
+    }
+};
+
+// ---- the menu model (what feat_training_menu.cpp shows; pure so the host test can walk it) -------------------------------------------------
+enum Kind { K_ONOFF, K_STARS, K_BEHAVIOR, K_ACTION, K_GHOST };   // K_GHOST: a row of the Ghost category (its text and change come from the GT0 hooks)
+enum Val { V_STARS, V_BEHAVIOR, V_STAMINA, V_COOLDOWN, V_BURST, V_FREECAM, V_GROUPCAM, V_HIDEHUD, V_RESET_START, V_RESET_CLOSE, V_CALL, V_SAVE,
+           V_RESET_SAVED, V_GHOST0 = 100 };   // V_GHOST0 + i: Ghost row i
+struct Opt { std::string label; int kind; int id; std::string help; };
+struct Cat { std::string name; int game_row; std::string about; std::vector<Opt> opts; };   // game_row: the game's own pause row it does (0 = ours)
+struct Flags {
+    bool opts = true;        // feat_training_opts.cpp is on (TRAIN_OPTS)
+    bool groupcam = false;   // the build has the Group Camera
+    int ghost_rows = 0;      // GHOST EXTENSION POINT: rows of the Ghost category (0 = no category)
+    std::vector<std::string> ghost_labels, ghost_help;   // their labels and help lines (ghost_rows of each)
+};
+// The categories, the same rows and order as before the re-skin; the game's rows carry the game's own names when `S` has them.
+inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
+{
+    auto w = [S](const char* id, const char* d) { return S ? S->word(id, d) : std::string(d); };
+    std::vector<Cat> v;
+    if (f.opts) v.push_back({ "CPU Settings", 0, "", {
+        { "CPU Level", K_STARS, V_STARS, "0 stars: a training dummy. 1 to 5 stars: the CPU fights at that level." },
+        { "CPU Behavior", K_BEHAVIOR, V_BEHAVIOR, "What the dummy does at 0 stars." } } });
+    if (f.ghost_rows > 0) {   // GHOST EXTENSION POINT (GT0): the Ghost category, right after the CPU's
+        Cat g{ "Ghost", 0, "", {} };
+        for (int i = 0; i < f.ghost_rows; i++)
+            g.opts.push_back({ i < int(f.ghost_labels.size()) ? f.ghost_labels[size_t(i)] : std::string("Ghost"), K_GHOST, V_GHOST0 + i,
+                               i < int(f.ghost_help.size()) ? f.ghost_help[size_t(i)] : std::string() });
+        v.push_back(g);
+    }
+    Cat sys{ "System Settings", 0, "", { { "Unlimited Stamina", K_ONOFF, V_STAMINA, "Stamina is not used up." } } };
+    if (f.opts) { sys.opts.push_back({ "Support Cooldown", K_ONOFF, V_COOLDOWN, "Off: a Support can be called again as soon as it has left." });
+                  sys.opts.push_back({ "Infinite Victory Burst", K_ONOFF, V_BURST, "The Victory gauge stays full and a burst does not run out." }); }
+    v.push_back(sys);
+    if (f.opts) v.push_back({ "Position Reset", 0, "", {
+        { "Reset to Start Positions", K_ACTION, V_RESET_START, "Everyone back to where the fight began. In the fight: Select + Cross." },
+        { "Reset Close Together", K_ACTION, V_RESET_CLOSE, "The opponent right in front of Player 1. In the fight: Select + Circle." },
+        { "Move CPU to Player", K_ACTION, V_CALL, "Brings the opponent to Player 1. In the fight: Select + Triangle." },
+        { "Save Positions", K_ACTION, V_SAVE, "Remembers where everyone stands now. In the fight: Select + R1." },
+        { "Reset to Saved Positions", K_ACTION, V_RESET_SAVED, "Everyone back to the saved positions. In the fight: Select + Square." } } });
+    Cat cam{ "Camera / HUD", 0, "", { { "Free Camera", K_ONOFF, V_FREECAM, "Fly the camera with the sticks; the fighters stand still." } } };
+    if (f.groupcam) cam.opts.push_back({ "Group Camera", K_ONOFF, V_GROUPCAM, "One camera that keeps every fighter in view." });
+    cam.opts.push_back({ "Hide HUD", K_ONOFF, V_HIDEHUD, "No bars, portraits or map (for pictures)." });
+    v.push_back(cam);
+    v.push_back({ w("PAU_003", "Skill table"), 2, "The fighter's moves and how to do them.", {} });
+    v.push_back({ w("PAU_009", "Re-select character(s)"), 4, "Back to Character Select.", {} });
+    v.push_back({ w("PAU_010", "Return to main menu"), 5, "Leave Training Mode.", {} });
+    return v;
+}
+
+// ---- the view (what one paint shows) ------------------------------------------------------------------------------------------------------
+struct Row { std::string label, value; int kind = K_ONOFF; int stars = 0; bool locked = false, dim_value = false; };
+struct View {
+    std::string ltitle = "Training Menu";
+    std::vector<std::string> cats; std::vector<int> cat_game;   // cat_game[i]: 1 = one of the game's own rows (a little apart, below)
+    int cat = 0, focus = 0;                                     // focus 0: the left window, 1: the right
+    std::string rtitle; std::vector<Row> rows; int sel = 0, scroll = 0;
+    std::string about;                                          // a category with no rows (one of the game's): its line
+    std::string help;                                           // the help line of the selected row (focus 1)
+    std::vector<jpskin::Guide> guide;
+    std::string key_left() const
+    {
+        std::string k = ltitle + '\x1f' + std::to_string(cat) + '\x1f' + std::to_string(focus);
+        for (size_t i = 0; i < cats.size(); i++) k += '\x1e' + cats[i] + (i < cat_game.size() && cat_game[i] ? "*" : "");
+        return k;
+    }
+    std::string key_right() const
+    {
+        std::string k = rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
+        for (const Row& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) + (r.locked ? "L" : "") + (r.dim_value ? "D" : "");
+        return k;
+    }
+    std::string key_guide() const
+    {
+        std::string k;
+        for (const jpskin::Guide& g : guide) k += std::to_string(g.glyph) + ',' + std::to_string(g.glyph2) + g.s + '\x1f';
+        return k;
+    }
+};
+
+// ---- layout (1280 x 720 layout space; the overlay stretches it) -----------------------------------------------------------------------------
+constexpr int kLX = 130, kLW = 360, kRX = 502, kRW = 648, kWY = 92, kWH = 520;
+constexpr int kRowY = 74, kRowH = 46, kBandH = 40, kGameGap = 22;   // first row's top, row pitch, band height, the gap before the game's rows
+constexpr int kRightRows = 7;                                        // rows the right window shows (it scrolls)
+constexpr float kTitleSc = 1.0f, kRowSc = 0.86f, kHelpSc = 0.68f;
+constexpr int kGuideY = 638;                                         // the guide strip (the game's menus have theirs at the foot)
+inline int row_top(const View& v, int i)   // left window: the top of category row i (window coordinates)
+{
+    const bool gap = i < int(v.cat_game.size()) && v.cat_game[size_t(i)];
+    return kRowY + i * kRowH + (gap ? kGameGap : 0);
+}
+
+// Word wrap at `w` pixels (at most `maxl` lines; the last one cut with "...").
+inline std::vector<std::string> wrap(const jpskin::Painter& P, const std::string& s, float w, float sc, int maxl)
+{
+    std::vector<std::string> out; std::string line, word;
+    auto flush_word = [&]() {
+        if (word.empty()) return;
+        const std::string t = line.empty() ? word : line + " " + word;
+        if (P.tw(t, sc) <= w || line.empty()) line = t; else { out.push_back(line); line = word; }
+        word.clear();
+    };
+    for (char c : s) { if (c == ' ') flush_word(); else word += c; }
+    flush_word();
+    if (!line.empty()) out.push_back(line);
+    if (int(out.size()) > maxl) { out.resize(size_t(maxl)); out.back() = P.fit(out.back() + " ...", w, sc); }
+    for (std::string& l : out) l = P.fit(l, w, sc);
+    return out;
+}
+
+// The pause panel 9-slice with a tint (dimmed for the window that is not in use: the game's panel darkened, not a drawn veil).
+inline void panel(Canvas& c, const jpart::Art& a, float x, float y, float W, float H, float k, float tint)
+{
+    const Image* p = a.pl;
+    const float xs[3] = { x, x + k, x + W - k }, ws[3] = { k, W - 2 * k, k }, ys[3] = { y, y + k, y + H - k }, hs[3] = { k, H - 2 * k, k };
+    for (int r = 0; r < 3; r++) for (int q = 0; q < 3; q++) {
+        const Image& im = p[r * 3 + q];
+        c.image(im, 0, 0, float(im.w), float(im.h), xs[q], ys[r], ws[q], hs[r], 1.0f, jpskin::OVER, tint, tint, tint);
+    }
+}
+// text in SpFt (x, baseline); tone as jsp_pick_skin.h (WHITE, GREY, AMBER, DIM); `dim` darkens it for the window not in use
+inline void say(Canvas& c, const jpart::Art& a, float x, float base, const std::string& s, float sc, int tone, bool dim)
+{
+    uint8_t r = 255, g = 255, b = 255; float al = 1.0f;
+    if (tone == jpskin::GREY) r = g = b = 190; else if (tone == jpskin::AMBER) { r = 255; g = 204; b = 40; }
+    else if (tone == jpskin::DIM) { r = g = b = 150; }
+    if (dim) al = 0.55f;
+    c.text(a.font, x, base, s, sc, r, g, b, al);
+}
+inline void say_c(Canvas& c, const jpart::Art& a, const jpskin::Painter& P, float cx, float base, const std::string& s, float sc, int tone, bool dim)
+{
+    say(c, a, cx - P.tw(s, sc) * 0.5f, base, s, sc, tone, dim);
+}
+inline void cursor(Canvas& c, const jpart::Art& a, float x, float y, float W, float H, float al)
+{
+    c.image(a.cursor, 0, 1, float(a.cursor.w), 41, x, y, W, H, al, jpskin::GLOW);
+    c.image(a.cursorline, 0, 0, float(a.cursorline.w), 26, x, y + H - 13, W, 26, al, jpskin::GLOW);
+}
+inline void band(Canvas& c, const jpart::Art& a, float x, float y, float W, float H, float al)
+{
+    c.image(a.band, 0, 0, float(a.band.w), 50, x, y, W, H, 0.55f * al);
+}
+// the five COM-level stars, `n` lit, centred on cx; h = the row's height
+inline void stars(Canvas& c, const Extra& e, float cx, float cy, float h, int n, float al)
+{
+    const float k = h / float(e.star_row.h), w = e.star_row.w * k, x0 = cx - w * 0.5f, y0 = cy - h * 0.5f;
+    c.image(e.star_row, x0, y0, w, h, al);
+    const float s = e.star_on.h * k * 1.04f;   // the lit star is a little larger than its slot, as on Character Select
+    for (int i = 0; i < 5 && i < n; i++) c.image(e.star_on, x0 + e.slot[size_t(i)] * k - s * 0.5f, cy - s * 0.5f, s, s, al);
+}
+
+struct Pic { int x = 0, y = 0, w = 0, h = 0; std::vector<uint8_t> px; };   // straight RGBA at (x, y) in layout space
+inline Pic finish(const Canvas& c, int x, int y) { Pic p; p.x = x; p.y = y; p.w = c.w; p.h = c.h; c.straight(p.px); return p; }
+
+// The left window: the categories.
+inline Pic paint_left(const Set& S, const View& v)
+{
+    const jpart::Art& a = *S.art; const jpskin::Painter P(S.art, nullptr);
+    const bool dim = v.focus != 0;
+    Canvas c; c.make(kLW, kWH);
+    panel(c, a, 0, 0, kLW, kWH, 64, dim ? 0.55f : 1.0f);
+    say(c, a, 26, 40, P.fit(v.ltitle, kLW - 52.0f, kTitleSc), kTitleSc, jpskin::WHITE, dim);
+    c.image(a.rule, 24, 54, kLW - 48.0f, 8, dim ? 0.5f : 1.0f);
+    for (int i = 0; i < int(v.cats.size()); i++) {
+        const float y = float(row_top(v, i));
+        band(c, a, 18, y, kLW - 36.0f, kBandH, dim ? 0.5f : 1.0f);
+        if (i == v.cat) cursor(c, a, 18, y, kLW - 36.0f, kBandH, dim ? 0.45f : 1.0f);
+        say_c(c, a, P, kLW * 0.5f, y + 29, P.fit(v.cats[size_t(i)], kLW - 60.0f, kRowSc), kRowSc, i == v.cat ? jpskin::WHITE : jpskin::GREY, dim);
+    }
+    return finish(c, kLX, kWY);
+}
+// The right window: the selected category's rows (or the line of one of the game's rows), the help line.
+inline Pic paint_right(const Set& S, const View& v)
+{
+    const jpart::Art& a = *S.art; const Extra& e = S.extra; const jpskin::Painter P(S.art, nullptr);
+    const bool dim = v.focus != 1;
+    Canvas c; c.make(kRW, kWH);
+    panel(c, a, 0, 0, kRW, kWH, 64, dim ? 0.55f : 1.0f);
+    say(c, a, 26, 40, P.fit(v.rtitle, kRW - 52.0f, kTitleSc), kTitleSc, jpskin::WHITE, dim);
+    c.image(a.rule, 24, 54, kRW - 48.0f, 8, dim ? 0.5f : 1.0f);
+    if (v.rows.empty()) {
+        int k = 0;
+        for (const std::string& l : wrap(P, v.about, kRW - 80.0f, 0.78f, 3)) say_c(c, a, P, kRW * 0.5f, 190.0f + 32.0f * k++, l, 0.78f, jpskin::WHITE, dim);
+        // the game's way to say "press Cross": its button glyph and its word
+        const std::string cw = S.word("BUT_000", "Confirm");
+        const float gw = 30, tw = P.tw(cw, 0.78f), x0 = kRW * 0.5f - (gw + 8 + tw) * 0.5f, by = 190.0f + 32.0f * k + 40.0f;
+        c.image(a.pad[jpart::PG_CROSS], x0, by - 24, gw, gw, dim ? 0.55f : 1.0f);
+        say(c, a, x0 + gw + 8, by, cw, 0.78f, jpskin::GREY, dim);
+        return finish(c, kRX, kWY);
+    }
+    const float vcx = kRW - 150.0f;   // the middle of the value column
+    const int n = int(v.rows.size());
+    for (int k = 0; k < kRightRows && v.scroll + k < n; k++) {
+        const int i = v.scroll + k; const Row& r = v.rows[size_t(i)];
+        const float y = float(kRowY + k * kRowH);
+        const bool on = !dim && i == v.sel;
+        band(c, a, 18, y, kRW - 36.0f, kBandH, dim ? 0.5f : 1.0f);
+        if (on) cursor(c, a, 18, y, kRW - 36.0f, kBandH, 1.0f);
+        say(c, a, 40, y + 29, P.fit(r.label, vcx - 120.0f - 40.0f, kRowSc), kRowSc, on ? jpskin::WHITE : jpskin::GREY, dim);
+        float vw = 0;
+        if (r.kind == K_STARS) {
+            vw = e.star_row.w * (30.0f / e.star_row.h);
+            stars(c, e, vcx, y + kBandH * 0.5f, 30, r.stars, dim ? 0.55f : 1.0f);
+        } else if (r.kind == K_ACTION) {
+            if (on && !r.dim_value) {   // Cross + the game's "Confirm"
+                const std::string cw = r.value.empty() ? S.word("BUT_000", "Confirm") : r.value;
+                const float gw = 28, tw = P.tw(cw, kRowSc), x0 = vcx - (gw + 6 + tw) * 0.5f;
+                c.image(a.pad[jpart::PG_CROSS], x0, y + 6, gw, gw, 1.0f);
+                say(c, a, x0 + gw + 6, y + 29, cw, kRowSc, jpskin::WHITE, false);
+            } else if (r.dim_value) say_c(c, a, P, vcx, y + 29, r.value, kRowSc, on ? jpskin::GREY : jpskin::DIM, dim);
+            continue;
+        } else {
+            vw = P.tw(r.value, kRowSc);
+            say_c(c, a, P, vcx, y + 29, r.value, kRowSc, r.locked ? jpskin::DIM : (on ? jpskin::WHITE : jpskin::GREY), dim);
+        }
+        if (on && !r.locked) {   // the game's value arrows either side (Character Select's)
+            const float ah = 21, aw = e.arrow_r.w * (ah / e.arrow_r.h), gap = 14, half = std::max(vw * 0.5f, 40.0f);
+            c.image(e.arrow_l, vcx - half - gap - aw, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
+            c.image(e.arrow_r, vcx + half + gap, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
+        }
+    }
+    // more rows above / below: the same arrow turned
+    const float ax = kRW - 40.0f, aw = 21, ah = e.arrow_up.h * (aw / e.arrow_up.w);
+    if (v.scroll > 0) c.image(e.arrow_up, ax, kRowY - ah - 2, aw, ah, dim ? 0.5f : 1.0f);
+    if (v.scroll + kRightRows < n) c.image(e.arrow_dn, ax, kRowY + kRightRows * kRowH - 4.0f, aw, ah, dim ? 0.5f : 1.0f);
+    if (!dim && !v.help.empty()) {   // the help line, under the game's header rule (mirrored at the foot)
+        const float hy = kRowY + kRightRows * kRowH + 14.0f;
+        c.image(a.rule, 24, hy, kRW - 48.0f, 8, 0.8f);
+        int k = 0;
+        for (const std::string& l : wrap(P, v.help, kRW - 64.0f, kHelpSc, 2)) say(c, a, 32, hy + 36.0f + 26.0f * k++, l, kHelpSc, jpskin::WHITE, false);
+    }
+    return finish(c, kRX, kWY);
+}
+// The guide strip (the game's own, with its glyphs and words), centred under the windows.
+inline Pic paint_guide(const Set& S, const View& v)
+{
+    const jpskin::Painter P(S.art, nullptr);
+    const float w = P.guide(nullptr, 0, 0, 0, 0, v.guide, 1.0f, nullptr);
+    Canvas c; c.make(int(w), 39);
+    std::vector<jpskin::TextOp> none;   // never filled: the font is there (usable())
+    P.guide(&c, 0, 0, 0, 0, v.guide, 1.0f, &none);
+    return finish(c, int((kLX + kRX + kRW) * 0.5f - w * 0.5f), kGuideY);
+}
+
+// ---- the in-fight pieces of Training (they share the one overlay layer with the menu; 1280 x 720 layout space) ---------------------------
+// Every one needs its pieces (fight_ok / keys_ok); the caller draws nothing without them (never a drawn stand-in).
+inline bool fight_ok(const Set& S) { return S.art && S.art->font.ok() && S.art->panel_ok() && S.art->note[0].ok() && S.art->note[1].ok() && S.art->note[2].ok(); }
+inline bool keys_ok(const Set& S) { return S.art && S.art->font.ok() && S.art->guide_ok() && S.art->pad[jpart::PG_CROSS].ok() && S.art->pad[jpart::PG_CIRCLE].ok() && S.extra.keys_ok(); }
+constexpr int kKeyH = 39, kKeyY = 720 - kKeyH - 4;   // the key line: the game's guide strip at the foot of the screen
+constexpr float kKeyGlyph = 26, kKeySc = 0.75f;
+// The position keys (feat_training_opts.cpp): SELECT + [Cross] Start spots [Circle] Close together [Triangle] CPU to me [R1] Save spot
+// [Square] Saved spot, on the game's guide strip with its own button glyphs and the words in SpFt (dark, as the game's guide text).
+inline Pic paint_keyline(const Set& S)
+{
+    const jpart::Art& a = *S.art; const Extra& e = S.extra; const jpskin::Painter P(S.art, nullptr);
+    struct K { const Image* g; std::string s; };
+    const std::vector<K> ks = { { &a.pad[jpart::PG_CROSS], "Start spots" }, { &a.pad[jpart::PG_CIRCLE], "Close together" }, { &e.btn_triangle, "CPU to me" },
+                                { &e.btn_r1, "Save spot" }, { &e.btn_square, "Saved spot" } };
+    const float sel_w = kKeyGlyph * float(e.btn_select.w) / float(std::max(1, e.btn_select.h));
+    float w = 36 + sel_w + 6 + P.tw("+", kKeySc) + 18;
+    for (const K& k : ks) w += kKeyGlyph + 6 + P.tw(k.s, kKeySc) + 24;
+    w += 12;
+    Canvas c; c.make(int(w), kKeyH);
+    const float lw = 32, rw = 32;
+    c.image(a.guide[0], 0, 0, lw, kKeyH, 1.0f); c.image(a.guide[1], lw, 0, w - lw - rw, kKeyH, 1.0f); c.image(a.guide[2], w - rw, 0, rw, kKeyH, 1.0f);
+    const float gy = (kKeyH - kKeyGlyph) / 2, base = 28;
+    float x = 36;
+    c.image(e.btn_select, x, gy, sel_w, kKeyGlyph, 1.0f); x += sel_w + 6;
+    c.text(a.font, x, base, "+", kKeySc, 24, 24, 24, 1.0f); x += P.tw("+", kKeySc) + 18;
+    for (const K& k : ks) {
+        c.image(*k.g, x, gy, kKeyGlyph, kKeyGlyph, 1.0f); x += kKeyGlyph + 6;
+        c.text(a.font, x, base, k.s, kKeySc, 24, 24, 24, 1.0f); x += P.tw(k.s, kKeySc) + 24;
+    }
+    return finish(c, int(640 - w / 2), kKeyY);
+}
+// A short message ("Positions saved", "No saved positions"): the game's notice window (its save / load box) with the words in SpFt, centred
+// near the top where the former one was.
+inline Pic paint_toast(const Set& S, const std::string& text)
+{
+    const jpart::Art& a = *S.art; const jpskin::Painter P(S.art, nullptr);
+    const float sc = 0.8f; const int H = 64, W = std::min(1220, int(P.tw(text, sc)) + 64);
+    Canvas c; c.make(W, H);
+    const float k = H / 228.0f, cw = 64 * k;
+    c.image(a.note[0], 0, 0, cw, float(H), 1.0f); c.image(a.note[1], cw, 0, W - 2 * cw, float(H), 1.0f); c.image(a.note[2], W - cw, 0, cw, float(H), 1.0f);
+    c.text(a.font, (W - P.tw(text, sc)) / 2, H / 2.0f + 9, text, sc, 255, 255, 255, 1.0f);
+    return finish(c, (1280 - W) / 2, 104);
+}
+// The Training readout (jsp_train_readout.h: damage / combo, and both sides' health and stamina): two lines right-aligned in a small pause
+// panel at the top right, in SpFt.
+constexpr int kReadRight = 1274, kReadY = 3, kReadH = 46;
+constexpr float kReadSc = 0.5f;
+inline Pic paint_readout(const Set& S, const std::string& l1, const std::string& l2)
+{
+    const jpart::Art& a = *S.art; const jpskin::Painter P(S.art, nullptr);
+    const float w1 = P.tw(l1, kReadSc), w2 = P.tw(l2, kReadSc);
+    const int W = int(std::max(w1, w2)) + 28;
+    Canvas c; c.make(W, kReadH);
+    panel(c, a, 0, 0, float(W), float(kReadH), 18, 1.0f);
+    c.text(a.font, W - 14 - w1, 20, l1, kReadSc, 255, 255, 255, 1.0f);
+    c.text(a.font, W - 14 - w2, 38, l2, kReadSc, 255, 255, 255, 1.0f);
+    return finish(c, kReadRight - W, kReadY);
+}
+
+// ---- the "Training Mode" row label of the Battle Modes page (300 x 43 DXT5, a light and a dark one, as the game's row labels) ----------------
+// UTF-8 text folded to ASCII (SpFt and the reader are ASCII): the Latin-1 letters of the menu languages lose their accent; anything else '?'
+inline std::string ascii_fold(const std::string& s)
+{
+    static const char* const lat = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";   // U+00C0 .. U+00FF
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) { o += char(c); continue; }
+        if ((c == 0xC3) && i + 1 < s.size()) { const unsigned char d = (unsigned char)s[i + 1]; if (d >= 0x80 && d <= 0xBF) { o += lat[d - 0x80]; i++; continue; } }
+        while (i + 1 < s.size() && ((unsigned char)s[i + 1] & 0xC0) == 0x80) i++;
+        o += '?';
+    }
+    return o;
+}
+constexpr int kLabW = 300, kLabH = 43;      // a Battle Modes / top page row label (300 x 43 DXT5)
+constexpr int kTitleW = 512, kTitleH = 64;  // the page-1 title ("Battle Modes", 512 x 64 DXT5)
+constexpr int kMarkW = 1024, kMarkH = 128;  // the help bar's watermark (1024 x 128 DXT5)
+// The menu pictures the port adds to the game's main menu, drawn in SpFt and styled like the game's own pictures of the same kind (measured on
+// the port's former pictures, which were made to match the game's; no pixel of the game's is kept): letters leaning right, heavier, narrowed.
+//   LIGHT  a row label, not selected: white-to-grey letters in a ~2.6 px black rim (cap ~25 px, base line y 30, left x 13);
+//   DARK   a row label, selected: black letters in a ~3 px soft white glow;
+//   TITLE  the page title: gold-to-orange letters in a dark brown rim (cap ~30 px, base line y 42, left x 6);
+//   MARK   the help bar's watermark: flat grey (156, 158, 156) at alpha 26, cap ~56 px, right edge x 1003, base line y 83.
+enum Style { LIGHT, DARK, TITLE, MARK };
+struct StyleSpec { int W, H; float left, base, cap, cond, weight, rim; bool right; };
+inline StyleSpec style_spec(int st)
+{
+    switch (st) {
+    case TITLE: return { kTitleW, kTitleH, 6, 42, 30, 0.88f, 2.0f, 3.0f, false };
+    case MARK: return { kMarkW, kMarkH, 0, 83, 56, 0.88f, 3.0f, 0.0f, true };
+    case DARK: return { kLabW, kLabH, 13, 30, 25, 0.88f, 2.0f, 3.0f, false };
+    default: return { kLabW, kLabH, 13, 30, 25, 0.88f, 2.0f, 2.6f, false };
+    }
+}
+// Straight RGBA (W x H of the style), rows top to bottom; empty (all zero) when the font is missing.
+inline std::vector<uint8_t> styled_rgba(const jpart::Font& f, const std::string& text, int st)
+{
+    const StyleSpec S = style_spec(st);
+    const int W = S.W, H = S.H;
+    std::vector<uint8_t> out(size_t(W) * H * 4, 0);
+    if (!f.ok() || f.cap <= 0) return out;
+    const std::string t = ascii_fold(text);
+    const float k = 0.2f;                                        // the slant (tan)
+    const float pad = S.weight + S.rim + k * S.cap + 10.0f;      // room for the slant, the weight and the rim, and a margin
+    float sc = S.cap / float(f.cap);
+    const float maxw = W - S.left - pad - (S.right ? 21.0f : 0.0f);
+    if (f.width(t, sc) * S.cond > maxw) sc = maxw / (f.width(t, 1.0f) * S.cond);
+    const float tw = f.width(t, sc) * S.cond;
+    const float left = S.right ? 1003.0f - tw - k * S.cap : S.left;   // MARK: right-aligned as the former watermark
+    // draw upright into a wider canvas, then condense and shear by rows: x' = left + (x - left) * cond + k (base - y)
+    Canvas up; up.make(int(W / S.cond) + 64, H);
+    up.text(f, left, S.base, t, sc, 255, 255, 255, 1.0f);
+    std::vector<float> cov(size_t(W) * H, 0.0f);
+    for (int y = 0; y < H; y++) {
+        const float sh = k * (S.base - y - 0.5f);
+        for (int x = 0; x < W; x++) {
+            const float sx = left + (x - sh - left) / S.cond, fx = sx - std::floor(sx); const int ix = int(std::floor(sx));
+            auto at = [&](int xx) { return (xx < 0 || xx >= up.w) ? 0.0f : up.c[(size_t(y) * up.w + xx) * 4 + 3]; };
+            cov[size_t(y) * W + x] = at(ix) * (1 - fx) + at(ix + 1) * fx;
+        }
+    }
+    auto dilate = [&](const std::vector<float>& s, float r) {   // max over a disc of radius r, soft edge
+        std::vector<float> o(s.size(), 0.0f); const int R = int(std::ceil(r));
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            float best = 0;
+            for (int dy = -R; dy <= R && best < 1.0f; dy++) for (int dx = -R; dx <= R; dx++) {
+                const int xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+                const float v = s[size_t(yy) * W + xx]; if (v <= best) continue;
+                const float d = std::sqrt(float(dx * dx + dy * dy)), wgt = std::clamp(r + 0.5f - d, 0.0f, 1.0f);
+                best = std::max(best, v * wgt);
+            }
+            o[size_t(y) * W + x] = best;
+        }
+        return o;
+    };
+    const std::vector<float> body = dilate(cov, S.weight);
+    const std::vector<float> rim = S.rim > 0 ? dilate(body, S.rim) : std::vector<float>();
+    const float top = S.base - S.cap, span = S.cap;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        const size_t i = size_t(y) * W + x;
+        const float b = body[i], r = rim.empty() ? 0.0f : rim[i];
+        const float g = std::clamp((y - top) / span, 0.0f, 1.0f);   // 0 at the top of the capitals, 1 at the base line
+        float R = 0, G = 0, B = 0, a = 0;
+        if (st == LIGHT) { a = std::max(b, r); const float l = (251.0f + (189.0f - 251.0f) * g) * (a > 0 ? b / a : 0); R = G = B = l; }
+        else if (st == DARK) { const float gl = r * 0.85f; a = std::max(b, gl); const float l = a > 0 ? 255.0f * (gl * (1 - b)) / a : 0; R = G = B = l; }
+        else if (st == TITLE) {
+            a = std::max(b, r); const float m = a > 0 ? b / a : 0;
+            const float lr = 240 + (195 - 240) * g, lg = 196 + (110 - 196) * g, lb = 40 + (6 - 40) * g;   // gold at the top, orange at the base
+            R = lr * m + 90 * (1 - m); G = lg * m + 36 * (1 - m); B = lb * m + 8 * (1 - m);                // the dark brown rim
+        } else { a = b * (26.0f / 255.0f); R = 156; G = 158; B = 156; }
+        if (a <= 0) continue;
+        uint8_t* o = &out[i * 4];
+        o[0] = uint8_t(std::clamp(R, 0.0f, 255.0f) + 0.5f); o[1] = uint8_t(std::clamp(G, 0.0f, 255.0f) + 0.5f); o[2] = uint8_t(std::clamp(B, 0.0f, 255.0f) + 0.5f);
+        o[3] = uint8_t(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
+    }
+    return out;
+}
+// A row label: light (not selected) or dark (selected).
+inline std::vector<uint8_t> label_rgba(const jpart::Font& f, const std::string& text, bool dark) { return styled_rgba(f, text, dark ? DARK : LIGHT); }
+// DXT5 (BC3) encoder for the label: per 4 x 4 block, alpha by its min / max (8 levels), colour by the min / max luminance of the visible pixels
+// (4 levels). The label is grey only, so the end points on the grey axis lose nothing that matters. Output: bw * bh * 16 bytes, blocks in rows.
+inline uint16_t to565(int r, int g, int b) { return uint16_t((std::clamp(r, 0, 255) >> 3) << 11 | (std::clamp(g, 0, 255) >> 2) << 5 | (std::clamp(b, 0, 255) >> 3)); }
+inline std::vector<uint8_t> dxt5_encode(const std::vector<uint8_t>& rgba, int w, int h)
+{
+    const int bw = (w + 3) / 4, bh = (h + 3) / 4;
+    std::vector<uint8_t> o(size_t(bw) * bh * 16, 0);
+    if (rgba.size() < size_t(w) * h * 4) return o;
+    for (int by = 0; by < bh; by++) for (int bx = 0; bx < bw; bx++) {
+        uint8_t px[16][4] = {};
+        for (int i = 0; i < 16; i++) { const int x = std::min(bx * 4 + (i & 3), w - 1), y = std::min(by * 4 + (i >> 2), h - 1); std::copy_n(&rgba[(size_t(y) * w + x) * 4], 4, px[i]); }
+        uint8_t* b = &o[(size_t(by) * bw + bx) * 16];
+        // alpha: a0 > a1 (8-level mode)
+        int amin = 255, amax = 0;
+        for (auto& p : px) { amin = std::min<int>(amin, p[3]); amax = std::max<int>(amax, p[3]); }
+        if (amax == amin) { if (amax < 255) amax++; else amin--; }
+        b[0] = uint8_t(amax); b[1] = uint8_t(amin);
+        uint8_t apal[8] = { uint8_t(amax), uint8_t(amin) };
+        for (int i = 1; i < 7; i++) apal[i + 1] = uint8_t(((7 - i) * amax + i * amin) / 7);
+        uint64_t abits = 0;
+        for (int i = 0; i < 16; i++) { int best = 0, bd = 1 << 30; for (int k = 0; k < 8; k++) { const int d = std::abs(int(apal[k]) - px[i][3]); if (d < bd) { bd = d; best = k; } } abits |= uint64_t(best) << (3 * i); }
+        for (int i = 0; i < 6; i++) b[2 + i] = uint8_t(abits >> (8 * i));
+        // colour: the brightest and darkest visible pixels as the end points (c0 > c1: four levels)
+        int lo = 1 << 30, hi = -1; const uint8_t *pl = px[0], *ph = px[0];
+        for (auto& p : px) { if (p[3] < 8) continue; const int l = p[0] * 2 + p[1] * 4 + p[2]; if (l < lo) { lo = l; pl = p; } if (l > hi) { hi = l; ph = p; } }
+        uint16_t c0 = to565(ph[0], ph[1], ph[2]), c1 = to565(pl[0], pl[1], pl[2]);
+        if (c0 < c1) std::swap(c0, c1);
+        uint32_t idx = 0;
+        if (c0 != c1) {
+            uint8_t cs[4][3]; jpart::rgb565(c0, cs[0]); jpart::rgb565(c1, cs[1]);
+            for (int k = 0; k < 3; k++) { cs[2][k] = uint8_t((2 * cs[0][k] + cs[1][k]) / 3); cs[3][k] = uint8_t((cs[0][k] + 2 * cs[1][k]) / 3); }
+            for (int i = 0; i < 16; i++) {
+                int best = 0, bd = 1 << 30;
+                for (int k = 0; k < 4; k++) { int d = 0; for (int q = 0; q < 3; q++) d += (cs[k][q] - px[i][q]) * (cs[k][q] - px[i][q]); if (d < bd) { bd = d; best = k; } }
+                idx |= uint32_t(best) << (2 * i);
+            }
+        }
+        b[8] = uint8_t(c0); b[9] = uint8_t(c0 >> 8); b[10] = uint8_t(c1); b[11] = uint8_t(c1 >> 8);
+        b[12] = uint8_t(idx); b[13] = uint8_t(idx >> 8); b[14] = uint8_t(idx >> 16); b[15] = uint8_t(idx >> 24);
+    }
+    return o;
+}
+
+}  // namespace jptskin
+
+#endif
