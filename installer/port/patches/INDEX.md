@@ -95,6 +95,7 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 2519 | feature | sharpening pass for the fight picture (SHARPEN=<1..100>). | rsx_d3d12_backend.c | smaa_draw, aa_pass | SHARPEN | J-Stars |
 | 2520 | feature | least anisotropic filtering for linear samplers (ANISO=<2..16>). | rsx_d3d12_backend.c | rsx_sampler_desc | ANISO | J-Stars |
 | 2521 | feature | a filtered downsample to the window instead of the DXGI stretch, and a swap chain that follows the window (DOWNSAMPLE). | rsx_d3d12_backend.c | waitable_sc_n, init_d3d12, rsx_d3d12_backend_init, rsx_d3d12_backend_shutdown | DOWNSAMPLE | J-Stars |
+| 2522 | feature | Patch 2522 (after 2521): FXK_LOG=1, a diagnostic that lists the fixed-resolution sampling constants of the effect passes. | rsx_d3d12_backend.c | __attribute__ | FXK_LOG | J-Stars |
 | 2900 | experiment | the [PERF] line counts texture re-creations as `texres N` (diagnostic, read only with PERF=1). | rsx_d3d12_backend.c | RESOLVED, vp_upload_tex_slot_impl, render_frame |  | J-Stars |
 | 2905 | experiment | Diagnostic 2905: HITCH=<ms> prints, for a present slower than <ms>, the time in VS compiles, shader compiles, | rsx_d3d12_backend.c | wait_for_gpu, move_to_next_frame, rsx_capture_frame, compile_vp, sc_store_locked, sc_pipeline_warm ... | HITCH | J-Stars |
 | 2906 | experiment | Patch 2906 (diagnostic, experiment line): GPU_TIME=1 measures the GPU time of each render-target pass with timestamp | rsx_d3d12_backend.c | float, render_frame_hz_impl | GPU_TIME | J-Stars |
