@@ -89,6 +89,7 @@ struct Snap {
     int offer_mode = 2;                // jsp_online_1v1_room_mode(): what this PC offers when it hosts (1 = 1 vs 1, 2 = 2 vs 2)
     bool one_ok = true;                // JSP_ONLINE_1V1 is not 0 (jsp_native_1v1_on): 1 vs 1 can be chosen
     bool rollback = true;              // the badge: this session can play rollback
+    int discord_app = 1;               // jsp_discord_app_state(): 1 = JSP_DISCORD_APP_ID set, 2 = only the build's service, 0 = none
     std::string version;               // the legend's right-hand text
 };
 
@@ -340,6 +341,7 @@ private:
     {
         screen = S_SETTINGS; from_port_menu = false; msg.clear();
         set.one_ok = snap.one_ok;
+        set.discord_app = snap.discord_app;
         set.enter(be, io, t);
         for (auto& e : set.events) events.push_back(e);
         set.events.clear();
@@ -728,7 +730,9 @@ inline PageView Flow::view(int w, int h) const
                            { "Rollback, start-up link", "A direct link (port or address), made at start.", nc == jpno::NC_ROLLBACK },
                            { "Off", "No online play.", nc == jpno::NC_OFF } };
         } else if (set.tab == ST_DISCORD) {
-            v.help = "Discord shows your screen and lets friends join your room.";
+            v.help = set.row() == SR_DISCORD && snap.discord_app == 0 ? "No Discord application is set (JSP_DISCORD_APP_ID): Rich Presence stays off."
+                   : set.row() == SR_DISCORD && snap.discord_app == 2 ? "On uses this build's Discord application. Applies on the next start."
+                   : "Discord shows your screen and lets friends join your room.";
             v.det_head = "Discord";
             v.det_text = { "Rich Presence needs the Discord app running on this PC. Join from Discord moves the game's menus into the friend's room for you.",
                            "Recent opponents keeps the names of the players you met, on this PC only. Off unless you turn it on." };

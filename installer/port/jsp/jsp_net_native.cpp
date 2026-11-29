@@ -670,7 +670,10 @@ void auto_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
         const char* why = (*b & ~g_nav_held0) || (stick_out && g_nav_stick_ok) ? "the player's input" : now >= g_nav_deadline ? "the 60 s limit" : nullptr;
         if (why) {
             g_auto_on = false; g_discord_run = false; g_press_until = 0;
-            NLOG("[auto-online] discord auto-nav stopped at step %zu (%s) at %.1f s: pad handed back\n", g_step, why, secs());
+            /* FIX (test14 tester logs: 30 of 30 online-menu hand-offs stopped "by the player's input", most 0.3-1.2 s after the game's Online Battle
+             * panel opened): which buttons / stick did it, so the next logs tell a real press from an injected or stray one */
+            NLOG("[auto-online] discord auto-nav stopped at step %zu (%s) at %.1f s: pad handed back (buttons %04X new %04X, stick %d,%d)\n", g_step, why, secs(),
+                 (unsigned)*b, (unsigned)(*b & ~g_nav_held0), (int)*lx, (int)*ly);
             return;   /* the player's input as read */
         }
     }

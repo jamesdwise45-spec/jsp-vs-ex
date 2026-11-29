@@ -46,6 +46,9 @@ extern "C" int jsp_online_repsn_identity(char* server, int sn, char* name, int n
 extern "C" int ps3_np_matching2_room(uint64_t* room, int* members, int* max, int* is_owner, char* peer, int peer_n);
 extern "C" void ps3_np_matching2_set_join_target(uint64_t room);
 extern "C" int ps3_np_matching2_join_target(uint64_t* room);
+// lane K (test14 online 1 vs 1, jsp_net_game.cpp): the host's room mode (1 = 1 vs 1) and whether this link plays 1 vs 1; weak: absent = 2 vs 2
+extern "C" __attribute__((weak)) int jsp_online_1v1_room_mode(void);
+extern "C" __attribute__((weak)) int jsp_online_1v1_applied(void);
 
 namespace {
 
@@ -98,6 +101,11 @@ jdp::Online read_online()
     uint64_t room = 0; char peer[20] = {};
     o.m2 = ps3_np_matching2_room(&room, &o.members, &o.max, &o.owner, peer, sizeof peer);
     o.room = room; o.peer = peer;
+    // FIX (test14 tester logs: a 1 vs 1 room showed party 2/4 with Join on): a 1 vs 1 room is full with 2 humans (every room has 4 places)
+    if (o.m2 == 2 && o.room) {
+        const bool one = (o.owner && jsp_online_1v1_room_mode && jsp_online_1v1_room_mode() == 1) || (jsp_online_1v1_applied && jsp_online_1v1_applied());
+        o.max = jdp::party_max(o.max, one);
+    }
     int players = 0, host = 0; o.rollback = jsp_net_presence(&players, &host);
     std::lock_guard<std::mutex> l(g_join_m);
     o.joining = g_join.active() && !(o.m2 == 2 && o.room == g_join.req.room) ? 1 : 0;
@@ -314,21 +322,69 @@ void run(std::string app_id, std::string start_secret)
 }
 #endif
 
+// FIX (test14 tester logs): the build's offered service, <install>\online-service.ini (the launcher's file: the exe is <install>\game\jsp.exe,
+// so the exe folder's parent first, then the exe folder). Read once, 64 KB at most; only its [discord] app_id is used (jdp::service_app_id).
+std::string service_app()
+{
+    static const std::string id = [] {
+        std::string out;
+#ifdef _WIN32
+        char p[MAX_PATH * 2];
+        const DWORD n = GetModuleFileNameA(NULL, p, sizeof p);
+        if (!n || n >= sizeof p) return out;
+        std::string d(p, n);
+        size_t sl = d.find_last_of("\\/");
+        if (sl == std::string::npos) return out;
+        d.resize(sl);
+        std::string dirs[2];
+        sl = d.find_last_of("\\/");
+        if (sl != std::string::npos) dirs[0] = d.substr(0, sl);
+        dirs[1] = d;
+        for (const std::string& dir : dirs) {
+            if (dir.empty()) continue;
+            FILE* f = std::fopen((dir + "\\online-service.ini").c_str(), "rb");
+            if (!f) continue;
+            std::string text(65536, '\0');
+            text.resize(std::fread(&text[0], 1, text.size(), f));
+            std::fclose(f);
+            out = jdp::service_app_id(text);
+            break;   // the first file found decides (the launcher reads only the install folder's)
+        }
+#endif
+        return out;
+    }();
+    return id;
+}
+
 }  // namespace
+
+// The Online Settings page's Discord row (jsp_online_menu.cpp): 1 = JSP_DISCORD_APP_ID is set, 2 = only the build's service names an application
+// (JSP_DISCORD=1 turns it on), 0 = none. As read at this start (the presence itself reads its settings once, at start).
+extern "C" int jsp_discord_app_state(void)
+{
+    return jdp::app_state(setting("JSP_DISCORD_APP_ID"), service_app());
+}
 
 extern "C" void jsp_discord_start(void)
 {
 #ifdef _WIN32
-    if (setting("JSP_DISCORD") == "0") return;
-    const std::string id = setting("JSP_DISCORD_APP_ID");
-    switch (jdp::app_id_setting(id)) {   // FIX (review): no built-in application; off until one is configured
-    case jdp::AppId::Unset: std::fprintf(stderr, "[discord] Rich Presence off: no Discord application set (JSP_DISCORD_APP_ID)\n"); return;
+    const std::string dd = setting("JSP_DISCORD");
+    if (dd == "0") return;
+    const std::string set_id = setting("JSP_DISCORD_APP_ID");
+    const jdp::AppChoice ch = jdp::choose_app_id(set_id, dd, set_id.empty() ? service_app() : std::string());
+    switch (ch.st) {   // FIX (review): no built-in application; off until one is configured, or (FIX, test14 logs) JSP_DISCORD=1 takes the build's service's
+    case jdp::AppId::Unset:
+        if (set_id.empty() && !service_app().empty())
+            std::fprintf(stderr, "[discord] Rich Presence off: no Discord application set (JSP_DISCORD_APP_ID); this build offers one: Online Settings > Discord, Discord Rich Presence On (JSP_DISCORD=1)\n");
+        else
+            std::fprintf(stderr, "[discord] Rich Presence off: no Discord application set (JSP_DISCORD_APP_ID)\n");
+        return;
     case jdp::AppId::Invalid: std::fprintf(stderr, "[discord] JSP_DISCORD_APP_ID must be the application's numeric id: off\n"); return;
     case jdp::AppId::Ok: break;
     }
     const char* js = std::getenv("JSP_DISCORD_JOIN");   // the environment only: a settings-file value would join again on every start
-    std::fprintf(stderr, "[discord] Rich Presence on (application %s)\n", id.c_str());
-    std::thread(run, id, std::string(js ? js : "")).detach();
+    std::fprintf(stderr, "[discord] Rich Presence on (application %s%s)\n", ch.id.c_str(), ch.service ? ", this build's online-service.ini: JSP_DISCORD=1" : "");
+    std::thread(run, ch.id, std::string(js ? js : "")).detach();
 #endif
 }
 

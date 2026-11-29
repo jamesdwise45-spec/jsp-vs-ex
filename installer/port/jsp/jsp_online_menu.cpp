@@ -89,6 +89,7 @@ extern "C" __attribute__((weak)) int jsp_discord_join_state(uint64_t* room);
 extern "C" __attribute__((weak)) void jsp_discord_join_done(int ok);
 extern "C" __attribute__((weak)) void jsp_net_overlay_released(void);        // jsp_net_game.cpp: draw its badge / ping / message line again
 extern "C" __attribute__((weak)) const jpart::Art* jsp_net_pick_art(void);   // jsp_net_game.cpp: its after-match art (JSP_ROLLBACK_PICK=1)
+extern "C" __attribute__((weak)) int jsp_discord_app_state(void);            // jsp_discord.cpp: the Discord row's application (1 set, 2 service, 0 none)
 
 namespace {
 
@@ -330,6 +331,7 @@ void read_base()
     s.offer_mode = jsp_online_1v1_room_mode ? jsp_online_1v1_room_mode() : (setting("JSP_ONLINE_MODE") == "1v1" || setting("JSP_ONLINE_MODE") == "1" ? 1 : 2);
     s.one_ok = jsp1::switch_on(setting(jsp1::kSwitchKey).c_str()) && (!jsp_native_1v1_on || jsp_native_1v1_on());
     s.rollback = jpno::flag_on(std::getenv(jpno::kKeyOn));
+    s.discord_app = jsp_discord_app_state ? jsp_discord_app_state() : 1;   // FIX (test14 logs): the Discord row as the presence sees it
     s.version = setting("JSP_PORT_VERSION");
     s.version = s.version.empty() ? std::string("J-Stars Victory VS+") : "J-Stars Victory VS+  " + s.version;
     s.recent_on = jorc::enabled(setting("JSP_ONLINE_RECENT").c_str());
@@ -538,6 +540,7 @@ extern "C" int jsp_online_menu_settings_take(void)
     std::lock_guard<std::mutex> lk(g_mu);
     const uint64_t now = now_ms();
     open_common(now, false);
+    g_base.discord_app = g_flow.snap.discord_app = jsp_discord_app_state ? jsp_discord_app_state() : 1;   // FIX (test14 logs): no read_base on this path
     g_flow.open_settings_only(now);
     publish_view();
     return 1;

@@ -15,7 +15,9 @@ JSP_DISCORD=0
 turns it off. There is no default application: Rich Presence stays off (the log says `[discord] Rich Presence off: no Discord application set`)
 until `JSP_DISCORD_APP_ID` names one. To make one, create it (Discord Developer Portal, Applications, New Application; the name you
 give it is the game name your profile shows), upload the pictures below to it and set `JSP_DISCORD_APP_ID=<its application id>`.
-The log (`game\run\play_stderr.txt`) says `[discord] Rich Presence on` and `[discord] connected to the Discord app`.
+A build that offers an online service (`online-service.ini` with `[discord] app_id=`) also runs under that application when the player turns
+Discord Rich Presence On in Online Settings > Discord (`JSP_DISCORD=1`) and no `JSP_DISCORD_APP_ID` is set; unset, it stays off (offer only).
+In a 1 vs 1 room the party shows 2 places, so Join goes away once both players are in. The log (`game\run\play_stderr.txt`) says `[discord] Rich Presence on` and `[discord] connected to the Discord app`.
 
 ## What it shows
 

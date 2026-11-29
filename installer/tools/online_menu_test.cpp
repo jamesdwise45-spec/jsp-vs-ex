@@ -567,6 +567,46 @@ static int chip_kind(const PageView& v, const char* name)
     for (const auto& t : v.tiles) for (const auto& c : t.chips) if (c.text == name) return c.kind;
     return -1;
 }
+// FIX (test14 tester logs): the Discord row as the presence sees it (jdp::choose_app_id): with only the build's offered service it reads Off
+// until the player turns it On, which writes JSP_DISCORD=1 (the opt-in jsp_discord.cpp takes); with JSP_DISCORD_APP_ID set it is as before.
+static void test_discord_row()
+{
+    CHECK(discord_row_on(nullptr, 1) && discord_row_on("1", 1) && !discord_row_on("0", 1));
+    CHECK(!discord_row_on(nullptr, 2) && discord_row_on("1", 2) && !discord_row_on("yes", 2) && !discord_row_on("0", 2));
+    CHECK(!discord_row_on(nullptr, 0) && !discord_row_on("1", 0));
+    auto to_row = [](Flow& f, uint64_t& now) {
+        press(f, B_L1, now); press(f, B_R1, now); press(f, B_R1, now);
+        CHECK(f.screen == S_SETTINGS && f.set.tab == ST_DISCORD);
+        while (f.set.row() != SR_DISCORD && f.set.sel < 6) press(f, B_DOWN, now);
+        CHECK(f.set.row() == SR_DISCORD);
+    };
+    uint64_t now = 300000;
+    {   // PC b of the test14 logs: a kept repsn.ini, so no JSP_DISCORD_APP_ID; the build ships online-service.ini with an application
+        FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\n";
+        Flow f; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 2; f.update(s); f.open_hub(now); f.feed(0, now);
+        to_row(f, now);
+        CHECK(f.set.value(SR_DISCORD) == "Off");   // was "On" while every start logged "Rich Presence off"
+        press(f, B_CROSS, now); CHECK(f.set.value(SR_DISCORD) == "On");
+        press(f, B_CIRCLE, now);
+        CHECKF(io.text.find("JSP_DISCORD=1\n") != std::string::npos && f.screen == S_HUB, "screen %d dlg %d msg %s text [%s]", int(f.screen), int(f.dlg), f.set.msg.c_str(), io.text.c_str());
+        to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "On");   // read back as On
+        press(f, B_SQUARE, now); press(f, B_LEFT, now); press(f, B_CROSS, now);   // Restore defaults: as installed (Off), never an opt-in
+        CHECK(f.set.value(SR_DISCORD) == "Off");
+        press(f, B_CIRCLE, now); CHECK(io.text.find("JSP_DISCORD=0\n") != std::string::npos);
+    }
+    {   // JSP_DISCORD_APP_ID set (a fresh install's "Use <service>" click): no line reads On, and leaving writes nothing (as before)
+        FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\nJSP_DISCORD_APP_ID=1573573702514384977\n";
+        Flow f; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 1; f.update(s); f.open_hub(now); f.feed(0, now);
+        to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "On");
+        press(f, B_CIRCLE, now); CHECK(io.saves == 0 && io.text.find("JSP_DISCORD=") == std::string::npos);
+    }
+    {   // no application anywhere: Off even with JSP_DISCORD=1
+        FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_DISCORD=1\n";
+        Flow f; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 0; f.update(s); f.open_hub(now); f.feed(0, now);
+        to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "Off");
+        press(f, B_CIRCLE, now);
+    }
+}
 static void test_room_mode()
 {
     uint64_t now = 300000;
@@ -1127,7 +1167,7 @@ int main(int argc, char** argv)
         }
         return render(argv[2], jmf, disc);
     }
-    test_layout(); test_margins(nullptr); test_flow_hub(); test_flow_quick(); test_flow_rooms(); test_flow_code(); test_settings(); test_room_mode(); test_gate(); test_review_flow(); test_misc(); test_paint();
+    test_layout(); test_margins(nullptr); test_flow_hub(); test_flow_quick(); test_flow_rooms(); test_flow_code(); test_settings(); test_discord_row(); test_room_mode(); test_gate(); test_review_flow(); test_misc(); test_paint();
     if (fails) { std::printf("online_menu_test: %d FAILED\n", fails); return 1; }
     std::printf("online_menu_test: all passed\n");
     return 0;

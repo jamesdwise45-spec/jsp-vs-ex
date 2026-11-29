@@ -58,6 +58,15 @@ inline bool extra_on(int i, const char* v)
     }
 }
 
+// FIX (test14 tester logs): the Discord row as the presence sees it at start (jsp_discord.cpp jdp::choose_app_id), not only "not 0": with no
+// JSP_DISCORD_APP_ID it read On while every start logged "Rich Presence off: no Discord application set". app: 1 = JSP_DISCORD_APP_ID is set,
+// 2 = only the build's offered service names an application (on only with JSP_DISCORD=1, which this row writes), 0 = none (always off).
+inline bool discord_row_on(const char* v, int app)
+{
+    if (v && v[0] == '0' && !v[1]) return false;
+    return app == 1 || (app == 2 && v && v[0] == '1' && !v[1]);
+}
+
 inline const char* extra_text(int i, bool on) { return extras()[i].row == SR_MODE ? (on ? "1v1" : "2v2") : on ? "1" : "0"; }
 inline constexpr const char* kOneNewText = "1 vs 1 is new: the other player's game confirms it first.";
 inline constexpr const char* kOneOffText = "1 vs 1 is off on this PC (JSP_ONLINE_1V1=0).";
@@ -88,19 +97,22 @@ public:
     bool ex[kExtras] = {}, ex0[kExtras] = {};   // the switches: working copy, and as read
     bool ex_line[kExtras] = {};        // the file had a line for it
     bool one_ok = true;                // JSP_ONLINE_1V1 is not 0 on this PC: 1 vs 1 can be chosen (else Room mode stays 2 vs 2, greyed)
+    int discord_app = 1;               // jsp_discord_app_state(): 1 = JSP_DISCORD_APP_ID set, 2 = only the build's service, 0 = none (discord_row_on)
     std::string msg; bool msg_err = false;
     std::vector<std::string> events;
 
     bool editing() const { return m.editing; }
     bool extras_edited() const { for (int i = 0; i < kExtras; i++) if (ex[i] != ex0[i]) return true; return false; }
     bool edited() const { return m.edited || extras_edited(); }
+    // a switch's value with no line in the file, as its reader sees it (the Discord row's depends on the application: discord_row_on)
+    bool dflt(int i) const { return extras()[i].row == SR_DISCORD ? discord_row_on(nullptr, discord_app) : extras()[i].dflt; }
 
     // Reads the files (the old page's enter_online plus the five switches). be may be null (JSP_PORT_MENU_EDIT=0): the page is read only.
     void enter(jpm::Backend* be, jpm::SettingsIO* io, int tab0)
     {
         m = jpm::Menu(); m.be = be; m.io = io;
         tab = tab0; sel = 0; top = 0; msg.clear(); msg_err = false; loaded = false;
-        for (int i = 0; i < kExtras; i++) { ex[i] = ex0[i] = extras()[i].dflt; ex_line[i] = false; }
+        for (int i = 0; i < kExtras; i++) { ex[i] = ex0[i] = dflt(i); ex_line[i] = false; }
         if (!be) { msg = "Read only (JSP_PORT_MENU_EDIT=0): the settings window changes these."; return; }
         m.enter_online();
         msg = m.msg; msg_err = m.msg_err;
@@ -111,7 +123,8 @@ public:
                 for (int i = 0; i < kExtras; i++) {
                     std::string v;
                     ex_line[i] = f.get(extras()[i].key, v);
-                    ex[i] = ex0[i] = extra_on(i, ex_line[i] ? v.c_str() : nullptr);
+                    const char* pv = ex_line[i] ? v.c_str() : nullptr;
+                    ex[i] = ex0[i] = extras()[i].row == SR_DISCORD ? discord_row_on(pv, discord_app) : extra_on(i, pv);
                 }
             }
         }
@@ -270,7 +283,7 @@ public:
     {
         return t == ST_CONNECTION ? "Relay if direct fails goes Off. Your server, online name and netcode stay."
              : t == ST_NETCODE ? "Ping counter On, netcode badge Off, the start-up link back to hosting. Room mode, the netcode choice, Direct IP address and port stay."
-             : t == ST_DISCORD ? "Discord Rich Presence On, Join from Discord On, Recent opponents Off."
+             : t == ST_DISCORD ? "Discord Rich Presence as installed, Join from Discord On, Recent opponents Off."
              : "Nothing to restore here.";
     }
     void restore(int t)
@@ -283,7 +296,8 @@ public:
             }
             ex[extra_index(SR_PING)] = true; ex[extra_index(SR_BADGE)] = false;
         } else if (t == ST_DISCORD) {
-            ex[extra_index(SR_DISCORD)] = true; ex[extra_index(SR_AUTONAV)] = true; ex[extra_index(SR_RECENT)] = false;
+            ex[extra_index(SR_DISCORD)] = dflt(extra_index(SR_DISCORD));   // FIX (test14 logs): as installed (offer only), never an opt-in
+            ex[extra_index(SR_AUTONAV)] = true; ex[extra_index(SR_RECENT)] = false;
         }
         msg = "Defaults restored on this tab. Saved when you leave."; msg_err = false;
         events.push_back(std::string("settings: defaults restored on ") + set_tab_text(t) + " (not saved yet)");
@@ -310,7 +324,7 @@ public:
             jps::File f = jps::File::parse(text);
             for (int i = 0; i < kExtras; i++) {
                 if (ex[i] == ex0[i]) continue;
-                if (!ex_line[i] && ex[i] == extras()[i].dflt) continue;   // back to the default and never written: keep the file as it was
+                if (!ex_line[i] && ex[i] == dflt(i)) continue;   // back to the default and never written: keep the file as it was
                 f.set(extras()[i].key, extra_text(i, ex[i]));
             }
             if (!m.io->save(f.text(), err)) { L.ok = false; L.msg = err; events.push_back("settings: switches NOT saved: " + err); return L; }
