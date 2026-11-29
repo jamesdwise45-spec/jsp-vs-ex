@@ -414,6 +414,8 @@ public:
     // ENHANCEMENT (rollback hitches): how many ticks this peer may run ahead on predicted inputs (gekko_set_input_prediction_window; at most the
     // max_prediction the session was created with). Local only: the peers need not agree.
     void set_prediction_window(uint8_t w);
+    // ENHANCEMENT (test15, ranked confirmed tail, jrk::tail_step): prediction window 0 from now on (a tick runs only on every peer's real inputs)
+    void hold_predictions();
     // ENHANCEMENT (rollback latency): every later Load names this frame or a later one (GekkoNet's confirmed frame, held back by a pending rollback),
     // so the saved states of earlier frames are never loaded again (gekko_final_frame, a local GekkoNet addition: gekkonet/PIN.md). -1 = none / not a game session.
     int final_frame() const;

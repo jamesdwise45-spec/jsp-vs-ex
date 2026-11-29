@@ -36,6 +36,9 @@ inline bool off_flag(const char* v) { return v && v[0] == '0' && !v[1]; }
 
 enum class Detect : uint8_t { Off = 0, Log, Act };
 inline Detect detect_mode(const char* v) { return off_flag(v) ? Detect::Off : on_flag(v) ? Detect::Act : Detect::Log; }
+// FIX (test15): the detection mode for JSP_ROLLBACK_RANKED (ranked_on) and JSP_ROLLBACK_RANKED_DETECT (v; null or empty = not set): RANKED=1 alone acts on
+// the kind, so JSP_ROLLBACK_RANKED is the one off switch; DETECT=0 / any other value set explicitly still wins.
+inline Detect detect_for(bool ranked_on, const char* v) { return v && *v ? detect_mode(v) : ranked_on ? Detect::Act : Detect::Log; }
 inline const char* detect_text(Detect d) { return d == Detect::Act ? "on (acts on the room kind)" : d == Detect::Log ? "log only (every room is paired as before)" : "off"; }
 
 // The scene update targets (indirect calls through the scene vtables): seeing one means that scene runs now. A 0 entry is unused and never matches
@@ -110,6 +113,10 @@ struct Policy {
     bool host_decides = false; // the host cancels instead of Start when a fight is already drawn (its own, or a client's Ack flag)
     bool arm_at_sync = false;  // the native takeover arms at the session's first save (every remote connected), not at the session start
     bool refuse_scores = false;// toolkit patch 7960 refuses score uploads while this link's session runs
+    // ENHANCEMENT (test15, ranked on rollback, D:\jsp-audit\test15\RANKED-ON.md):
+    bool full_room = false;    // the link opens only once the room is full (members == the room's own size): see room_ready
+    bool confirmed_end = false;// the session ends only on a confirmed tail (tail_step): the state the game's result scene reads is confirmed
+    bool agree = false;        // the host refuses the match unless every PC says its link has the ranked rules (kAckRanked): mixed rules = no rollback
 };
 inline Policy policy(Kind effective_kind, bool ranked_on, bool score_gate = true)
 {
@@ -117,6 +124,7 @@ inline Policy policy(Kind effective_kind, bool ranked_on, bool score_gate = true
     if (effective_kind != Kind::Ranked) return p;   // Friendly / Unknown: exactly as test13
     p.after_menu = false; p.rearm = false;
     p.link = ranked_on; p.host_decides = ranked_on; p.arm_at_sync = ranked_on; p.refuse_scores = ranked_on && score_gate;
+    p.full_room = ranked_on; p.confirmed_end = ranked_on; p.agree = ranked_on;
     return p;
 }
 enum class Reaction : uint8_t { None, LogOnly };
@@ -133,6 +141,94 @@ inline bool refuse_uploads(const Policy& p, bool session_running) { return p.ref
 
 inline const char* off_text() { return "ranked room: rollback is off for Ranked Match (JSP_ROLLBACK_RANKED=1 with JSP_ROLLBACK_RANKED_DETECT=1 turns it on): the game's own netcode plays"; }
 inline const char* late_text() { return "Rollback off for this ranked fight: it was already on screen when the rollback link was ready (the game's own netcode plays it)"; }
+
+// ---- ENHANCEMENT (test15, ranked on rollback, D:\jsp-audit\test15\RANKED-ON.md) ---------------------------------------------------------------------
+// Field evidence (test14 tester bundle tb14, a Rank Match with a partner, 2026-11-28): the two PCs first met in a PAIR room (a Matching2 room of 2: the
+// partner found it by SearchRoom and joined), then the pair's owner searched again and created the BATTLE room (a room of 4) while still in the pair
+// room, the partner followed by JoinRoom (the owner's send), and both waited there for an opposing pair (none came; both left after about 30 s).
+//   - A ranked room of 2 can be a pair room (partners, never opponents) or a 1-on-1 battle room; its count does not tell them apart. A pair room never
+//     starts a fight: its link only arms and closes when the game moves on to the battle room (1 s away), as in the field.
+//   - A 2v2 ranked battle room fills 2 -> 4 and the game starts the fight soon after the 4th: the link opens only when the room is FULL (room_ready),
+//     once, for everyone (at 2 of 4 it would pair the two partners, and the re-plan at 4 comes too late for a ranked start).
+
+// The room is ready for a ranked link: full (its own size; the room view reports it). A room whose size is not known (0) needs 2 members.
+inline bool room_ready(int members, int max) { return max > 0 ? members >= max : members >= 2; }
+inline const char* full_text() { return "ranked room: the rollback link waits until the room is full (a pair room of 2 partners never fights; a 2 vs 2 room opens once, at 4)"; }
+
+// The Ack flags a client sends (jpsm::kAckFightDrawn, jpsm::kAckRanked): its fight is already drawn; its link has the ranked rules.
+inline uint8_t client_flags(bool fight_drawn, bool ranked_link, uint8_t drawn_bit, uint8_t ranked_bit)
+{
+    return (uint8_t)((fight_drawn ? drawn_bit : 0) | (ranked_link ? ranked_bit : 0));
+}
+// The host's single decision before its Start; every PC follows it. any / all = the OR / the AND of the acked clients' flags.
+//   CancelMismatch: this host has the ranked rules and a client does not (its room Unknown, ranked off or detection off there), or a client has them
+//     and this host does not. The PCs disagree whether this is a Rank Match: no rollback, the game's own netcode plays (nothing was taken over).
+//   CancelDrawn: a ranked link whose fight is already on screen on some PC (lane J's late-arm rule, unchanged).
+// A Friendly / Unknown host with Friendly / Unknown clients always starts (the test13 behaviour).
+enum class Go : uint8_t { Start = 0, CancelMismatch, CancelDrawn };
+inline Go host_decide(const Policy& host, bool host_fight_drawn, uint8_t any, uint8_t all, uint8_t drawn_bit, uint8_t ranked_bit)
+{
+    if (host.agree ? !(all & ranked_bit) : (any & ranked_bit) != 0) return Go::CancelMismatch;
+    if (host.host_decides && (host_fight_drawn || (any & drawn_bit))) return Go::CancelDrawn;
+    return Go::Start;
+}
+inline const char* mismatch_text() { return "Rollback off for this ranked fight: the PCs do not agree that this is a Rank Match room (the game's own netcode plays it)"; }
+
+// The confirmed tail. A ranked session does not end at the first confirmed KO tick T as a Friendly one does. From T on GekkoNet predicts nothing more
+// (prediction window 0: a tick runs only on every PC's real inputs), and the session ends once
+//   (a) the newest tick this PC ran is confirmed (its save frame is at or below GekkoNet's final frame, tick_confirmed), and
+//   (b) it is at least kTailTicks past T.
+// (a) makes the state the game's own result scene reads (and uploads its result from) a confirmed one, the same on every PC. (b) is the margin that lets
+// the other PC drain too: a PC that ends stops sending inputs, and a PC still in its tail ran (or predicted, before its window closed) at most the old
+// window (8 ticks) past T, all below what the ended PC sent. No drain within kTailMs (the other PC gone, packets lost): EndUnconfirmed.
+constexpr uint32_t kTailTicks = 30;     // 1 s of the KO's own finish (the fight is decided there)
+constexpr uint64_t kTailMs = 5000;
+// The newest tick is confirmed when its save frame (tick - base - 1) is AT or below GekkoNet's final frame (gekko FinalFrame = the confirmed frame, held
+// below the first incorrect one): every input up to that frame is real, and no Load can change that state. (The KO rule uses "below", one frame more
+// conservative; in lockstep the newest save frame never gets below the final frame, net_session_test ko_tail_*.)
+inline bool tick_confirmed(uint32_t tick, uint32_t base, int ff) { return ff >= 0 && tick > base && (int)(tick - base) - 1 <= ff; }
+enum class Tail : uint8_t { EndNow = 0, Wait, EndConfirmed, EndUnconfirmed };
+inline Tail tail_step(const Policy& p, uint32_t ko_tick, uint32_t done, uint32_t base, int ff, uint64_t since_ms, uint64_t now_ms)
+{
+    if (!p.confirmed_end) return Tail::EndNow;   // Friendly / Unknown: the first confirmed KO tick ends the match, as before
+    if (done >= ko_tick + kTailTicks && tick_confirmed(done, base, ff)) return Tail::EndConfirmed;
+    return now_ms - since_ms >= kTailMs ? Tail::EndUnconfirmed : Tail::Wait;
+}
+
+// What the game may upload after a ranked match ended. The rule (the user's): the result the game reports to the ranking server comes from confirmed
+// state. On a ranked link with the score gate:
+//   Confirmed        the confirmed tail ended it: allowed (the result scene reads a confirmed state, the same on both PCs).
+//   ResultConfirmed  the other PC left after a KO the LIVE confirmation watermark covers (jkr::disconnect_result): allowed. The winner is confirmed and
+//                    no other PC is left to disagree (a rage-quit right after losing: the winner keeps the win).
+//   Unconfirmed      any other end of a match whose fight was taken over (a disconnect or quit before a confirmed KO, a desync, a session failure, the
+//                    rb guard, F9, a tail that did not drain): REFUSED for this room (patch 7960 drops it; the game sees "server unavailable"). The
+//                    fight goes on on the game's own netcode from a state that is not confirmed (after a desync, not even the same on both PCs).
+//   NotTakenOver     the takeover never armed (the host's cancel, a peer that never connected): the game's own netcode played all of it: allowed.
+enum class EndKind : uint8_t { Confirmed = 0, ResultConfirmed, Unconfirmed, NotTakenOver };
+inline EndKind end_kind(bool normal_end_text, bool tail_confirmed, bool taken_over)
+{
+    if (!taken_over) return EndKind::NotTakenOver;
+    if (!normal_end_text) return EndKind::Unconfirmed;
+    return tail_confirmed ? EndKind::Confirmed : EndKind::ResultConfirmed;   // a "Match over" without the tail: the disconnect path's kept result
+}
+inline bool refuse_after(const Policy& p, EndKind k) { return p.refuse_scores && k == EndKind::Unconfirmed; }
+inline const char* end_kind_text(EndKind k)
+{
+    return k == EndKind::Confirmed ? "confirmed (the tail drained: the state handed back is confirmed, the same on both PCs)"
+         : k == EndKind::ResultConfirmed ? "result confirmed (the other PC left after a confirmed KO)"
+         : k == EndKind::Unconfirmed ? "NOT confirmed"
+         : "not taken over (the game's own netcode played the whole fight)";
+}
+// The refusal after an Unconfirmed end: while this PC is in that room or in no room, at most kRefuseMs; entering another room ends it (the game uploads
+// from the result scene of the room it played in, or right after leaving it).
+constexpr uint64_t kRefuseMs = 120000;
+struct AfterRefusal {
+    uint64_t room = 0, until = 0;
+    void start(uint64_t r, uint64_t now) { room = r; until = now + kRefuseMs; }
+    bool active(uint64_t room_now, uint64_t now) const { return until && now < until && (room_now == room || room_now == 0); }
+    // every poll: false (and cleared) once it is over
+    bool poll(uint64_t room_now, uint64_t now) { if (until && !active(room_now, now)) room = until = 0; return until != 0; }
+};
 
 }  // namespace jrk
 

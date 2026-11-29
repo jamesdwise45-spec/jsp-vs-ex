@@ -167,6 +167,108 @@ int main()
         CHECK(!jnf::own_pad_ok(port, f.net, -1, 0) && !jnf::own_pad_ok(port, f.net, 9, 0));
     }
 
+    // ==== ENHANCEMENT (test15, ranked on rollback) ====
+    // ---- the one off switch: JSP_ROLLBACK_RANKED=1 alone acts; DETECT set explicitly still wins ----
+    CHECK(detect_for(true, nullptr) == Detect::Act && detect_for(true, "") == Detect::Act);
+    CHECK(detect_for(false, nullptr) == Detect::Log && detect_for(false, "") == Detect::Log);          // ranked off: log only, as test14
+    CHECK(detect_for(true, "0") == Detect::Off && detect_for(false, "1") == Detect::Act && detect_for(true, "1") == Detect::Act);
+    CHECK(detect_for(true, "2") == Detect::Log);                                                       // anything else set: log only
+    {   // so with RANKED=1 alone a ranked room has every ranked rule; with RANKED absent or 0 nothing changes for any room
+        const Policy p = policy(effective(Kind::Ranked, detect_for(true, nullptr)), true);
+        CHECK(p.link && p.full_room && p.confirmed_end && p.agree && p.host_decides && p.arm_at_sync && p.refuse_scores && !p.after_menu && !p.rearm);
+        for (Kind k : {Kind::Unknown, Kind::Friendly, Kind::Ranked}) {
+            const Policy q = policy(effective(k, detect_for(false, nullptr)), false);
+            CHECK(q.link && q.after_menu && q.rearm && !q.full_room && !q.confirmed_end && !q.agree && !q.host_decides && !q.refuse_scores);
+        }
+    }
+    // ---- the new rules are ranked-on only; Friendly / Unknown links never get them ----
+    for (bool on : {false, true}) for (Kind k : {Kind::Friendly, Kind::Unknown}) {
+        const Policy p = policy(k, on); CHECK(!p.full_room && !p.confirmed_end && !p.agree);
+    }
+    { const Policy p = policy(Kind::Ranked, false); CHECK(!p.link && !p.full_room && !p.confirmed_end && !p.agree); }
+
+    // ---- the full-room rule (field: pair room 2/2, battle room 2/4 -> 4/4) ----
+    CHECK(room_ready(2, 2) && !room_ready(1, 2));            // a pair room or a 1-on-1 battle room: full at 2
+    CHECK(!room_ready(2, 4) && !room_ready(3, 4) && room_ready(4, 4));   // the 2v2 battle room: once, at 4
+    CHECK(room_ready(2, 0) && !room_ready(1, 0));            // size not known: 2 members, as before
+    CHECK(room_ready(5, 4));
+
+    // ---- the agreement: every PC must say ranked, or none (mixed rules = no rollback, the game's own netcode) ----
+    {
+        const uint8_t D = 1, R = 2;   // jpsm::kAckFightDrawn, jpsm::kAckRanked (session_manifest_test checks the wire and the AND)
+        CHECK(client_flags(false, false, D, R) == 0 && client_flags(true, false, D, R) == D && client_flags(false, true, D, R) == R && client_flags(true, true, D, R) == (D | R));
+        const Policy rk = policy(Kind::Ranked, true), fr = policy(Kind::Friendly, true), un = policy(Kind::Unknown, true);
+        CHECK(host_decide(rk, false, R, R, D, R) == Go::Start);                         // both ranked, nothing drawn
+        CHECK(host_decide(rk, false, 0, 0, D, R) == Go::CancelMismatch);                // the client's room is Unknown / ranked off there
+        CHECK(host_decide(rk, false, R, 0, D, R) == Go::CancelMismatch);                // 3-4 PCs: one client without the rules
+        CHECK(host_decide(rk, true, R, R, D, R) == Go::CancelDrawn);                    // the host's fight is on screen
+        CHECK(host_decide(rk, false, R | D, R, D, R) == Go::CancelDrawn);               // a client's fight is on screen
+        CHECK(host_decide(rk, true, 0, 0, D, R) == Go::CancelMismatch);                 // mismatch first (either way nobody starts)
+        for (const Policy* h : {&fr, &un}) {
+            for (bool hd : {false, true}) for (uint8_t f : {uint8_t(0), D}) CHECK(host_decide(*h, hd, f, f, D, R) == Go::Start);   // test13 behaviour
+            CHECK(host_decide(*h, false, R, R, D, R) == Go::CancelMismatch);            // a ranked client under a Friendly / Unknown host
+            CHECK(host_decide(*h, false, R, 0, D, R) == Go::CancelMismatch);
+        }
+        // the old host_go agrees with host_decide whenever the PCs agree on the kind
+        for (bool hd : {false, true}) for (uint8_t f : {uint8_t(0), D}) {
+            CHECK(host_go(rk, hd, f, D) == (host_decide(rk, hd, (uint8_t)(f | R), R, D, R) == Go::Start));
+            CHECK(host_go(fr, hd, f, D) == (host_decide(fr, hd, f, f, D, R) == Go::Start));
+        }
+    }
+
+    // ---- the confirmed tail ----
+    {
+        const Policy rk = policy(Kind::Ranked, true), fr = policy(Kind::Friendly, true);
+        const uint32_t base = 1000, ko = 1300;   // absolute ticks; KO confirmed at session tick 300
+        CHECK(tick_confirmed(1300, base, 300) && tick_confirmed(1301, base, 300) && !tick_confirmed(1302, base, 300) && !tick_confirmed(1301, base, 299) && !tick_confirmed(1300, base, -1));
+        CHECK(!tick_confirmed(base, base, 100));                                       // the base itself is no tick of the session
+        for (uint64_t t : {0ull, 100ull, 99999ull}) CHECK(tail_step(fr, ko, 1300, base, 300, 0, t) == Tail::EndNow);   // Friendly: at once, as before
+        CHECK(tail_step(rk, ko, 1300, base, 300, 1000, 1000) == Tail::Wait);           // at the KO: the tail starts
+        CHECK(tail_step(rk, ko, 1329, base, 329, 1000, 2000) == Tail::Wait);           // drained but not kTailTicks past the KO
+        CHECK(tail_step(rk, ko, 1330, base, 328, 1000, 2000) == Tail::Wait);           // 30 past, the newest tick not confirmed (save frame 329 above 328)
+        CHECK(tail_step(rk, ko, 1330, base, 329, 1000, 2000) == Tail::EndConfirmed);   // save frame 329 at the final frame
+        CHECK(tail_step(rk, ko, 1340, base, 345, 1000, 2000) == Tail::EndConfirmed);
+        CHECK(tail_step(rk, ko, 1340, base, 335, 1000, 1000 + kTailMs - 1) == Tail::Wait);   // save frame 339 above 335
+        CHECK(tail_step(rk, ko, 1340, base, 335, 1000, 1000 + kTailMs) == Tail::EndUnconfirmed);   // no drain in time (the other PC gone)
+        CHECK(tail_step(rk, ko, 1340, base, -1, 1000, 1000 + kTailMs) == Tail::EndUnconfirmed);
+        // a simulated pair in lockstep after the KO: neither may outrun the other's sent inputs; both drain, the second within the first one's inputs
+        // (the margin argument: a PC ends at >= KO + kTailTicks, a PC still in its tail predicted at most 8 past the KO before its window closed)
+        for (int delay = 1; delay <= 4; delay++) for (int lag = 0; lag <= 8; lag++) {
+            // A predicted `lag` ticks past the KO when it learned of it; B was at the KO. Lockstep from then on: A can run tick t only once B's input for t
+            // was sent (B at >= t - delay), and the other way round. B ends first once drained 30 past the KO; A must still drain on what B sent.
+            // X has sent its inputs up to tick x + delay; in lockstep X runs tick x + 1 only once the other's input for it was sent.
+            int a = (int)ko + lag, b = (int)ko, b_end = -1;
+            for (int step = 0; step < 400 && b_end < 0; step++) {
+                if (b + 1 <= a + delay) b++;
+                if (b >= (int)ko + (int)kTailTicks) b_end = b;   // B is 30 past the KO, every tick it ran on A's sent inputs: B ends
+                if (a + 1 <= b + delay) a++;
+            }
+            CHECK(b_end >= 0);
+            const int b_sent = b_end + delay;         // B's inputs stop here
+            CHECK((int)ko + lag <= b_sent);           // A's ticks predicted before its window closed are all covered by what B sent
+            while (a + 1 <= b_sent) a++;              // A runs on what B sent
+            CHECK(a >= (int)ko + (int)kTailTicks);    // ... and reaches the margin: A drains too
+        }
+    }
+
+    // ---- what may be uploaded after a ranked end (from confirmed state only) ----
+    {
+        const Policy rk = policy(Kind::Ranked, true), rk_nogate = policy(Kind::Ranked, true, false), fr = policy(Kind::Friendly, true);
+        CHECK(end_kind(true, true, true) == EndKind::Confirmed);
+        CHECK(end_kind(true, false, true) == EndKind::ResultConfirmed);       // the other PC left after a confirmed KO / the tail did not drain
+        CHECK(end_kind(false, false, true) == EndKind::Unconfirmed && end_kind(false, true, true) == EndKind::Unconfirmed);   // disconnect, desync, failure
+        for (bool n : {false, true}) for (bool t : {false, true}) CHECK(end_kind(n, t, false) == EndKind::NotTakenOver);
+        CHECK(!refuse_after(rk, EndKind::Confirmed) && !refuse_after(rk, EndKind::ResultConfirmed) && !refuse_after(rk, EndKind::NotTakenOver));
+        CHECK(refuse_after(rk, EndKind::Unconfirmed));
+        CHECK(!refuse_after(rk_nogate, EndKind::Unconfirmed) && !refuse_after(fr, EndKind::Unconfirmed) && !refuse_after(Policy(), EndKind::Unconfirmed));
+        AfterRefusal ar;
+        CHECK(!ar.active(60, 0) && !ar.poll(60, 0));
+        ar.start(62, 1000);
+        CHECK(ar.active(62, 1000) && ar.active(0, 5000) && ar.poll(62, 2000) && ar.poll(0, 60000));   // that room, or no room (the menu after it)
+        CHECK(ar.active(62, 1000 + kRefuseMs - 1) && !ar.active(62, 1000 + kRefuseMs));
+        CHECK(!ar.poll(64, 3000) && ar.until == 0 && !ar.active(62, 3001));   // another room: over for good
+        ar.start(62, 1000); CHECK(!ar.poll(62, 1000 + kRefuseMs) && ar.until == 0);
+    }
     std::printf("net_ranked_test: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

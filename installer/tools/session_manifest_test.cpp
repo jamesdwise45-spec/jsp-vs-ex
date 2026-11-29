@@ -984,6 +984,29 @@ int main(int argc, char** argv)
         r.p[0].host->on_message(1, one.data(), one.size(), r.now);
         CHECK(r.p[0].host->state() == State::Ready && (r.p[0].host->ack_flags() & kAckFightDrawn) != 0);
     }
+    // --- ENHANCEMENT (test15, ranked on rollback): kAckRanked and the AND over the clients (Host::ack_flags_all), over the real Host / Client ---
+    {   // no flags: the AND is 0 too
+        std::unique_ptr<Room> hold; Room& r = *happy(0x07, hold);
+        CHECK(r.p[0].host->ack_flags_all() == 0);
+    }
+    {   // 3 PCs: both clients ranked -> any and all carry it; one also drawn -> only any carries that
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x07); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps); r.make_client(2, r.caps);
+        r.p[1].cl->set_ack_flags(kAckRanked); r.p[2].cl->set_ack_flags(kAckRanked | kAckFightDrawn);
+        r.p[0].host->begin(77, 0x07, 0x1234, r.now); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        CHECK(r.p[0].host->state() == State::Ready && r.p[0].host->acks() == 0x07);
+        CHECK(r.p[0].host->ack_flags() == (kAckRanked | kAckFightDrawn) && r.p[0].host->ack_flags_all() == kAckRanked);
+    }
+    {   // 3 PCs, one client without the ranked rules: any has it, all does not (jrk::host_decide: CancelMismatch on a ranked host)
+        std::unique_ptr<Room> hold = std::make_unique<Room>(0x07); Room& r = *hold;
+        r.make_host(); r.make_client(1, r.caps); r.make_client(2, r.caps);
+        r.p[1].cl->set_ack_flags(kAckRanked);
+        r.p[0].host->begin(77, 0x07, 0x1234, r.now); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), r.now) == Reason::None); r.pump();
+        CHECK(r.p[0].host->state() == State::Ready && (r.p[0].host->ack_flags() & kAckRanked) && !(r.p[0].host->ack_flags_all() & kAckRanked));
+    }
+    CHECK(kAckRanked != kAckFightDrawn && (kAckRanked & kAckFightDrawn) == 0);
     std::printf("session settings test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
