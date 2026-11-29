@@ -456,9 +456,11 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
 }
 extern "C" int jsp_ghost_menu_go(void) { const int r = g_go; g_go = 0; return r; }
 // the windows came up again: a request still pending means the game's Yes / No got a No (or Circle)
-extern "C" void jsp_ghost_menu_opened(void)
+// FIX (run g3): after a Yes the game shows its pause list for a moment on row 0 before the restart; a No (or Circle) brings it back on the
+// Restart row. Only the latter is a No.
+extern "C" void jsp_ghost_menu_opened(int game_row)
 {
-    if (!g_flow.pending()) return;
+    if (!g_flow.pending() || game_row != jgt::kGameRestart) return;
     say("the game's Restart was declined: nothing changes");
     if (g_time_was >= 0) set_time(g_time_was, nullptr);
     g_time_was = -1;

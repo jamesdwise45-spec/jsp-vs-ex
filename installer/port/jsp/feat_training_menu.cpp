@@ -88,7 +88,7 @@ extern "C" __attribute__((weak)) int jsp_ghost_menu_cat(int row);
 extern "C" __attribute__((weak)) int jsp_ghost_menu_kind(int row);      // 0 value, 1 action, 2 read-only, 3 locked
 extern "C" __attribute__((weak)) int jsp_ghost_menu_go(void);
 extern "C" __attribute__((weak)) void jsp_ghost_menu_closed(void);
-extern "C" __attribute__((weak)) void jsp_ghost_menu_opened(void);      // the windows came up (the game's pause list is back)
+extern "C" __attribute__((weak)) void jsp_ghost_menu_opened(int game_row);   // the windows came up: the game's pause list is back on this row
 
 /* ---- the game's art: read once, kept for the process ---- */
 static std::atomic<const jptskin::Set*> g_tm_set{ nullptr };
@@ -481,7 +481,7 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         }
         return 1;
     }
-    if (!g_shown) { if (jsp_ghost_menu_opened) jsp_ghost_menu_opened();   /* GT0: the game's No to a Restart asked by a ghost row */
+    if (!g_shown) { if (jsp_ghost_menu_opened) jsp_ghost_menu_opened(row);   /* GT0: the game's No to a Restart asked by a ghost row */
         { static int shown_match = -1; const int gm = jsp_ghost_menu_match ? jsp_ghost_menu_match() : 0;   /* GT0: a ghost match began or ended: */
           if (gm != shown_match) { if (shown_match >= 0) { g_cat = 0; g_row = 0; g_scroll = 0; } shown_match = gm; } }   /* its first category */
         g_shown = true; g_cover = true; g_focus = 0; g_prev = 0xFFFF; draw();
