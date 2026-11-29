@@ -1560,8 +1560,7 @@ void end_with(const std::string& text, bool quiet = false)
         std::fprintf(stderr, "[net] ranked: match %u ended %s\n", g.match_k, jrk::end_kind_text(k));
         if (jrk::refuse_after(g_rk.lp, k)) {
             g_rk.after.start(g_nat_room_now(), GetTickCount64()); g_rk.after_on = true;
-            std::fprintf(stderr, "[net] ranked: this fight's result is not confirmed: the game's score uploads stay refused while in room %llu (or no room), at most %u s
-",
+            std::fprintf(stderr, "[net] ranked: this fight's result is not confirmed: the game's score uploads stay refused while in room %llu (or no room), at most %u s\n",
                          (unsigned long long)g_nat_room_now(), (unsigned)(jrk::kRefuseMs / 1000));
         }
     }
