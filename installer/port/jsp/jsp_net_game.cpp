@@ -53,6 +53,8 @@ extern "C" int jsp_pick_submit(unsigned, unsigned, int, int) { return 0; }
 extern "C" int jsp_net_mesh_players(void) { return 0; }   // ENHANCEMENT (4-player online)
 extern "C" uint32_t jsp_net_build_word(void) { return 0; }   // ENHANCEMENT (online menus, room tag 7943): no rollback build word here
 extern "C" int jsp_net_native_rollback(void) { return 0; }
+extern "C" int jsp_net_ranked_rollback(void) { return 0; }   // ENHANCEMENT (test15, Rank Match labels)
+extern "C" int jsp_net_room_kind(unsigned long long) { return 0; }
 // ENHANCEMENT (test14, online 1 vs 1): no rollback link in this build, so never 1 vs 1 and no start block
 #include "jsp_net_1v1.h"
 extern "C" int jsp_online_1v1_applied(void) { return 0; }
@@ -4190,5 +4192,11 @@ extern "C" int jsp_net_presence(int* players, int* host)
 // pairing compares, mods folded in, once jsp_net_game_install ran; else build_id()) and whether native-room rollback is on. Any thread (written once at install).
 extern "C" uint32_t jsp_net_build_word(void) { return g_net_build ? g_net_build : build_id(); }
 extern "C" int jsp_net_native_rollback(void) { return g_nat.on ? 1 : 0; }
+// ENHANCEMENT (test15, Rank Match labels: the online hub's tile, the Discord presence): read-only views of g_rk. jsp_net_ranked_rollback: 1 = ranked rooms
+// get rollback (JSP_ROLLBACK_RANKED=1 and the detection acts; written once at install). jsp_net_room_kind: the detected kind of that native room
+// (0 unknown or another room, 1 Friendly, 2 Ranked; jrk::RoomKind, also in log-only mode). Any thread: racy plain reads of main-thread state, a stale
+// value shows for one update at most.
+extern "C" int jsp_net_ranked_rollback(void) { return g_rk.on && g_rk.detect == jrk::Detect::Act ? 1 : 0; }
+extern "C" int jsp_net_room_kind(unsigned long long room) { return room && g_rk.rk.room == room ? (int)g_rk.rk.kind : 0; }
 
 #endif  // JSP_ROLLBACK_BUILD

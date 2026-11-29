@@ -5,7 +5,7 @@
 // transport of the Discord client; no network access of our own, no SDK DLL) and keeps the player's activity up to date every 2 s
 // (the texts are built in jsp_discord_state.h):
 //   offline  the screen (Title screen, Main menu, Character select, Stage select, Training, a fight "Gintoki Sakata & Goku vs Luffy & Naruto")
-//   online   Online Battle menu, Hosting a Friendly Match (1/2), In a Friendly Match room, Online character select, the online fight
+//   online   Online Battle menu, Hosting a Friendly Match (1/2), In a Friendly Match room (Rank Match in a ranked room), Online character select, the online fight
 //            "A & B vs C & D" with "Online vs <the other player's online name>", After the fight. The online state is the runtime's
 //            Matching2 room (patch 7924: room id, members, owner, the other member's name), read only; the screens are jsp_game_presence.
 //   assets   large image key "logo" (the VS EX logo, every screen); no small image unless JSP_DISCORD_CHAR_ART=1: then key "char_NNN" of
@@ -50,6 +50,7 @@ extern "C" int ps3_np_matching2_join_target(uint64_t* room);
 // lane K (test14 online 1 vs 1, jsp_net_game.cpp): the host's room mode (1 = 1 vs 1) and whether this link plays 1 vs 1; weak: absent = 2 vs 2
 extern "C" __attribute__((weak)) int jsp_online_1v1_room_mode(void);
 extern "C" __attribute__((weak)) int jsp_online_1v1_applied(void);
+extern "C" __attribute__((weak)) int jsp_net_room_kind(unsigned long long room);   // jsp_net_game.cpp: 2 = a Rank Match room (detected kind); any thread
 
 namespace {
 
@@ -108,7 +109,8 @@ jdp::Online read_online()
         o.max = jdp::party_max(o.max, one);
     }
     int players = 0, host = 0; o.rollback = jsp_net_presence(&players, &host);
-    o.hub = jsp_online_menu_hub_open && jsp_online_menu_hub_open() ? 1 : 0;   // FIX (test14 tester logs): the open hub is the Online Battle menu
+    o.hub = jsp_online_menu_hub_open && jsp_online_menu_hub_open() ? 1 : 0;
+    o.ranked = o.m2 == 2 && o.room && jsp_net_room_kind && jsp_net_room_kind(o.room) == 2 ? 1 : 0;   // ENHANCEMENT (test15): Rank Match labels   // FIX (test14 tester logs): the open hub is the Online Battle menu
     std::lock_guard<std::mutex> l(g_join_m);
     o.joining = g_join.active() && !(o.m2 == 2 && o.room == g_join.req.room) ? 1 : 0;
     return o;

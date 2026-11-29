@@ -445,6 +445,27 @@ static void test_flow_quick()
         CHECK(v.tiles.size() == 2 && v.tiles[1].name == "All Rooms" && v.tiles[0].sub.size() <= 22 && v.tiles[1].sub.size() <= 22);
         for (const char* p : { "re-psn", "JSP_" }) CHECK(v.help.find(p) == std::string::npos && v.state_line1.find(p) == std::string::npos);
     }
+    {   // ENHANCEMENT (test15, Rank Match on rollback): the Rank Match tile says ROLLBACK only when ranked rollback is on; off, the game's own netcode
+        for (int on = 0; on < 2; on++) {
+            uint64_t t0 = 71000; Snap sn = snap_with(rooms_r3(t0), t0); sn.ranked_rb = on != 0;
+            Flow h; h.update(sn); h.open_hub(t0); h.feed(0, t0);
+            h.zone = Z_MAIN; h.tile = T_RANKED;
+            const PageView v = h.view(1920, 1080);
+            const TileV& r = v.tiles[T_RANKED];
+            CHECK(r.name == "Rank Match" && r.sub.size() <= 22 && v.help.size() <= 105);
+            for (const std::string* s2 : { &r.sub, &v.help })
+                for (const char* p : { "re-psn", "JSP_", "3 vs 3", "3v3" }) CHECK(s2->find(p) == std::string::npos);
+            if (on) {
+                CHECK(r.chips.size() == 1 && r.chips[0].text == "ROLLBACK" && r.sub == "1 vs 1 and 2 vs 2.");
+                CHECK(v.help == "Opens the game's Rank Match, played with rollback. 1 vs 1 and 2 vs 2. Everyone needs test15.");
+                CHECK(v.help.find("netcode") == std::string::npos && r.sub.find("netcode") == std::string::npos);
+            } else {
+                CHECK(r.chips.empty() && r.sub == "The game's netcode.");
+                CHECK(v.help == "Opens the game's Rank Match. It uses the game's own netcode, not rollback.");
+            }
+            CHECK(v.tiles[T_QUICK].chips.size() == 1 && v.tiles[T_QUICK].chips[0].text == "ROLLBACK");   // Quick Play unchanged
+        }
+    }
 }
 
 static void test_flow_rooms()

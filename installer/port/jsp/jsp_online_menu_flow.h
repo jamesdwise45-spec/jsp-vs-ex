@@ -105,6 +105,7 @@ struct Snap {
     int offer_mode = 2;                // jsp_online_1v1_room_mode(): what this PC offers when it hosts (1 = 1 vs 1, 2 = 2 vs 2)
     bool one_ok = true;                // JSP_ONLINE_1V1 is not 0 (jsp_native_1v1_on): 1 vs 1 can be chosen
     bool rollback = true;              // the badge: this session can play rollback
+    bool ranked_rb = false;            // ENHANCEMENT (test15): jsp_net_ranked_rollback(): Rank Match plays on rollback (the Rank Match tile)
     int discord_app = 1;               // jsp_discord_app_state(): 1 = JSP_DISCORD_APP_ID set, 2 = only the build's service, 0 = none
     std::string version;               // the legend's right-hand text
     std::string release;               // FIX (text review): this game's version as the main menu shows it (release.txt), "" when not known
@@ -652,6 +653,16 @@ inline RoomV room_view(const jor::RoomEntry& e, int rtt)
     return r;
 }
 
+// ENHANCEMENT (test15, Rank Match on rollback): the Rank Match tile says what it plays. With ranked rollback on (owner rule 2026-11-28) it carries the
+// ROLLBACK chip; off, it says it uses the game's own netcode and has no chip. Ranked has no 3 vs 3, so no 3 vs 3 text ever says ROLLBACK.
+// Subtitles: 22 characters or fewer; help: one line of the help band (about 105).
+inline const char* rank_sub(bool rb) { return rb ? "1 vs 1 and 2 vs 2." : "The game's netcode."; }
+inline const char* rank_help(bool rb)
+{
+    return rb ? "Opens the game's Rank Match, played with rollback. 1 vs 1 and 2 vs 2. Everyone needs test15."
+              : "Opens the game's Rank Match. It uses the game's own netcode, not rollback.";
+}
+
 inline PageView Flow::view(int w, int h) const
 {
     PageView v;
@@ -674,7 +685,7 @@ inline PageView Flow::view(int w, int h) const
         }
         v.status = status;
         if (hub_tab == HT_PLAY) {
-            static const char* const k_tile_help[4] = { "Joins an open room on your version, or opens the game's own room search.", "Opens the game's Rank Match.",
+            const char* const k_tile_help[4] = { "Joins an open room on your version, or opens the game's own room search.", rank_help(snap.ranked_rb),
                                                          kCodeLaterText, "Play one friend by IP address (restart needed)." };
             const char* tile_help = tile == T_CODE && code_on ? "Type the code a friend sent you." : k_tile_help[tile & 3];
             v.help = zone == Z_TABS && tab_focus == HT_WATCH ? "Watching matches is coming later." : zone == Z_MAIN ? tile_help
@@ -682,7 +693,7 @@ inline PageView Flow::view(int w, int h) const
             v.legend = { { G_CROSS, "Confirm" }, { G_CIRCLE, "Back" } };
             // FIX (text review): subtitles of 22 characters or fewer (they end where the tile's art begins)
             TileV q; q.name = "Quick Play"; q.sub = "Finds an open room."; q.chips = { { "ROLLBACK", 0 } }; q.hero = 2; q.box[0] = 0.36f; q.box[2] = 0.92f;
-            TileV r; r.name = "Rank Match"; r.sub = "The game's Rank Match."; r.chips = { { "ROLLBACK", 0 } }; r.hero = 8; r.box[0] = 0.40f; r.box[2] = 0.92f;
+            TileV r; r.name = "Rank Match"; r.sub = rank_sub(snap.ranked_rb); if (snap.ranked_rb) r.chips = { { "ROLLBACK", 0 } }; r.hero = 8; r.box[0] = 0.40f; r.box[2] = 0.92f;
             TileV c; c.name = "Join with Code"; c.sub = code_on ? "Type a friend's code." : "Coming later."; c.off = !code_on; c.hero = 5; c.box[0] = 0.36f; c.box[2] = 0.90f;
             TileV d; d.name = "Direct Connection"; d.sub = "Play by IP address."; d.hero = 1; d.box[0] = 0.40f; d.box[2] = 0.92f;
             v.tiles = { q, r, c, d };

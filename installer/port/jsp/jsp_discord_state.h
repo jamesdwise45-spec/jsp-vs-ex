@@ -97,6 +97,7 @@ struct Online {
     int rollback = 0;              // our GekkoNet rollback runs the fight (jsp_net_presence)
     int joining = 0;               // a Discord join is on its way to a room
     int hub = 0;                   // FIX (test14 tester logs): the layout B online hub is open (jsp_online_menu_hub_open); it covers the main menu
+    int ranked = 0;                // ENHANCEMENT (test15): the room is a Rank Match room (jsp_net_room_kind == 2, the ranked code's detected kind)
 };
 inline int slots(const Online& o) { return o.max > 0 ? o.max : 2; }
 // FIX (test14 tester logs): the room's places as the party shows them: a 1 vs 1 room (the host offers it, or the link plays it) holds 2 humans,
@@ -365,11 +366,12 @@ inline Activity build(const JspPresenceRaw& r, const Online& o, const Track& t, 
     const char* st = stage_name(r.stage_focus);
     const std::string stage = st ? st : "";
     const std::string vs = o.peer.empty() ? std::string() : "vs " + o.peer;
+    const std::string match = o.ranked ? "Rank Match" : "Friendly Match";   // ENHANCEMENT (test15): a ranked room says Rank Match
     if (r.fight) {
         const std::string m = matchup(r);
         a.details = m.empty() ? "In battle" : m;
         std::string mode;
-        if (ph == Phase::Fight) mode = "Online Friendly Match" + (vs.empty() ? std::string() : " " + vs) + (o.rollback ? " (rollback)" : "");
+        if (ph == Phase::Fight) mode = "Online " + match + (vs.empty() ? std::string() : " " + vs) + (o.rollback ? " (rollback)" : "");
         else if (o.rollback) mode = "Online (rollback)";
         else mode = offline_mode(r);
         std::string ko;
@@ -380,10 +382,10 @@ inline Activity build(const JspPresenceRaw& r, const Online& o, const Track& t, 
         a.start = fight_s;
     } else {
         switch (ph) {
-        case Phase::Select: a.details = "Online character select"; a.state = vs.empty() ? "Friendly Match" : vs; break;
-        case Phase::After: a.details = "After the fight"; a.state = vs.empty() ? "Friendly Match" : vs; break;
-        case Phase::Hosting: a.details = "Hosting a Friendly Match"; a.state = "Waiting for an opponent"; break;
-        case Phase::Room: a.details = "In a Friendly Match room"; a.state = o.peer.empty() ? std::string() : "with " + o.peer; break;
+        case Phase::Select: a.details = "Online character select"; a.state = vs.empty() ? match : vs; break;
+        case Phase::After: a.details = "After the fight"; a.state = vs.empty() ? match : vs; break;
+        case Phase::Hosting: a.details = "Hosting a " + match; a.state = "Waiting for an opponent"; break;
+        case Phase::Room: a.details = "In a " + match + " room"; a.state = o.peer.empty() ? std::string() : "with " + o.peer; break;
         case Phase::Joining: a.details = "Joining a friend's room"; break;
         case Phase::OnlineMenu: a.details = "Online Battle menu"; break;
         default:
@@ -422,7 +424,8 @@ inline Activity build(const JspPresenceRaw& r, const Online& o, const Track& t, 
         // FIX (test15 review 4): only the room's owner offers Join. On the joiner's PC the room's mode is known only once the 1 vs 1 link is
         // confirmed (o.max is then 2); until then (or for good, if the link never comes up) a friend's Join could land as a third human in a
         // 1 vs 1 room. The owner knows its own room mode. Friends still join from the owner's profile.
-        if (a.size < a.max && o.owner) a.join = encode_secret(server, o.room);
+        // ENHANCEMENT (test15): no Join in a Rank Match room (a Discord join drives Friendly Match > Search, which never finds it)
+        if (a.size < a.max && o.owner && !o.ranked) a.join = encode_secret(server, o.room);
     }
     return a;
 }
