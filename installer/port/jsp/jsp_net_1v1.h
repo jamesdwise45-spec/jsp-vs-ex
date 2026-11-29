@@ -75,6 +75,7 @@ int jsp_online_1v1_applied(void);      // 1: this PC would build 1 vs 1 now (loc
 int jsp_online_1v1_block_start(void);  // 1: the host's "Go to battle" Cross must wait (not confirmed yet, a 1 vs 1 link still planning, or the cooldown)
 int jsp_online_1v1_block_kind(void);   // FIX (review 2, 1): 0 no block, 1 only the open link's own wait (both links open: the start check
                                        // catches a mismatch), 2 a hard block (the cooldown after a 1 vs 1 link closed, or a 1 vs 1 link still planning)
+int jsp_online_1v1_gate_live(void);    // FIX (review L3): 1 = in a native room with a 1 vs 1 link open or planned (the pre-plan block, the plan, an open link offering 1 vs 1)
 int jsp_online_1v1_role(void);         // 0 no 2-player native link, 1 host, 2 joiner
 int jsp_online_1v1_room_mode(void);    // the mode this PC offers as host (lane G / L's room tag): the open link's fixed offer, else JSP_ONLINE_MODE; 1 or 2
 int jsp_online_1v1_fight_mode(void);   // 1 = this PC would build 1 vs 1 now, 2 = 2 vs 2 (the default, also with no link)
@@ -372,7 +373,7 @@ struct BlockTimer {
 // before the other PC's answer started a 2 vs 2 (or a mismatch: host 2 vs 2, joiner 1 vs 1, refused by start_check). The run passed only because its
 // scripted Cross came 0.1 s after the answer. The gate now also takes the room scene's own update 0x00292090 (vtable 0x008808D0), seen every frame
 // in the room on both PCs in that run (0x00290FF4 is kept in case it runs in another flow). Cost: while a block holds, a Cross in the room's boxes
-// waits too (the Circle exemption still lets the Leave box through during the open link's own wait).
+// waits too (FIX review M1: no longer; jsp1::StartGate lets the Battle settings page and the Leave box through in every block).
 inline constexpr uint32_t kGateRoomScene = 0x00292090u, kGateMainPage = 0x00290FF4u;
 inline bool gate_page(uint32_t target) { return target == kGateRoomScene || target == kGateMainPage; }
 // The room scene also runs on the Friendly Match menu (before any room): the gate holds only while this PC is in a native room.
@@ -400,6 +401,86 @@ inline bool pre_block(const PreOpen& p)
 {
     return !p.link_open && p.phase_off && p.in_room && p.owner && p.want == 2 && p.link_allowed && !p.given_up && !p.one_given_up && p.offer == ONE;
 }
+
+// ---- FIX (test14 review M1): the start gate's decision on one port-0 pad read (the pad thread; jsp_net_native.cpp one_gate_pad runs it) ----
+// The gate's page is the whole room scene, so the room's boxes run under it too. While a block holds:
+//  - the Battle settings page (its own updates, jsps::kPageTg, ran in the last kBoxMs: short, so a "Go to battle" right after its Back is
+//    still held): its Cross passes and is no start attempt;
+//  - the Leave box (it opens with Circle on the room page): kind 1 (the open link's own wait) passes every Cross for kCircleMs after a Circle,
+//    as before; kind 2 (pre-plan, planning, cooldown) passes the next whole Cross press within kCircleMs, then holds again (the box's Yes; a
+//    No spends it too). A Circle on the Battle settings page (its Back) opens no Leave box and arms nothing;
+//  - any other Cross on the room page is held: a start attempt (held_new marks each new press, for the give-up's debounce).
+// A kind 2 that drops to 0 is still held for kBridgeMs: the hand-offs between the blocks leave one 100 ms tick with none (a rendezvous retry: the
+// failed link closes after native_poll set the pre-plan block for its tick), and a start in it would be a 2 vs 2 the host never chose.
+// Never holds forever: the blocks end (the answer, the give-up, the cooldown), and start_check still refuses a mismatched fight.
+inline constexpr uint64_t kPageMs = 500, kHudMs = 1500, kBoxMs = 120, kCircleMs = 10000, kBridgeMs = 300;
+inline constexpr uint16_t kPadCross = 0x4000u, kPadCircle = 0x2000u;
+// x ran in the last w ms before t; a clock stored on another thread after t was read counts as fresh (FIX review L2: no underflow)
+inline bool fresh(uint64_t x, uint64_t t, uint64_t w) { return x && (x > t || t - x < w); }
+class StartGate {
+public:
+    struct Out { uint16_t b = 0; bool held = false, held_new = false, passed_edge = false, box = false; };
+    // b: port 0's buttons after the filters behind; page_ms / hud_ms / settings_ms: when the room scene, the fight HUD, the Battle settings page last ran
+    Out step(uint16_t b, uint64_t t, bool running, int kind, uint64_t page_ms, uint64_t hud_ms, uint64_t settings_ms)
+    {
+        Out o; o.b = b;
+        const uint16_t edges = (uint16_t)(b & ~prev_), raw = (uint16_t)(b & ~raw_prev_);
+        prev_ = b; raw_prev_ = b;
+        if (running) { passing_ = false; return o; }
+        if (kind == 2) hard_ms_ = t;
+        else if (kind == 0 && fresh(hard_ms_, t, kBridgeMs)) kind = 2;
+        const bool settings = fresh(settings_ms, t, kBoxMs);
+        if ((raw & kPadCircle) && !settings) { circle_ms_ = t; armed_ = true; }
+        if (!(b & kPadCross)) { if (passing_ && pass_kind_ == 2) armed_ = false; passing_ = false; return o; }
+        if (!fresh(page_ms, t, kPageMs) || fresh(hud_ms, t, kHudMs) || kind == 0) { o.passed_edge = (edges & kPadCross) != 0; return o; }
+        const bool circle = armed_ && fresh(circle_ms_, t, kCircleMs);
+        if (passing_ || settings || circle) {   // a box's Cross: it passes whole (a press that started passing is never cut)
+            if (!passing_ && !settings) { passing_ = true; pass_kind_ = kind; }
+            o.box = true; o.passed_edge = (edges & kPadCross) != 0;
+            return o;
+        }
+        o.b = (uint16_t)(b & ~kPadCross);
+        prev_ = (uint16_t)(prev_ & ~kPadCross);   // a press held through the wait counts as new once it passes (the latch)
+        o.held = true; o.held_new = (raw & kPadCross) != 0;
+        return o;
+    }
+private:
+    uint16_t prev_ = 0, raw_prev_ = 0;
+    uint64_t circle_ms_ = 0, hard_ms_ = 0;
+    bool armed_ = false, passing_ = false;
+    int pass_kind_ = 0;
+};
+
+// ---- FIX (test14 review M1): the host's wait and its give-up (main thread, every 100 ms tick; jsp_net_game.cpp one_poll runs it) ----
+// wait: a block the give-up may end (the link's own wait, its planning, the pre-plan block; not the cooldown). held_ms: the last held Cross;
+// presses: the count of held new presses (monotonic). The give-up comes kGiveUpMs after the first held press of this wait, and only once a
+// second press was held too (a real start attempt: one stray Cross in a box the gate cannot see never ends 1 vs 1 for the room). A wait that
+// drops for less than kWaitGapMs (the pre-plan to planning hand-off, a rendezvous retry: one tick) keeps its clock.
+inline constexpr uint64_t kWaitGapMs = 1000;
+struct WaitWatch {
+    uint64_t since = 0, off_since = 0, first = 0;
+    uint32_t base = 0;
+    bool on = false;
+    void reset() { since = off_since = first = 0; base = 0; on = false; }
+    // true = give up now (and the watch is reset; only while wait). *recent: a press of this wait (or its gap) was held in the last 10 s (the notice).
+    bool step(bool wait, uint64_t held_ms, uint32_t presses, uint64_t now, bool* recent = nullptr)
+    {
+        if (recent) *recent = false;
+        if (!wait) {
+            if (on && !off_since) off_since = now;
+            if (on && now - off_since >= kWaitGapMs) reset();
+        } else {
+            off_since = 0;
+            if (!on) { on = true; since = now; base = presses; first = 0; }
+        }
+        if (!on) return false;
+        const uint32_t n = presses - base;
+        if (n >= 1 && !first) first = held_ms >= since && held_ms <= now ? held_ms : now;
+        if (recent) *recent = n >= 1 && held_ms && held_ms <= now && now - held_ms < 10000;
+        if (wait && n >= 2 && now - first >= kGiveUpMs) { reset(); return true; }
+        return false;
+    }
+};
 
 // ---- the pick pair: 1 vs 1 is always VERSUS (the host's pick decides jspk::agreed_mode) ----
 inline void force_versus(jspk::Pick* by_player) { by_player[0].mode = jspk::VERSUS; by_player[0].room = false; }

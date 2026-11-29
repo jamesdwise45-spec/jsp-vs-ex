@@ -643,54 +643,164 @@ static void test_field_gate()
     { PreOpen q = po; q.one_given_up = true; CHECK(!pre_block(q)); }            // this room plays 2 vs 2
     { PreOpen q = po; q.phase_off = false; CHECK(!pre_block(q)); }
 
-    // The field race: the joiner enters at 0; the link opens at `to` (settle 0.5 s + up to 1 s), its plan at `tp` (public server: 1-8 s), messages
-    // take 20-200 ms one way with 10% loss; the host presses Cross at any time in 0..12 s and again every 700 ms while it is held. The fight's mode
-    // on each PC: the host's latch at its passing Cross, the joiner's at its last room frame (0.3-1.5 s after the start reaches it).
-    // Old gate (its page never ran): every Cross passes. New gate: held while block_kind != 0 (no Circle in this sim).
+    // FIX (review M1, L2): the gate's decision on one pad read (jsp1::StartGate) and the give-up's clock (jsp1::WaitWatch)
+    {
+        CHECK(fresh(100, 100, 500) && fresh(150, 100, 500) && !fresh(0, 100, 500) && fresh(1, 400, 500) && !fresh(1, 600, 500));   // a newer clock is fresh: no underflow
+        const uint16_t X = kPadCross, O = kPadCircle;
+        StartGate g; StartGate::Out o;
+        o = g.step(X, 1000, false, 2, 1000, 0, 0); CHECK(o.held && o.held_new && !(o.b & X));                 // a start attempt in a hard block
+        o = g.step(X, 1016, false, 2, 1016, 0, 0); CHECK(o.held && !o.held_new);                             // still the same press
+        o = g.step(0, 1032, false, 2, 1032, 0, 0); CHECK(!o.held);
+        o = g.step(X, 1048, false, 2, 1048, 0, 1040); CHECK(!o.held && (o.b & X) && o.box && o.passed_edge); // the Battle settings page: passes
+        o = g.step(0, 1064, false, 2, 1064, 0, 1060);
+        o = g.step(O, 1080, false, 2, 1080, 0, 1070); o = g.step(0, 1096, false, 2, 1096, 0, 1070);           // its Back (Circle there): arms nothing
+        o = g.step(X, 2000, false, 2, 2000, 0, 1070); CHECK(o.held && o.held_new);
+        o = g.step(0, 2016, false, 2, 2016, 0, 0);
+        o = g.step(O, 3000, false, 2, 3000, 0, 0); o = g.step(0, 3016, false, 2, 3016, 0, 0);                 // Circle on the room page: the Leave box
+        o = g.step(X, 3400, false, 2, 3400, 0, 0); CHECK(!o.held && (o.b & X) && o.box && o.passed_edge);    // its Yes passes in a hard block too
+        o = g.step(X, 3416, false, 2, 3416, 0, 0); CHECK(!o.held && (o.b & X));                               // the whole press
+        o = g.step(0, 3432, false, 2, 3432, 0, 0);
+        o = g.step(X, 3600, false, 2, 3600, 0, 0); CHECK(o.held);                                             // kind 2: one press a Circle
+        o = g.step(0, 3616, false, 2, 3616, 0, 0);
+        o = g.step(O, 4000, false, 1, 4000, 0, 0); o = g.step(0, 4016, false, 1, 4016, 0, 0);
+        o = g.step(X, 4100, false, 1, 4100, 0, 0); CHECK(!o.held); o = g.step(0, 4116, false, 1, 4116, 0, 0);
+        o = g.step(X, 4200, false, 1, 4200, 0, 0); CHECK(!o.held); o = g.step(0, 4216, false, 1, 4216, 0, 0);   // kind 1: the 10 s window, as before
+        o = g.step(X, 14100, false, 1, 14100, 0, 0); CHECK(o.held); o = g.step(0, 14116, false, 1, 14116, 0, 0);
+        o = g.step(X, 15000, false, 0, 15000, 0, 0); CHECK(!o.held && o.passed_edge && !o.box);               // no block: the start passes
+        o = g.step(0, 15016, false, 0, 15016, 0, 0);
+        o = g.step(X, 16000, false, 2, 15000, 0, 0); CHECK(!o.held); o = g.step(0, 16016, false, 2, 15000, 0, 0);   // not on the room page
+        o = g.step(X, 17000, false, 2, 17000, 16500, 0); CHECK(!o.held); o = g.step(0, 17016, false, 2, 17016, 16500, 0);   // a fight on screen
+        o = g.step(X, 18000, false, 2, 18010, 0, 0); CHECK(o.held);                                           // a newer page clock counts
+        o = g.step(X, 18016, true, 2, 18016, 0, 0); CHECK(!o.held && (o.b & X));                              // a running rollback match: never
+        // the give-up: from a real start attempt only, its clock kept across a one-tick drop
+        WaitWatch w; bool rec = false;
+        CHECK(!w.step(true, 0, 0, 0, &rec) && !rec);
+        CHECK(!w.step(true, 100, 1, 100, &rec) && rec);                                    // one held press: the notice, no give-up yet
+        bool gave = false;
+        for (uint64_t t = 200; t <= 40000; t += 100) gave = gave || w.step(true, 100, 1, t);
+        CHECK(!gave);                                                                      // one stray Cross never ends 1 vs 1 for the room
+        WaitWatch w2; uint64_t gave_at = 0;
+        for (uint64_t t = 0; t <= 30000 && !gave_at; t += 100) {
+            const uint32_t n = t >= 800 ? 2 : t >= 100 ? 1 : 0;
+            const bool wait = t != 4000;                                                   // the pre-plan to planning hand-off: one tick
+            if (w2.step(wait, n >= 2 ? 800 : n ? 100 : 0, n, t)) gave_at = t;
+        }
+        CHECK(gave_at == 15100);                                                           // 15 s from the first held press, the gap kept the clock
+        WaitWatch w3; uint64_t g3 = 0;
+        for (uint64_t t = 0; t <= 40000 && !g3; t += 100) {
+            const uint32_t n = t >= 3000 ? 6 : t >= 2700 ? 5 : t >= 1600 ? 4 : t >= 100 ? 1 : 0;
+            const bool wait = t < 1000 || t >= 2500;                                       // a real end of the wait (1.5 s): the clock starts again
+            if (w3.step(wait, t >= 3000 ? 3000 : t >= 2700 ? 2700 : t >= 1600 ? 1600 : 100, n, t)) g3 = t;
+        }
+        CHECK(g3 == 17700);                                                                // from the new wait's first held press (2.7 s), not the old one's
+    }
+
+    // The field race through the glue's pieces: the joiner enters at 0; native_poll's 100 ms tick runs one_poll (jsp1::WaitWatch, the give-up),
+    // then the pre-plan block (jsp1::pre_block), then the link's open at `to` (the plan block) and its plan at `tp` (public server: 1-8 s); messages
+    // take 20-200 ms one way with 10% loss; the pad is read every 16 ms through jsp1::StartGate. The host presses Cross (100 ms) at tc and again
+    // every 700 ms until a press reaches the game. The fight's mode on each PC: the host's at its passing Cross, the joiner's at its last room frame.
+    // Scenarios (it % 6): 0 plain; 1 the host first works on Battle settings (3 Crosses there, then its Back); 2 the first rendezvous fails and is
+    // tried again 5 s later (the one-tick drop of the wait); 3 the host leaves the room (Circle, then the Leave box's Cross) while the link is still
+    // planning; 4 the joiner's answers never arrive (the give-up with a link, then the cooldown); 5 no link is ever planned (the pre-plan give-up).
     std::mt19937 rng(14);
-    int old_bad = 0, new_bad = 0, new_one = 0, runs = 0;
+    int old_bad = 0, old_n = 0, new_bad = 0, runs = 0, sc_n[6] = {}, sc_one[6] = {}, sc_gave[6] = {}, left_ok = 0, box_counted = 0;
+    const uint64_t kNever = ~0ull >> 1;
     for (int it = 0; it < 4000; it++) {
-        const uint64_t to = 500 + rng() % 1000, tp = to + 1000 + rng() % 7000, tc = rng() % 12000;
-        const uint64_t d = 20 + rng() % 180, lastf = 300 + rng() % 1200;
-        for (int gate = 0; gate < 2; gate++) {
-            ModeLink H, J; bool hopen = false, jopen = false;
+        const int sc = it % 6;
+        const uint64_t to = sc == 5 ? kNever : 500 + rng() % 1000, tp0 = to == kNever ? kNever : to + 1000 + rng() % 7000;
+        const uint64_t d = 20 + rng() % 180, lastf = 300 + rng() % 1200, ts = rng() % 4000, sdur = 1500 + rng() % 1500, tretry = 1000 + rng() % 2000;
+        const uint64_t tc = sc == 1 ? ts + sdur + 200 + rng() % 4000 : rng() % 12000;
+        const uint64_t tl = sc == 3 ? 200 + rng() % (tp0 - 700) : 0, tlx = tl + 300 + rng() % 500;
+        for (int gate = sc == 0 ? 0 : 1; gate < 2; gate++) {
+            ModeLink H, J; bool hopen = false, jopen = false, link = false, plan = false, pre = false, one_gu = false, failed_once = false, gave = false;
+            uint64_t tp = tp0, retry_at = 0, held_ms = 0, settings_ms = 0; uint32_t presses = 0;
+            StartGate sg; WaitWatch ww;
             std::deque<std::pair<uint64_t, Msg>> toj, toh;
             std::mt19937 loss(it * 2 + gate);
-            uint64_t pass = 0; uint64_t next_try = tc;
-            for (uint64_t t = 0; t < 30000 && !pass; t += 10) {
-                if (!hopen && t >= tp) { H.open(0x77, true, true, t); H.set_choice(ONE); hopen = true; }
-                if (!jopen && t >= tp) { J.open(0x77, false, true, t); jopen = true; }
+            uint64_t pass = 0; bool left = false, left_fast = false;
+            uint64_t next_press = tc;
+            for (uint64_t t = 0; t < 60000 && !pass && !left; t += 4) {
                 Msg m;
                 if (hopen && H.take(t, &m) && loss() % 10) toj.push_back({ t + d, m });
-                if (jopen && J.take(t, &m) && loss() % 10) toh.push_back({ t + d, m });
-                while (!toj.empty() && toj.front().first <= t) { J.receive(toj.front().second, t); toj.pop_front(); }
-                while (!toh.empty() && toh.front().first <= t) { H.receive(toh.front().second, t); toh.pop_front(); }
-                if (t >= next_try) {
-                    const bool plan_block = t >= to && !hopen, pre = t < to;
-                    const int k = block_kind(true, plan_block, pre, false, hopen && H.link_block(t));
-                    if (gate == 0 || k == 0) pass = t; else next_try = t + 700;
+                if (jopen && J.take(t, &m) && loss() % 10 && sc != 4) toh.push_back({ t + d, m });
+                while (!toj.empty() && toj.front().first <= t) { if (jopen) J.receive(toj.front().second, t); toj.pop_front(); }
+                while (!toh.empty() && toh.front().first <= t) { if (hopen) H.receive(toh.front().second, t); toh.pop_front(); }
+                if (t % 100 == 0) {   // native_poll
+                    const bool wait = (hopen && H.link_block(t)) || plan || pre;
+                    if (gate && ww.step(wait, held_ms, presses, t)) {
+                        gave = true;
+                        if (link) { H.close(t); J.close(t); hopen = jopen = false; link = plan = false; toj.clear(); toh.clear(); }
+                        else pre = false;
+                        one_gu = true;
+                    }
+                    PreOpen po; po.link_open = link; po.in_room = true; po.owner = true; po.want = 2; po.one_given_up = one_gu; po.offer = ONE;
+                    pre = pre_block(po);
+                    if (!link && !one_gu && !failed_once && t >= to) { link = true; plan = true; }   // native_open: conn_open sets the plan block
+                    if (retry_at && t >= retry_at) { retry_at = 0; if (!one_gu) { link = true; plan = true; tp = t + tretry; } }   // native_maintain's retry
+                    if (link && plan && t >= tp) {
+                        if (sc == 2 && !failed_once) { failed_once = true; link = plan = false; retry_at = t + 5000; }   // the rendezvous failed
+                        else { H.open(0x77, true, true, t); H.set_choice(ONE); J.open(0x77, false, true, t); hopen = jopen = true; plan = false; }
+                    }
                 }
+                if (t % 16) continue;   // the pad read
+                uint16_t b = 0;
+                const bool on_settings = sc == 1 && t >= ts && t < ts + sdur;
+                if (on_settings) {
+                    settings_ms = t;
+                    for (uint64_t k = 300; k <= 1100; k += 400) if (t >= ts + k && t < ts + k + 100) b |= kPadCross;
+                    if (t >= ts + sdur - 64) b |= kPadCircle;   // its Back
+                } else if (sc == 3) {
+                    if (t >= tl && t < tl + 100) b |= kPadCircle;
+                    if (t >= tlx && t < tlx + 100) b |= kPadCross;
+                } else {
+                    while (t >= next_press + 100) next_press += 700;
+                    if (t >= next_press) b |= kPadCross;
+                }
+                if (gate == 0) {   // the old gate: its page never ran, every Cross passes
+                    if (b & kPadCross) pass = t;
+                    continue;
+                }
+                const int kind = block_kind(true, plan, pre, t < H.cool_until(), hopen && H.link_block(t));
+                const uint32_t before = presses;
+                const StartGate::Out o = sg.step(b, t, false, kind, t, 0, settings_ms);
+                if (o.held) { held_ms = t; if (o.held_new) presses++; }
+                if (on_settings && presses != before) box_counted++;
+                if (!(o.b & kPadCross) || !o.passed_edge) continue;
+                if (on_settings) continue;                       // a Battle settings Cross: never a start
+                if (sc == 3) { left = true; left_fast = t < tlx + 16 && (o.box || kind == 0); continue; }
+                pass = t;
             }
+            if (gate == 0) {
+                if (!pass) continue;
+                old_n++;
+                old_bad += (hopen ? H.applied(pass) : TWO) != ONE;   // a host start before the answer is not 1 vs 1 here
+                continue;
+            }
+            if (left) { runs++; sc_n[sc]++; left_ok += left_fast && !gave; continue; }
             if (!pass) continue;
-            const Mode hm = hopen ? H.applied(pass) : TWO;
+            const Mode hm = H.applied(pass);
             const uint64_t jt = pass + d + lastf;
-            Mode jm = TWO;
-            // the joiner's view at its last room frame: replay the deliveries up to then (offers keep coming every kResendMs)
             for (uint64_t t = pass; t <= jt; t += 10) {
                 Msg m;
                 if (hopen && H.take(t, &m)) toj.push_back({ t + d, m });
-                while (!toj.empty() && toj.front().first <= t) { J.receive(toj.front().second, t); toj.pop_front(); }
+                while (!toj.empty() && toj.front().first <= t) { if (jopen) J.receive(toj.front().second, t); toj.pop_front(); }
                 if (jopen) J.take(t, &m);
             }
-            if (jopen) jm = J.applied(jt);
-            const bool bad = hm != jm || hm != ONE;
-            if (gate == 0) old_bad += bad; else { new_bad += hm != jm; new_one += hm == ONE && jm == ONE; runs++; }
+            const Mode jm = J.applied(jt);
+            new_bad += hm != jm;
+            runs++; sc_n[sc]++; sc_one[sc] += hm == ONE && jm == ONE; sc_gave[sc] += gave;
         }
     }
-    std::printf("  field race: old gate %d of 4000 fights not 1 vs 1 on both PCs; new gate %d mismatches, %d of %d fights 1 vs 1 on both\n", old_bad, new_bad, new_one, runs);
-    CHECK(old_bad > 1000);          // the field symptom: most human starts came before the answer
-    CHECK(new_bad == 0);            // the new gate: the same mode on both PCs
-    CHECK(new_one == runs);         // and it is the offered 1 vs 1
+    std::printf("  field race: old gate %d of %d plain starts not 1 vs 1; new gate %d runs, %d mismatches; 1 vs 1 by scenario %d/%d %d/%d %d/%d (gave %d), left %d/%d, gave %d/%d %d/%d\n",
+                old_bad, old_n, runs, new_bad, sc_one[0], sc_n[0], sc_one[1], sc_n[1], sc_one[2], sc_n[2], sc_gave[2], left_ok, sc_n[3], sc_gave[4], sc_n[4], sc_gave[5], sc_n[5]);
+    CHECK(runs == 4000);                           // every run ended in a start or a leave: no soft lock hides behind a skipped run
+    CHECK(old_n > 0 && old_bad * 4 > old_n);       // the field symptom: many human starts came before the answer
+    CHECK(new_bad == 0);                           // the new gate: the same mode on both PCs, in every scenario
+    CHECK(sc_one[0] == sc_n[0] && sc_gave[0] == 0);
+    CHECK(sc_one[1] == sc_n[1] && sc_gave[1] == 0 && box_counted == 0);   // Battle settings' Crosses pass, never count, and its Back arms no Leave pass
+    CHECK(sc_one[2] + sc_gave[2] == sc_n[2] && sc_one[2] * 2 > sc_n[2]);   // a retry: 1 vs 1, or the give-up 15 s after the first press (not restarted)
+    CHECK(left_ok == sc_n[3]);                     // the Leave box's Cross passes at once in the pre-plan and planning blocks
+    CHECK(sc_gave[4] == sc_n[4] && sc_one[4] == 0 && sc_gave[5] == sc_n[5] && sc_one[5] == 0);   // no answer / no link: the give-up frees the start
 }
 
 int main()
