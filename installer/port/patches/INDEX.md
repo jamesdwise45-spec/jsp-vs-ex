@@ -190,6 +190,8 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 7960 | experiment | Patch 7960 (port, online): a switch that refuses score uploads, so a rollback fight in Ranked Match can never report a result from a predicted frame. | sceNpScore.c | record |  | J-Stars |
 | 7980 | experiment | Patch 7980 (J-Stars, fix, PS3_FIBER_STALE_GUARD=0 turns it off): cellFiber never resumes a fiber after a host thread it ran on has ended. | cellFiber.c, cellFiber.h, test_fiber_stale_thread.c | host_slot, host_slot_end, stale_guard_on, ps3_fiber_stale_ended, cellFiberPpuRunFibers | PS3_FIBER_STALE_GUARD | J-Stars |
 | 7999 | anchor | end of the hdtex range 7990-7999: its rows go above this line |  |  |  | - |
+| 8001 | fix | a filtered downsample to the window instead of the DXGI stretch, and a swap chain that follows the window (DOWNSAMPLE). | rsx_d3d12_backend.c | waitable_sc_n, init_d3d12, rsx_d3d12_backend_init, rsx_d3d12_backend_shutdown | DOWNSAMPLE | J-Stars |
+| 8002 | fix | Patch 8002 (after 8001): FXK_LOG=1, a diagnostic that lists the fixed-resolution sampling constants of the effect passes. | rsx_d3d12_backend.c | __attribute__ | FXK_LOG | J-Stars |
 | 8009 | anchor | end of the gfx-renderer range 8001-8009: its rows go above this line |  |  |  | - |
 | 8019 | anchor | end of the gfx-cel range 8011-8019: its rows go above this line |  |  |  | - |
 | 8029 | anchor | end of the gfx-fx range 8021-8029: its rows go above this line |  |  |  | - |
