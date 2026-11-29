@@ -666,10 +666,10 @@ inline const char* stopped_text(int mode_saved)
          : mode_saved == 2 ? "Stopped. Room mode 2 VS 2 was saved; nothing was opened."
          : "Stopped. Nothing was opened.";
 }
-inline const char* rank_sub(bool rb) { return rb ? "1 vs 1 and 2 vs 2." : "The game's netcode."; }
+inline const char* rank_sub(bool rb) { return rb ? "Played on rollback." : "The game's netcode."; }
 inline const char* rank_help(bool rb)
 {
-    return rb ? "Opens the game's Rank Match, played with rollback. 1 vs 1 and 2 vs 2. Everyone needs test15."
+    return rb ? "Opens the game's Rank Match, played with rollback. Everyone in the match needs test15."
               : "Opens the game's Rank Match. It uses the game's own netcode, not rollback.";
 }
 

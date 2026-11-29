@@ -456,8 +456,8 @@ static void test_flow_quick()
             for (const std::string* s2 : { &r.sub, &v.help })
                 for (const char* p : { "re-psn", "JSP_", "3 vs 3", "3v3" }) CHECK(s2->find(p) == std::string::npos);
             if (on) {
-                CHECK(r.chips.size() == 1 && r.chips[0].text == "ROLLBACK" && r.sub == "1 vs 1 and 2 vs 2.");
-                CHECK(v.help == "Opens the game's Rank Match, played with rollback. 1 vs 1 and 2 vs 2. Everyone needs test15.");
+                CHECK(r.chips.size() == 1 && r.chips[0].text == "ROLLBACK" && r.sub == "Played on rollback.");
+                CHECK(v.help == "Opens the game's Rank Match, played with rollback. Everyone in the match needs test15.");
                 CHECK(v.help.find("netcode") == std::string::npos && r.sub.find("netcode") == std::string::npos);
             } else {
                 CHECK(r.chips.empty() && r.sub == "The game's netcode.");
