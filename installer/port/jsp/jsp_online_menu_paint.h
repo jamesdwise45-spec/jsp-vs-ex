@@ -721,7 +721,7 @@ public:
             if (on) heavy(r.label, text_x(L, b), b, kSetLabel, F_FLAT, { 14, 12, 10 }); else heavy(r.label, text_x(L, b), b, kSetLabel, F_OFFWHITE, kOff, true);
             if (r.value.empty() && !(on && v.picking)) continue;
             const float vx = set_value_right(b);
-            const Rgba col = on ? kInkC : Rgba{ 236, 236, 240 };
+            const Rgba col = r.off ? Rgba{ 122, 122, 130 } : on ? kInkC : Rgba{ 236, 236, 240 };   // FIX (test15 review 6): a greyed row
             const float lw = heavy_w(r.label, kSetLabel);
             const float maxw = vx - (text_x(L, b) + lw + 48) - (r.cycles ? 40 : 0);
             const std::string val = on && v.picking ? r.value : fit(r.value, kSetValueCap, maxw);

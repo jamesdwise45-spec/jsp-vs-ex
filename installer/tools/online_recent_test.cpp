@@ -3,7 +3,9 @@
 // hash, 16 bits only for an IP server, a sweep of nearby addresses finds many candidates), the file round trip (bad lines skipped, a hand edit
 // cannot smuggle an address), a safe save (a failed save keeps the old file and leaves no .tmp), the invite key. No game; files in argv[1].
 #include "../port/jsp/jsp_online_recent.h"
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <set>
 #include <string>
 #ifdef _WIN32
@@ -182,7 +184,26 @@ int main(int argc, char** argv)
         CHECK(!w.tick(false, 42000, "", 0, Mode::Unknown).due);   // once
         w.tick(true, 50000, "Ann", 51, Mode::M2v2); CHECK(!w.tick(false, 50000 + kMinMatchMs - 1, "", 0, Mode::Unknown).due);   // a failed start
         w.tick(true, 90000, "", 0, Mode::Unknown); CHECK(!w.tick(false, 200000, "", 0, Mode::Unknown).due);   // no name ever seen
-        w.tick(true, 300000, "Cy", 0, Mode::Unknown); CHECK(w.tick(false, 340000, "", 0, Mode::Unknown).peer == "Cy");   // a new match forgets the old name
+        w.tick(true, 300000, "Cy", 0, Mode::M1v1); CHECK(w.tick(false, 340000, "", 0, Mode::Unknown).peer == "Cy");   // a new match forgets the old name
+        // FIX (test15 review 7): the room view's first other member may be the teammate in 2 vs 2: only 1 vs 1 matches are recorded
+        w.tick(true, 400000, "Mate", 60, Mode::M2v2); CHECK(!w.tick(false, 460000, "", 0, Mode::Unknown).due);
+        w.tick(true, 500000, "Who", 61, Mode::Unknown); CHECK(!w.tick(false, 560000, "", 0, Mode::Unknown).due);   // mode never known: none
+    }
+    {   // FIX (test15 review 7): a save removes old "<file>.tmp<pid>" files a crash left behind; never its own, a young one or another name
+        namespace fs = std::filesystem;
+        const std::string dir = std::string(argc > 1 ? argv[1] : ".") + "/stale";
+        make_dir(dir.c_str());
+        const std::string path = dir + "/" + kFileName;
+        auto touch = [](const std::string& p) { std::FILE* f = std::fopen(p.c_str(), "wb"); if (f) { std::fputs("x", f); std::fclose(f); } };
+        const std::string old1 = path + ".tmp4242", young = path + ".tmp4343", other = path + ".tmpx1", own = RecentStore::tmp_path(path), keep = dir + "/notes.tmp4242";
+        for (const std::string& p : { old1, young, other, own, keep }) touch(p);
+        const fs::file_time_type past = fs::file_time_type::clock::now() - std::chrono::hours(1);
+        for (const std::string& p : { old1, other, own, keep }) fs::last_write_time(p, past);
+        CHECK(clean_stale_tmp(path) == 1 && !exists(old1) && exists(young) && exists(other) && exists(own) && exists(keep));
+        fs::last_write_time(young, past);
+        CHECK(record_opponent(path, 3, Record{ true, "Ann", Mode::M1v1, 7 }, "s.org", "Me", 5) && !exists(young) && exists(path));
+        CHECK(!exists(own));   // this process's own .tmp was replaced into the file by the save
+        std::error_code ec; fs::remove_all(dir, ec);
     }
     if (fails) { std::printf("%d failure(s)\n", fails); return 1; }
     std::printf("online_recent_test: all passed\n");

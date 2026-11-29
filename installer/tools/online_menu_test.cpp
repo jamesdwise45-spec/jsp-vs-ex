@@ -331,7 +331,13 @@ static void test_flow_hub()
     press(f, B_RIGHT, now); CHECK(f.zone == Z_SIDE && f.recent_sel == 0);
     press(f, B_DOWN, now); press(f, B_DOWN, now); CHECK(f.recent_sel == 1);
     { const PageView v = f.view(1920, 1080); CHECK(v.recent_on && v.recent.size() == 2 && v.recent_focus == 1 && v.tile_focus == -1); }
-    press(f, B_SQUARE, now); CHECK(has(acts(f), Go::Create));
+    press(f, B_SQUARE, now);
+    {   // FIX (test15 review 9): the "tell NAME" hint rides on the hand-off, so the notice that replaces the page's message shows it
+        const auto a = acts(f); CHECK(a.size() == 1 && a[0].go == Go::Create && a[0].hint == "Tell nathost to pick your room in Rooms.");
+        const std::string n = handoff_notice(a[0]); CHECK(n == "Tell nathost to pick your room in Rooms. Circle stops it." && n.size() <= 70);
+        Action plain; plain.go = Go::Create; CHECK(handoff_notice(plain).find("Opening Friendly Match") == 0);
+        CHECK(kHintNoticeMs > 1200 && std::string(kDriveStripStop) == "Circle: Stop");
+    }
     press(f, B_LEFT, now); CHECK(f.zone == Z_MAIN && f.tile == T_RANKED);
     // idle: 180 s without input leaves; 0 = never
     f.take(); f.last_input = now;
@@ -397,6 +403,24 @@ static void test_flow_quick()
         CHECK(quick_play(u, 0, kQuickWaitMs + 1, &pick) == QP::GameSearch);
         jor::RoomList E(c2); E.requested(0); E.failed("no answer from the server");
         CHECK(quick_play(snap_with(E, 0), 0, kQuickFallbackMs, &pick) == QP::Error);
+    }
+    {   // FIX (test15 review 5): only full rooms listed (the list already drops cur >= max; a tagged 1 vs 1 room with 2 still shows 4 places):
+        // no hand-off to the game's search (it finds nothing); wait, then No open room
+        jor::Context c3; c3.own_build = kBuild; jor::RoomList F(c3); jor::WirePage w; w.total = 3;
+        w.rooms = { wroom(40, "Duo", 2, 4, "1v1", "x", 0x11111111u), wroom(41, "Duo2", 2, 4, "1v1", "y", 0x11111111u), wroom(43, "Full4", 4, 4, nullptr, nullptr) };
+        F.requested(0); F.apply(w, 0, 0);
+        Snap fs = snap_with(F, 0);
+        CHECK(!fs.list.rooms(jor::Tab::All).empty() && !has_open_room(fs.list.rooms(jor::Tab::All)));
+        CHECK(quick_play(fs, 0, kQuickFallbackMs, &pick) == QP::Wait && quick_play(fs, 0, kQuickWaitMs, &pick) == QP::NoRoom);
+        // one free place among them: the game's search after kQuickFallbackMs, as before
+        w.rooms.push_back(wroom(42, "Open", 3, 4, nullptr, nullptr)); w.total = 4;
+        jor::RoomList G(c3); G.requested(0); G.apply(w, 0, 0);
+        CHECK(quick_play(snap_with(G, 0), 0, kQuickFallbackMs, &pick) == QP::GameSearch);
+        // the rule: members < max; a tagged 1 vs 1 room is full with 2 even when the game's room shows 4 places
+        jor::RoomEntry e; e.members = 2; e.max = 4; CHECK(room_open(e));
+        e.mode = jor::Mode::M1v1; CHECK(!room_open(e));
+        e.members = 1; CHECK(room_open(e));
+        e.mode = jor::Mode::Unknown; e.members = 4; CHECK(!room_open(e));
     }
     {   // FIX (text review): Join with Code greyed ("Coming later") by default; the hub's player text has no server jargon and no switch names
         uint64_t t0 = 70000; Flow h; h.update(snap_with(rooms_r3(t0), t0)); h.open_hub(t0); h.feed(0, t0);
@@ -598,11 +622,14 @@ static int chip_kind(const PageView& v, const char* name)
 }
 // FIX (test14 tester logs): the Discord row as the presence sees it (jdp::choose_app_id): with only the build's offered service it reads Off
 // until the player turns it On, which writes JSP_DISCORD=1 (the opt-in jsp_discord.cpp takes); with JSP_DISCORD_APP_ID set it is as before.
+// FIX (test15 review 6): with only the service's application the row's key is JSP_DISCORD_SERVICE (a JSP_DISCORD=1 test14 wrote is no opt-in);
+// with no application at all the row is greyed and writes nothing.
 static void test_discord_row()
 {
-    CHECK(discord_row_on(nullptr, 1) && discord_row_on("1", 1) && !discord_row_on("0", 1));
-    CHECK(!discord_row_on(nullptr, 2) && discord_row_on("1", 2) && !discord_row_on("yes", 2) && !discord_row_on("0", 2));
-    CHECK(!discord_row_on(nullptr, 0) && !discord_row_on("1", 0));
+    CHECK(discord_row_on(nullptr, 1, nullptr) && discord_row_on("1", 1, nullptr) && !discord_row_on("0", 1, nullptr));
+    CHECK(!discord_row_on(nullptr, 2, nullptr) && !discord_row_on("1", 2, nullptr) && discord_row_on(nullptr, 2, "1") && discord_row_on("1", 2, "1"));
+    CHECK(!discord_row_on(nullptr, 2, "yes") && !discord_row_on("0", 2, "1") && !discord_row_on(nullptr, 2, "0"));
+    CHECK(!discord_row_on(nullptr, 0, nullptr) && !discord_row_on("1", 0, "1"));
     auto to_row = [](Flow& f, uint64_t& now) {
         press(f, B_L1, now); press(f, B_R1, now); press(f, B_R1, now);
         CHECK(f.screen == S_SETTINGS && f.set.tab == ST_DISCORD);
@@ -617,11 +644,25 @@ static void test_discord_row()
         CHECK(f.set.value(SR_DISCORD) == "Off");   // was "On" while every start logged "Rich Presence off"
         press(f, B_CROSS, now); CHECK(f.set.value(SR_DISCORD) == "On");
         press(f, B_CIRCLE, now);
-        CHECKF(io.text.find("JSP_DISCORD=1\n") != std::string::npos && f.screen == S_HUB, "screen %d dlg %d msg %s text [%s]", int(f.screen), int(f.dlg), f.set.msg.c_str(), io.text.c_str());
+        CHECKF(io.text.find("JSP_DISCORD_SERVICE=1\n") != std::string::npos && io.text.find("JSP_DISCORD=") == std::string::npos && f.screen == S_HUB,
+               "screen %d dlg %d msg %s text [%s]", int(f.screen), int(f.dlg), f.set.msg.c_str(), io.text.c_str());
         to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "On");   // read back as On
         press(f, B_SQUARE, now); press(f, B_LEFT, now); press(f, B_CROSS, now);   // Restore defaults: as installed (Off), never an opt-in
         CHECK(f.set.value(SR_DISCORD) == "Off");
-        press(f, B_CIRCLE, now); CHECK(io.text.find("JSP_DISCORD=0\n") != std::string::npos);
+        press(f, B_CIRCLE, now); CHECK(io.text.find("JSP_DISCORD_SERVICE=0\n") != std::string::npos);
+    }
+    {   // test14's dormant JSP_DISCORD=1 (its Restore wrote it): the service's row reads Off, and leaving writes nothing
+        FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_DISCORD=1\n";
+        Flow f; f.code_on = true; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 2; f.update(s); f.open_hub(now); f.feed(0, now);
+        to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "Off");
+        press(f, B_CIRCLE, now); CHECK(io.saves == 0);
+    }
+    {   // the player's JSP_DISCORD=0 and the service: On writes the opt-in and lifts the 0 (else nothing would change)
+        FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_DISCORD=0\n";
+        Flow f; f.code_on = true; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 2; f.update(s); f.open_hub(now); f.feed(0, now);
+        to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "Off");
+        press(f, B_CROSS, now); press(f, B_CIRCLE, now);
+        CHECK(io.text.find("JSP_DISCORD_SERVICE=1\n") != std::string::npos && io.text.find("JSP_DISCORD=1\n") != std::string::npos && io.text.find("JSP_DISCORD=0") == std::string::npos);
     }
     {   // JSP_DISCORD_APP_ID set (a fresh install's "Use <service>" click): no line reads On, and leaving writes nothing (as before)
         FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\nJSP_DISCORD_APP_ID=1573573702514384977\n";
@@ -629,11 +670,18 @@ static void test_discord_row()
         to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "On");
         press(f, B_CIRCLE, now); CHECK(io.saves == 0 && io.text.find("JSP_DISCORD=") == std::string::npos);
     }
-    {   // no application anywhere: Off even with JSP_DISCORD=1
+    {   // no application anywhere: Off even with JSP_DISCORD=1; FIX (test15 review 6): greyed, Cross / Left / Right change nothing, nothing is written
         FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_DISCORD=1\n";
         Flow f; f.code_on = true; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 0; f.update(s); f.open_hub(now); f.feed(0, now);
-        to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "Off");
-        press(f, B_CIRCLE, now);
+        to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "Off" && f.set.row_off(SR_DISCORD) && !f.set.cycles(SR_DISCORD));
+        press(f, B_CROSS, now); press(f, B_RIGHT, now); press(f, B_LEFT, now); CHECK(f.set.value(SR_DISCORD) == "Off" && f.set.msg == kDiscordNoAppText);
+        { const PageView v = f.view(1920, 1080); bool off = false; for (const RowV& r : v.rows) if (r.label == "Discord status") off = r.off; CHECK(off); }
+        press(f, B_CIRCLE, now); CHECK(io.saves == 0 && io.text == "JSP_DISCORD=1\n");
+    }
+    {   // a fresh install (no line, no application): the same, and leaving writes nothing
+        FakeBackend be; be.m = 0; FakeIO io; io.text = "";
+        Flow f; f.code_on = true; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 0; f.update(s); f.open_hub(now); f.feed(0, now);
+        to_row(f, now); press(f, B_CROSS, now); press(f, B_CIRCLE, now); CHECK(io.saves == 0 && io.text.empty());
     }
 }
 static void test_room_mode()

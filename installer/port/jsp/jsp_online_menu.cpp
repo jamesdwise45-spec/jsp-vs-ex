@@ -80,6 +80,7 @@ bool mp_on(); int mp_page_now(); bool mp_busy();            // feat_menu_pages.c
 extern "C" __attribute__((weak)) int jsp_native_nav_start(const char* script);
 extern "C" __attribute__((weak)) int jsp_native_nav_busy(void);
 extern "C" __attribute__((weak)) void jsp_native_nav_pad(uint16_t* b, uint16_t* lx, uint16_t* ly);
+extern "C" __attribute__((weak)) void jsp_native_nav_blank(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);   // FIX (test15 review 3): ports 1-3 during a drive
 extern "C" __attribute__((weak)) int jsp_discord_join_room(uint64_t room);
 extern "C" __attribute__((weak)) int jsp_online_1v1_room_mode(void);
 extern "C" __attribute__((weak)) int jsp_native_1v1_on(void);              // jsp_net_native.cpp: JSP_ONLINE_1V1 not 0 (read at start)
@@ -150,6 +151,8 @@ struct Shared {
     std::atomic<bool> held{ false };    // this file holds the overlay layer
     std::atomic<bool> shown{ false };   // the page was published since it opened (input counts from then on)
     std::atomic<bool> art_ready{ false };
+    std::atomic<bool> strip{ false };      // FIX (test15 review 1): a menu drive runs with no page open: the "Circle: Stop" band is wanted
+    std::mutex recent_mu;                  // FIX (test15 review 7): one Recent save at a time (here: never destroyed while a save thread holds it)
     std::atomic<bool> hub_open{ false };   // FIX (test14): the hub (not the settings page alone from Port Settings) is open: Discord says "Online Battle menu"
     std::shared_ptr<const jponl::OnlineArt> oart; const jpart::Art* part = nullptr; jpui::Jmf jmf;   // set once by the loader (art_ready)
     std::atomic<const jpart::Art*> part_pub{ nullptr };   // the after-match art for jsp_net_game.cpp (shared, never freed)
@@ -229,6 +232,23 @@ void publish(int cw, int ch, const std::vector<uint8_t>& pic, const jomb::Rect& 
     jsp_overlay_end();
     if (real) S.shown = true;
 }
+// FIX (test15 review 1): while a menu drive runs (the page closed for it), a band at the bottom of the screen says so and that Circle stops it,
+// for as long as it runs (it was only in the hub's 1.2 s notice before the drive). The game's colours, as the main menu's notice band.
+void draw_strip()
+{
+    std::lock_guard<std::mutex> lk(S.ov_mu);
+    if (S.exiting || S.view_open) return;
+    S.held = true;
+    if (!jsp_overlay_begin(1280, 720)) return;
+    const char* t1 = jomb::kDriveStripText;
+    const char* t2 = jomb::kDriveStripStop;
+    const float sc = 0.75f, w2 = jsp_overlay_text_width(t2, sc);
+    jsp_overlay_fill_rect(0, 640, 1280, 56, JSP_RGBA(16, 20, 40, 225));
+    jsp_overlay_fill_rect(0, 636, 1280, 4, JSP_RGBA(240, 190, 30, 255));
+    jsp_overlay_text_style(40, 654, t1, sc, JSP_RGBA(255, 255, 255, 255), 0);
+    jsp_overlay_text_style(1240 - (w2 > 0 ? w2 : 180), 654, t2, sc, JSP_RGBA(255, 214, 72, 255), 0);
+    jsp_overlay_end();
+}
 void worker()
 {
     below_normal();
@@ -241,17 +261,23 @@ void worker()
     int cw = 0, ch = 0, phase = 0;
     jomb::Rect br;
     uint64_t last_step = 0;
+    bool strip_drawn = false;
     for (;;) {
         jomb::PageView v; bool open;
         {
             std::unique_lock<std::mutex> lk(g_mu);
-            if (S.view_open || S.held) S.cv.wait_for(lk, std::chrono::milliseconds(60), [] { return S.work; });   // open: the spinner, the backdrop
+            if (S.view_open || S.held || S.strip) S.cv.wait_for(lk, std::chrono::milliseconds(60), [] { return S.work; });   // open: the spinner, the backdrop
             else S.cv.wait(lk, [] { return S.work; });   // closed: asleep until a page opens (or the art arrives)
             if (S.exiting) { S.cv.wait(lk, [] { return false; }); }   // the process is ending: asleep for good, no overlay call from here
             S.work = false;
             open = S.view_open;
             if (open) v = S.view;
         }
+        if (!open && S.strip.load()) {   // FIX (test15 review 1): the drive's band (drawn once; a page that opens draws over the whole layer)
+            if (!strip_drawn) { draw_strip(); strip_drawn = true; OLOG("menu drive: the \"Circle: Stop\" band is up\n"); }
+            continue;
+        }
+        strip_drawn = false;
         if (!open) {
             if (S.held.load()) {
                 { std::lock_guard<std::mutex> lk(S.ov_mu); if (!S.exiting) jsp_overlay_close(); S.held = false; }
@@ -359,10 +385,9 @@ std::string recent_path()
 // on a thread of its own (a load, an add, a flushed save: never on the pad thread).
 jorc::MatchWatch g_match;
 uint64_t g_match_peek = 0;
-std::mutex g_recent_mu;   // one save at a time
 void recent_tick(uint64_t now)
 {
-    if (!jsp_net_lobby_phase) return;
+    if (!jsp_net_lobby_phase || S.exiting.load()) return;   // FIX (test15 review 7): no save once the process is ending
     const bool running = jsp_net_lobby_phase() == jorc::MatchWatch::kRunning;
     if (!running && !g_match.running()) return;   // the common case: one atomic read
     std::string peer; uint64_t room = 0; jor::Mode mode = jor::Mode::Unknown;
@@ -382,7 +407,9 @@ void recent_tick(uint64_t now)
     const int cap = jorc::cap_of(setting(jorc::kKeyRecentMax).c_str());
     try {
         std::thread([r, server, self, path, cap] {
-            std::lock_guard<std::mutex> lk(g_recent_mu);
+            if (S.exiting.load()) return;   // FIX (test15 review 7): the game is exiting: the old file stays as it was
+            std::lock_guard<std::mutex> lk(S.recent_mu);
+            if (S.exiting.load()) return;
             const bool ok = jorc::record_opponent(path, cap, r, server, self, (int64_t)std::time(nullptr));
             OLOG("recent: the opponent of the match that ended %s (%s)\n", ok ? "kept" : "NOT kept", jor::mode_text(r.mode));   // no name in the log
         }).detach();
@@ -459,17 +486,12 @@ void give_up_join(const char* why)
 constexpr uint64_t kNoticeMs = 1200;
 struct Notice { bool on = false; jomb::Action a; uint64_t at = 0; uint16_t prev = 0xFFFF; };
 Notice g_notice;
-const char* notice_text(jomb::Go g)
-{
-    return g == jomb::Go::Ranked ? "Opening Rank Match for you. Please wait; Circle stops it."
-         : g == jomb::Go::JoinRoom ? "Joining the room for you. Please wait; Circle stops it."
-         : "Opening Friendly Match for you. Please wait; Circle stops it.";
-}
 void notice_start(const jomb::Action& a)
 {
-    g_notice.on = true; g_notice.a = a; g_notice.at = now_ms() + kNoticeMs; g_notice.prev = 0xFFFF;
+    // FIX (test15 review 9): a Recent row's "tell NAME" hint is the notice itself (it was replaced at once), and stays a little longer
+    g_notice.on = true; g_notice.a = a; g_notice.at = now_ms() + (a.hint.empty() ? kNoticeMs : jomb::kHintNoticeMs); g_notice.prev = 0xFFFF;
     std::lock_guard<std::mutex> lk(g_mu);
-    g_flow.notice(notice_text(a.go));
+    g_flow.notice(jomb::handoff_notice(a));
 }
 // the notice was dropped (Circle, or the page closed for another reason): the join target of a Join goes too
 void notice_cancel(const char* why)
@@ -536,10 +558,14 @@ int menu_row()
 void pad_closed(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly, uint64_t now)
 {
     S.gate.release(port, b, lx, ly);   // the buttons held when a page closed stay hidden from everything after this filter until let go
-    if (port != 0) return;
+    if (port != 0) { if (jsp_native_nav_blank) jsp_native_nav_blank(port, b, lx, ly); return; }   // FIX (test15 review 3): ports 1-3 during a drive
     recent_tick(now);   // FIX (test14): Recent opponents (no page is open during a match)
     const uint16_t own = *b;   // the player's own buttons (after the release mask), before a hand-off script adds its presses
     if (jsp_native_nav_pad) jsp_native_nav_pad(b, lx, ly);   // a hand-off script, when jsp_net_native.cpp's own filter is not installed
+    {   // FIX (test15 review 1): the "Circle: Stop" band for as long as a drive runs
+        const bool drv = jsp_native_nav_busy && jsp_native_nav_busy();
+        if (drv != S.strip.load()) { std::lock_guard<std::mutex> lk(g_mu); S.strip = drv; kick(); OLOG("menu drive %s\n", drv ? "runs: the band says Circle stops it" : "ended"); }
+    }
     {   // the join target of a hand-off: given up when its drive ended without joining (player input, the 60 s limit, a stall)
         if (S.gate.join_room()) {
             const bool busy = jsp_native_nav_busy && jsp_native_nav_busy();

@@ -361,7 +361,7 @@ std::string service_app()
 }  // namespace
 
 // The Online Settings page's Discord row (jsp_online_menu.cpp): 1 = JSP_DISCORD_APP_ID is set, 2 = only the build's service names an application
-// (JSP_DISCORD=1 turns it on), 0 = none. As read at this start (the presence itself reads its settings once, at start).
+// (JSP_DISCORD_SERVICE=1 turns it on), 0 = none. As read at this start (the presence itself reads its settings once, at start).
 extern "C" int jsp_discord_app_state(void)
 {
     return jdp::app_state(setting("JSP_DISCORD_APP_ID"), service_app());
@@ -373,7 +373,7 @@ extern "C" void jsp_discord_start(void)
     const std::string dd = setting("JSP_DISCORD");
     if (dd == "0") return;
     const std::string set_id = setting("JSP_DISCORD_APP_ID");
-    const jdp::AppChoice ch = jdp::choose_app_id(set_id, dd, set_id.empty() ? service_app() : std::string());
+    const jdp::AppChoice ch = jdp::choose_app_id(set_id, dd, set_id.empty() ? service_app() : std::string(), setting(jdp::kServiceOptInKey));
     switch (ch.st) {   // FIX (review): no built-in application; off until one is configured, or (FIX, test14 logs) JSP_DISCORD=1 takes the build's service's
     case jdp::AppId::Unset:
         if (set_id.empty() && !service_app().empty())
@@ -385,7 +385,7 @@ extern "C" void jsp_discord_start(void)
     case jdp::AppId::Ok: break;
     }
     const char* js = std::getenv("JSP_DISCORD_JOIN");   // the environment only: a settings-file value would join again on every start
-    std::fprintf(stderr, "[discord] Rich Presence on (application %s%s)\n", ch.id.c_str(), ch.service ? ", this build's online-service.ini: JSP_DISCORD=1" : "");
+    std::fprintf(stderr, "[discord] Rich Presence on (application %s%s)\n", ch.id.c_str(), ch.service ? ", this build's online-service.ini: JSP_DISCORD_SERVICE=1" : "");
     std::thread(run, ch.id, std::string(js ? js : "")).detach();
 #endif
 }

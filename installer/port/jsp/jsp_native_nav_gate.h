@@ -21,6 +21,8 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <string>
 
 namespace jnng {
 
@@ -76,6 +78,63 @@ private:
 // What port 0 reads while a drive runs (not on the abort report): the script's press while it is live, else the after-match drive's live
 // press, else nothing; the left stick centred. (jspd::autopilot_pad's rule, here so the test runs it with the gate.)
 inline uint16_t driven_buttons(bool scripted_live, uint16_t scripted, uint16_t injected) { return scripted_live ? scripted : injected; }
+
+// FIX (test15 review REVIEW-MENU-DISCORD.md 1: a stalled drive kept the pad for up to 60 s): the drive's caps. A screen the route does not
+// expect (a network error box whose OK is Cross: "X~sub4" then closes it and opens it again every 7 s), or a main list that never comes back,
+// left the player nothing but Circle until the 60 s limit. Now the drive gives the pad back when
+//   - a step has not advanced for kStepCapMs (not "J": the join has its own waits and the total; not "home": its own 15 s give-up), or
+//   - a B~COND step pressed kStepCapPresses times and its condition still did not come true when the next press was due, or
+//   - the whole drive ran limit_ms(script): kHandoffLimitMs for the hub's hand-offs (the nominal routes take about 17 s), kJoinLimitMs
+//     for a script with a "J" step (the search may run again).
+constexpr uint64_t kStepCapMs = 12000;
+constexpr int kStepCapPresses = 3;
+constexpr uint64_t kHandoffLimitMs = 28000;
+constexpr uint64_t kJoinLimitMs = 60000;
+enum class Cap { None = 0, Step, Presses, Total };
+inline bool has_word(const char* script, const char* w)
+{
+    if (!script || !w || !*w) return false;
+    const size_t n = std::strlen(w);
+    for (const char* p = script; *p;) {
+        while (*p == ' ') p++;
+        const char* e = p;
+        while (*e && *e != ' ') e++;
+        if (size_t(e - p) == n && std::strncmp(p, w, n) == 0) return true;
+        p = e;
+    }
+    return false;
+}
+inline uint64_t limit_ms(const char* script) { return has_word(script, "J") ? kJoinLimitMs : kHandoffLimitMs; }
+// the press interval of a B~COND[@MS] step (dflt without @MS); 0 = not a B~ step
+inline unsigned b_step_every(const std::string& s, unsigned dflt)
+{
+    if (s.size() <= 2 || s[1] != '~') return 0;
+    const size_t at = s.find('@');
+    return at == std::string::npos ? dflt : unsigned(std::strtoul(s.c_str() + at + 1, nullptr, 10));
+}
+// step = the running step; in_step_ms = since it began; presses = a B~ step's presses so far; press_due = its next press is due now;
+// over_total = the drive's limit_ms has passed
+inline Cap cap_check(const std::string& step, uint64_t in_step_ms, int presses, bool press_due, bool over_total)
+{
+    if (over_total) return Cap::Total;
+    if (step == "J" || step == "end" || step == "home") return Cap::None;
+    if (b_step_every(step, 1) && presses >= kStepCapPresses && press_due) return Cap::Presses;
+    if (in_step_ms >= kStepCapMs) return Cap::Step;
+    return Cap::None;
+}
+inline const char* cap_text(Cap c, uint64_t limit)
+{
+    switch (c) {
+    case Cap::Step: return "no progress for 12 s at this step";
+    case Cap::Presses: return "3 presses at this step and the screen it waits for did not come";
+    case Cap::Total: return limit >= kJoinLimitMs ? "the 60 s limit" : "the 28 s limit";
+    default: return "";
+    }
+}
+
+// FIX (test15 review 3: only port 0 was held back): while a drive runs, ports 1-3 read an empty report too (a second pad, or the same DualSense
+// seen twice: XInput on port 0 and raw HID on port 1, could derail the route). Never during a running rollback match.
+inline bool blank_other_port(uint32_t port, bool driving, bool match_running) { return port != 0 && driving && !match_running; }
 
 }  // namespace jnng
 

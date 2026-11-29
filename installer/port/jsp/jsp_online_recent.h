@@ -26,7 +26,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <random>
+#include <system_error>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -302,6 +304,9 @@ public:
         if (!run_) return r;
         run_ = false;
         if (now - since_ < kMinMatchMs || peer_.empty()) return r;
+        // FIX (test15 review 7): the room view names the FIRST other member: in 2 vs 2 that may be the player's teammate, and no team of a member
+        // is known here. Only a 1 vs 1 match (one other human: the opponent) is recorded.
+        if (mode_ != jor::Mode::M1v1) return r;
         r.due = true; r.peer = peer_; r.mode = mode_; r.room = room_;
         return r;
     }
@@ -311,8 +316,33 @@ private:
 };
 // One finished match into the file at `path`: load (keeps the file's salt), add, save. false = not recorded (bad name, this player, no server)
 // or not saved (the old file stays).
+// FIX (test15 review 7): a save cut off by a crash leaves "<file>.tmp<pid>" behind for good. Each save first removes such files older than
+// kStaleTmpS (never this process's own, never a young one: a second game instance on this PC may be saving right now). Returns how many.
+constexpr int kStaleTmpS = 120;
+inline int clean_stale_tmp(const std::string& path)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path p(path);
+    const fs::path dir = p.has_parent_path() ? p.parent_path() : fs::path(".");
+    const std::string pre = p.filename().string() + ".tmp", own = fs::path(RecentStore::tmp_path(path)).filename().string();
+    int n = 0;
+    fs::directory_iterator it(dir, ec);
+    if (ec) return 0;
+    for (const fs::directory_entry& e : it) {
+        const std::string name = e.path().filename().string();
+        if (name.size() <= pre.size() || name.compare(0, pre.size(), pre) != 0 || name == own) continue;
+        if (name.find_first_not_of("0123456789", pre.size()) != std::string::npos) continue;
+        std::error_code e2;
+        const fs::file_time_type t = e.last_write_time(e2);
+        if (e2 || fs::file_time_type::clock::now() - t < std::chrono::seconds(kStaleTmpS)) continue;
+        if (fs::remove(e.path(), e2)) n++;
+    }
+    return n;
+}
 inline bool record_opponent(const std::string& path, int cap, const Record& r, const std::string& server, const std::string& self, int64_t when)
 {
+    clean_stale_tmp(path);
     RecentStore st(cap);
     st.load_file(path);
     if (!st.add(r.peer, false, r.mode, when, server, r.room, self)) return false;

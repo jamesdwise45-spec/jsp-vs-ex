@@ -68,7 +68,21 @@ inline const char* go_text(Go g)
     default: return "none";
     }
 }
-struct Action { Go go = Go::None; uint64_t room = 0; std::string why; int mode = 0; };   // mode: Create's room mode (1 / 2), 0 = not a Create
+struct Action { Go go = Go::None; uint64_t room = 0; std::string why; int mode = 0; std::string hint; };   // mode: Create's room mode (1 / 2), 0 = not a Create
+// FIX (test15 review 9): hint = a line for the player that the hand-off notice shows (a Recent row's "tell NAME"); "" = the plain notice
+
+// The hand-off notice on the hub for kNoticeMs (kHintNoticeMs with a hint) before the game's menus are driven, and the band the screen shows
+// while they are (jsp_online_menu.cpp draw_strip; FIX test15 review 1: it was only in the 1.2 s notice before).
+inline constexpr uint64_t kHintNoticeMs = 2500;
+inline constexpr const char* kDriveStripText = "Opening the game's menus for you. Please wait.";
+inline constexpr const char* kDriveStripStop = "Circle: Stop";
+inline std::string handoff_notice(const Action& a)
+{
+    if (!a.hint.empty()) return a.hint + " Circle stops it.";
+    return a.go == Go::Ranked ? "Opening Rank Match for you. Please wait; Circle stops it."
+         : a.go == Go::JoinRoom ? "Joining the room for you. Please wait; Circle stops it."
+         : "Opening Friendly Match for you. Please wait; Circle stops it.";
+}
 
 // The time from t to now in ms, 0 when now is earlier: the clock values come from the pad thread and from older snaps (a quick_start at the
 // pad's time, then update() with the snap of the last poll), so a plain unsigned difference would wrap round into "a very long time".
@@ -130,12 +144,20 @@ enum class QP { Join, Wait, NoRoom, Error, GameSearch };
 // (the Search route): the game's own filters leave out the rooms it cannot join (in a fight, closed: the "not in this search" of b/cur:1866), the
 // player sees the rooms and picks one, and the port never puts a player blind into an untagged room whose mode it cannot see (a 1 vs 1 room shows
 // 4 places: a third human would land in it) or of another build. No open room at all: wait as before, then the no-room dialog (Create a Room).
+// FIX (test15 review 5): only a room with a free place counts (members < max; a tagged 1 vs 1 room is full with 2): a list of full rooms
+// waits, then offers Create a Room, instead of sending the player to a search that finds nothing.
+inline bool room_open(const jor::RoomEntry& r)
+{
+    const int max = r.mode == jor::Mode::M1v1 && r.max > 2 ? 2 : r.max;
+    return r.members < max;
+}
+inline bool has_open_room(const std::vector<jor::RoomEntry>& v) { for (const jor::RoomEntry& r : v) if (room_open(r)) return true; return false; }
 inline QP quick_play(const Snap& s, uint64_t since, uint64_t now, jor::RoomEntry* pick)
 {
     if (!s.list_on) return QP::GameSearch;   // no port list: the game's own Search for a Room
     if (s.list.quick_pick(jor::Tab::All, pick)) return QP::Join;
     if (!s.list.has_data() && !s.list.error().empty() && !s.list.in_flight() && ms_since(now, since) >= kQuickErrorMs) return QP::Error;
-    if (s.list.has_data() && !s.list.rooms(jor::Tab::All).empty() && ms_since(now, since) >= kQuickFallbackMs) return QP::GameSearch;
+    if (s.list.has_data() && has_open_room(s.list.rooms(jor::Tab::All)) && ms_since(now, since) >= kQuickFallbackMs) return QP::GameSearch;
     if (ms_since(now, since) >= kQuickWaitMs) return QP::NoRoom;
     return QP::Wait;
 }
@@ -171,7 +193,7 @@ struct ChipV { std::string text; int kind = 0; };   // 0 gold, 1 dark, 2 off (gr
 struct TileV { std::string name, sub; std::vector<ChipV> chips; int hero = 0; float box[4] = { 0, 0, 1, 1 }; bool off = false; };   // off: shown greyed ("Coming later")
 struct RecentV { std::string name, line, chip; bool won = false; int icon = 0; };
 struct RoomV { std::string name, host, mode, netcode, version; int n = 0, max = 0, ms = -1, rb = 0; };
-struct RowV { std::string label, value; bool cycles = false, sep = false; };
+struct RowV { std::string label, value; bool cycles = false, sep = false, off = false; };   // off: greyed, cannot change (FIX test15 review 6)
 struct OptV { std::string name, text; bool on = false; };
 struct DialogV { int kind = D_NONE; std::string title, line1, line2, small, timer; std::vector<std::string> buttons; int focus = 0; };
 struct PageView {
@@ -296,7 +318,7 @@ public:
 private:
     void go(Go g, const std::string& why, uint64_t room = 0)
     {
-        out.push_back(Action{ g, room, why, g == Go::Create ? create_mode : 0 });
+        out.push_back(Action{ g, room, why, g == Go::Create ? create_mode : 0, std::string() });
         events.push_back(std::string("hand-off: ") + go_text(g) + (room ? " " + std::to_string((unsigned long long)room) : std::string()) + " (" + why + ")");
     }
     void join(uint64_t room, const std::string& why) { last_joined = room; go(Go::JoinRoom, why, room); }
@@ -409,7 +431,8 @@ private:
                 if (e & (B_SQUARE | B_CROSS)) {
                     const std::string nm = snap.recent[size_t(std::min(recent_sel, n - 1))].name;
                     go(Go::Create, "invite " + nm + ": a room of your own");
-                    say("Create a Room, then tell " + nm + " to pick it in Rooms.");
+                    out.back().hint = "Tell " + nm + " to pick your room in Rooms.";   // FIX (test15 review 9): the notice shows it
+                    say(out.back().hint);
                 }
                 return;
             }
@@ -569,7 +592,7 @@ inline std::string PageView::key() const
     for (const RoomV& r : rooms) { add(r.name); add(r.host); add(r.mode); num(r.n); num(r.max); num(r.ms); num(r.rb); }
     num(room_sel); num(side_focus); num(empty_focus); add(create_sub); add(rooms_note); add(rooms_foot); add(state_title); add(state_line1); add(state_line2);
     num(has_detail); add(detail.name); add(detail.host); add(detail.netcode); add(detail.version); num(detail.ms);
-    for (const RowV& r : rows) { add(r.label); add(r.value); num(r.cycles); num(r.sep); }
+    for (const RowV& r : rows) { add(r.label); add(r.value); num(r.cycles); num(r.sep); num(r.off); }
     num(row_sel); num(picking); num(pick_pos); add(det_head);
     for (const std::string& s : det_text) add(s);
     for (const auto& f : det_facts) { add(f.first); add(f.second); }
@@ -738,12 +761,13 @@ inline PageView Flow::view(int w, int h) const
             const char* cross = fr == SR_TEST ? "Test" : fr == SR_RESTORE ? "Restore" : set.cycles(fr) ? "Change" : "Edit";
             v.legend = set.editing() ? std::vector<LegendV>{ { G_CROSS, "OK" }, { G_CIRCLE, "Cancel" }, { G_SQUARE, "Delete" } }
                      : set.tab == ST_ABOUT ? std::vector<LegendV>{ { G_CIRCLE, "Back" } }
+                     : set.row_off(fr) ? std::vector<LegendV>{ { G_CIRCLE, "Back" }, { G_SQUARE, "Defaults" } }   // greyed: Cross does nothing
                                            : std::vector<LegendV>{ { G_CROSS, cross }, { G_CIRCLE, "Back" }, { G_SQUARE, "Defaults" } };
         }
         const std::vector<int> r = set.rows(set.tab);
         const int top = scroll_top(set.top, set.sel, int(r.size()), kSetRows);
         for (int i = top; i < int(r.size()) && i < top + kSetRows; i++) {
-            RowV row; row.label = set.label(r[size_t(i)]); row.value = set.value(r[size_t(i)]); row.cycles = set.cycles(r[size_t(i)]);
+            RowV row; row.label = set.label(r[size_t(i)]); row.value = set.value(r[size_t(i)]); row.cycles = set.cycles(r[size_t(i)]); row.off = set.row_off(r[size_t(i)]);
             row.sep = r[size_t(i)] == SR_TEST || (r[size_t(i)] == SR_RESTORE && (i == 0 || r[size_t(i) - 1] != SR_TEST));
             v.rows.push_back(row);
         }
