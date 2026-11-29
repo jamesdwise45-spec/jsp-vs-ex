@@ -90,6 +90,20 @@ int main()
     note(t, fight, full); a = build(fight, full, t, "srv");
     CHECK(a.details == "Gintoki Sakata & Goku (+Neuro) vs Luffy & Naruto (+Kumagawa)");
     CHECK(a.state == "Online Friendly Match vs Rival (rollback) - Planet Namek" && a.large == "logo" && a.large_text == "J-Stars Victory VS EX" && a.small.empty() && a.join.empty());
+    {   // ENHANCEMENT (test15): a Rank Match room (jsp_net_room_kind == 2) says Rank Match everywhere, and offers no Join
+        Track tr; Online rh = room(1, 1); rh.ranked = 1;
+        note(tr, menu, rh); Activity ra = build(menu, rh, tr, "srv");
+        CHECK(ra.details == "Hosting a Rank Match" && ra.state == "Waiting for an opponent" && ra.join.empty() && ra.party_id == "jsp-room-123456789012");
+        Online rf = room(2, 1, "Rival"); rf.ranked = 1;
+        note(tr, menu, rf); CHECK(build(menu, rf, tr, "srv").details == "In a Rank Match room");
+        rf.peer.clear(); CHECK(build(sel, rf, tr, "srv").state == "Rank Match");
+        rf.peer = "Rival"; rf.rollback = 1; note(tr, fight, rf);
+        CHECK(build(fight, rf, tr, "srv").state == "Online Rank Match vs Rival (rollback) - Planet Namek");
+        rf.rollback = 0; CHECK(build(fight, rf, tr, "srv").state == "Online Rank Match vs Rival - Planet Namek");
+        note(tr, menu, rf); CHECK(build(menu, rf, tr, "srv").details == "After the fight" && build(menu, rf, tr, "srv").state == "vs Rival");
+        rf.peer.clear(); CHECK(build(menu, rf, tr, "srv").state == "Rank Match");
+        Track tf; Online fr = room(1, 1); note(tf, menu, fr); CHECK(build(menu, fr, tf, "srv").details == "Hosting a Friendly Match");   // friendly unchanged
+    }
     Options art; art.char_art = true;
     CHECK(build(fight, full, t, "srv", art).small.empty());                   // online: which unit is this player's is not known
     full.rollback = 0; full.peer.clear();

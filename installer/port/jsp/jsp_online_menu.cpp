@@ -94,6 +94,7 @@ extern "C" __attribute__((weak)) const jpart::Art* jsp_net_pick_art(void);   // 
 extern "C" __attribute__((weak)) int jsp_discord_app_state(void);            // jsp_discord.cpp: the Discord row's application (1 set, 2 service, 0 none)
 // FIX (test14 tester logs: Recent opponents stayed empty): what writes recent_opponents.txt after a finished rollback match
 extern "C" __attribute__((weak)) int jsp_net_lobby_phase(void);             // jsp_net_game.cpp: 3 = a rollback match runs; any thread
+extern "C" __attribute__((weak)) int jsp_net_ranked_rollback(void);        // jsp_net_game.cpp: 1 = Rank Match plays on rollback (read at install)
 extern "C" __attribute__((weak)) int jsp_online_1v1_applied(void);          // jsp_net_game.cpp (lane K): the link plays 1 vs 1
 extern "C" int ps3_np_matching2_room(uint64_t* room, int* members, int* max, int* is_owner, char* peer, int peer_n);   // toolkit patch 7924; any thread
 
@@ -423,6 +424,7 @@ void read_base()
     s.offer_mode = jsp_online_1v1_room_mode ? jsp_online_1v1_room_mode() : (setting("JSP_ONLINE_MODE") == "1v1" || setting("JSP_ONLINE_MODE") == "1" ? 1 : 2);
     s.one_ok = jsp1::switch_on(setting(jsp1::kSwitchKey).c_str()) && (!jsp_native_1v1_on || jsp_native_1v1_on());
     s.rollback = jpno::flag_on(std::getenv(jpno::kKeyOn));
+    s.ranked_rb = s.rollback && jsp_net_ranked_rollback && jsp_net_ranked_rollback();   // ENHANCEMENT (test15): the Rank Match tile
     s.discord_app = jsp_discord_app_state ? jsp_discord_app_state() : 1;   // FIX (test14 logs): the Discord row as the presence sees it
     s.release = own_release();   // FIX (text review): the version the main menu shows; it was only JSP_PORT_VERSION, empty in the real game
     s.version = s.release.empty() ? std::string("J-Stars Victory VS+") : "J-Stars Victory VS+  " + s.release;
