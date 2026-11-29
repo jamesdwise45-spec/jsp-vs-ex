@@ -245,15 +245,18 @@ uint32_t g_room_tg[4] = { 0x00292090u, 0x00290FF4u, 0, 0 };
 std::atomic<unsigned long long> g_room_ms{0};
 std::atomic<unsigned long long> g_load_ms{0};   /* FIX (mapping run U4): when the online loading scene's update 0x002ECD30 last ran */
 /* ENHANCEMENT (test14, online 1 vs 1; jsp_net_1v1.h): g_1v1 = JSP_ONLINE_1V1 not 0 and the game's own online on.
- * g_one_page_ms: when the room's MAIN page 0x00290FF4 last ran (the start gate holds Cross only there; FIX review 3: not the whole room scene
- * 0x00292090, whose dialogs need Cross too. UNPROVEN pending the mapping run: that "Go to battle" lives on 0x00290FF4 and that the page stops under
- * the Leave / Battle settings boxes). g_one_circle_ms: the player's own Circle (the Leave-room box opens with it: for 10 s its Cross is not
- * held by the open link's own wait; FIX review 2, 1: the cooldown and the planning block still hold it). g_one_held_ms: the last Cross the gate held (jsp_net_game.cpp shows the notice and runs the give-up from it).
+ * g_one_page_ms: when the gate's page last ran (jsp1::gate_page: the room scene 0x00292090, since test14 field also under the room's boxes; the
+ * Battle settings page and the Leave box after a Circle pass in every block: jsp1::StartGate, FIX review M1). g_one_held_ms: the last Cross the
+ * gate held (jsp_net_game.cpp shows the notice and runs the give-up from it).
  * g_one_latch (g_one_mu): the fight latch (the host's passing Cross, every room scene frame 0x00292090); g_one_build: the builder's entry
  * decided 1 vs 1 and the room write was made (enter, body, leave on one guest thread). g_one_built_seq / _mode: every build's outcome for the
  * required start check. g_one_rs*: the room write's bytes, undone once the fight is over (review 6). */
 bool g_1v1 = false;
-std::atomic<unsigned long long> g_one_page_ms{0}, g_one_circle_ms{0}, g_one_held_ms{0};
+std::atomic<unsigned long long> g_one_page_ms{0}, g_one_held_ms{0};
+/* FIX (test14 review M1): g_one_settings_ms: when the room's Battle settings page (g_page_tg) last ran, kept with g_1v1 whatever JSP_ROLLBACK_PICK
+ * says (the gate passes that page's Cross); g_one_held_n: the count of new presses the gate held (the give-up's debounce, jsp1::WaitWatch) */
+std::atomic<unsigned long long> g_one_settings_ms{0};
+std::atomic<unsigned> g_one_held_n{0};
 int g_one_build = 0;
 std::mutex g_one_mu;
 jsp1::FightLatch g_one_latch;
@@ -426,6 +429,7 @@ int icall(uint32_t target, uint64_t* gpr)
             if (!said) { said = true; NLOG("[online] 1v1: the start gate sees the room page (%08X)\n", target); }
             g_one_page_ms = t;
         }
+        for (uint32_t k : g_page_tg) if (k && target == k) g_one_settings_ms = t;   // FIX (review M1): the Battle settings page runs (its Cross passes)
         if (target == 0x00292090u) {
             const jsp1::Mode m = jsp_online_1v1_applied() ? jsp1::ONE : jsp1::TWO;   // lock-free mirror
             std::lock_guard<std::mutex> lk(g_one_mu);
@@ -834,29 +838,32 @@ void discord_poll(unsigned long long now, uint16_t held, bool stick_centred)
  * and 2 vs 2 on the other. Applied AFTER the filters behind it (an injected Cross of the after-match drive cannot pass either). Never in a running
  * rollback match. Normally the answer takes one round trip; the log says when a press was held. */
 void (*g_one_prev_pad)(uint32_t, uint16_t*, uint16_t*, uint16_t*) = nullptr;
+jsp1::StartGate g_one_gate;   // the pad thread's only
 void one_gate_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     if (g_one_prev_pad) g_one_prev_pad(port, b, lx, ly);
-    static uint16_t prev = 0;
     if (port != 0) return;
-    const uint16_t edges = (uint16_t)(*b & ~prev);
-    prev = *b;
-    if (jsp_net_lobby_phase() == JSP_LOBBY_RUNNING) return;
     const unsigned long long t = now_ms();
-    if (edges & 0x2000u) g_one_circle_ms = t;   // Circle: the Leave-room box may open, its Yes is a Cross
-    if (!(*b & 0x4000u) || t - g_one_page_ms.load() >= 500 || t - g_hud_ms.load() < 1500) return;
-    // FIX (review 2, 1): the 10 s after a Circle pass a Cross only through the open link's own wait (both links open: a mismatch is refused on both
-    // PCs at the session start); the cooldown and the planning block hold every Cross (no link could check that fight)
-    const int kind = jsp_online_1v1_block_kind();
-    if (kind == 2 || (kind == 1 && t - g_one_circle_ms.load() >= 10000)) {
-        *b = (uint16_t)(*b & ~0x4000u);
-        prev = (uint16_t)(prev & ~0x4000u);   // a press held through the wait counts as new once it passes (the latch below)
+    const bool running = jsp_net_lobby_phase() == JSP_LOBBY_RUNNING;
+    // FIX (review M1): the decision is jsp1::StartGate (host-tested): the Battle settings page and the Leave box pass in every block kind; a held
+    // press elsewhere on the room page is a start attempt. FIX (review L2): kind's mirrors are read in a defined order (jsp_net_game.cpp).
+    const int kind = running ? 0 : jsp_online_1v1_block_kind();
+    const jsp1::StartGate::Out o = g_one_gate.step(*b, t, running, kind, g_one_page_ms.load(), g_hud_ms.load(), g_one_settings_ms.load());
+    *b = o.b;
+    if (o.held) {
         g_one_held_ms = t;
+        if (o.held_new) g_one_held_n.fetch_add(1);
         static unsigned long long said = 0;
         if (t - said > 5000) { said = t; NLOG("[online] 1v1: the start (Cross on the room page) waits: the other PC has not confirmed 1 vs 1 yet\n"); }
         return;
     }
-    if ((edges & 0x4000u) && jsp_online_1v1_role() == 1) {   // the host's Cross that passed: the latch of the fight it may start
+    if (o.box && o.passed_edge) {
+        static unsigned long long said = 0;
+        if (t - said > 2000) { said = t; NLOG("[online] 1v1: a Cross in a room box passed the start gate (block %d, %s)\n", kind, jsp1::fresh(g_one_settings_ms.load(), t, jsp1::kBoxMs) ? "Battle settings" : "after Circle"); }
+    }
+    // the host's Cross that passed: the latch of the fight it may start. FIX (review L3): only in a native room with a 1 vs 1 link open or planned
+    // (the room scene runs on the Friendly menu too, and g_one_role keeps the last link's role)
+    if (o.passed_edge && jsp_online_1v1_role() == 1 && jsp_online_1v1_gate_live()) {
         const jsp1::Mode m = jsp_online_1v1_applied() ? jsp1::ONE : jsp1::TWO;
         if (m == jsp1::TWO && jsp_online_1v1_room_mode() == 1)   /* FIX (test14 field): never silent */
             NLOG("[online] 1v1: the host's start passed before the other PC confirmed 1 vs 1 (block %d): this fight is 2 vs 2 here\n", kind);
@@ -1028,6 +1035,7 @@ extern "C" int jsp_native_1v1_on(void) { return g_1v1 ? 1 : 0; }
  * gate held (GetTickCount64, 0 = none). Any thread (atomics). */
 extern "C" int jsp_native_1v1_built(unsigned* seq) { if (seq) *seq = g_one_built_seq.load(); return g_one_built_mode.load(); }
 extern "C" unsigned long long jsp_native_1v1_held_ms(void) { return g_one_held_ms.load(); }
+extern "C" unsigned jsp_native_1v1_held_presses(void) { return g_one_held_n.load(); }   // FIX (review M1): the new presses the gate held (monotonic)
 /* Called from stubs.cpp after the other pad filters and the icall hook are set (it chains behind them). */
 extern "C" void jsp_register_native_online(void)
 {

@@ -59,6 +59,7 @@ extern "C" int jsp_online_1v1_applied(void) { return 0; }
 extern "C" int jsp_online_1v1_block_start(void) { return 0; }
 extern "C" int jsp_online_1v1_block_kind(void) { return 0; }
 extern "C" int jsp_online_1v1_role(void) { return 0; }
+extern "C" int jsp_online_1v1_gate_live(void) { return 0; }
 extern "C" int jsp_online_1v1_room_mode(void) { return 2; }
 extern "C" int jsp_online_1v1_fight_mode(void) { return 2; }
 #else
@@ -166,6 +167,7 @@ unsigned long long jsp_native_page_seen_ms(void);   // jsp_net_native.cpp (ENHAN
 int jsp_native_1v1_on(void);                        // jsp_net_native.cpp (ENHANCEMENT, test14 online 1 vs 1): JSP_ONLINE_1V1 not 0 and the game's own online on
 int jsp_native_1v1_built(unsigned* seq);           // jsp_net_native.cpp: the last build's outcome (1 = 1 vs 1) and the build count
 unsigned long long jsp_native_1v1_held_ms(void);   // jsp_net_native.cpp: the last Cross the start gate held (0 = none)
+unsigned jsp_native_1v1_held_presses(void);        // jsp_net_native.cpp (FIX review M1): the new presses the gate held (monotonic)
 uint32_t cellGcm_flip_request_count(void);   // toolkit (FIX pick7, the freeze owner while the after-match menu is up): flips the game requested
 void jsp_sound_preload_install(void);        // jsp_sound_preload.cpp (FIX, test8 sound-barrier hitches): the sound archive held in RAM (JSP_SOUND_PRELOAD_MB)
 void jsp_sound_preload_fight_start(void);    // jsp_sound_preload.cpp: each session start, how much is still in RAM; the rest read again
@@ -639,7 +641,6 @@ jsp1::Mode g_one_link_offer = jsp1::TWO;
 std::atomic<int> g_one_block{0}, g_one_mode{0}, g_one_plan_block{0}, g_one_role{0}, g_one_offer_now{-1};
 std::atomic<unsigned long long> g_one_cool{0}, g_one_until{0};
 uint64_t g_one_giveup_room = 0;
-jsp1::BlockTimer g_one_bt;
 // FIX (test14 field): g_one_in_room = this PC is in a native room (native_poll; the gate holds only there); g_one_pre_block = the host's start waits
 // before its 1 vs 1 link is planned (jsp1::pre_block, native_poll), g_one_pre_room its room (for the give-up)
 std::atomic<int> g_one_in_room{0}, g_one_pre_block{0};
@@ -1627,6 +1628,14 @@ uint64_t random_session_id()
 void menu_send(const uint8_t* b, size_t n) { for (int i = 0; i < g.menu_nto; i++) g.link->send(g.menu_to[i], b, n); }
 
 // ---- the pump thread: rendezvous, handshake objects, handshake driving (everything under the pump mutex) ----------------------------------------------------------
+// FIX (review M2): a peer's player number for the cheat text at the host (its first game slot + 1), only in a plan of more than 2 players (0 = "the
+// other player"). The plan's slots are the rollback session's; the room shows its members in its own order, so the text says "Player N" plainly.
+int plan_player_of(uint8_t peer)
+{
+    if (g.plan.total_players <= 2) return 0;
+    for (const PeerSlots& r : g.plan.remotes) if (r.peer == peer) return (int)r.first_slot + 1;
+    return 0;
+}
 void pump_tick(uint64_t t)
 {
     // ENHANCEMENT (test14, online 1 vs 1): before the ended-match return below (the room between matches is where the next build happens)
@@ -1789,9 +1798,9 @@ void pump_tick(uint64_t t)
                 log("propose refused", std::string(jpsm::explain(r)) + " (field " + jpsm::rule(bad).name + ")");
                 if (r != jpsm::Reason::NotReady || g.propose_tries >= 20) {   // only NotReady can change by waiting; every other refusal is deterministic: no retry
                     g.mh->cancel(r);   // the client gets a handshake Cancel with this reason and ends at once with its text
-                    // FIX (test14 field): a cheat refusal names the option and the PC (jpsm::cheat_text)
+                    // FIX (test14 field): a cheat refusal names the option and the PC (jpsm::cheat_text; review M2: which player in 3-4 player rooms)
                     pump_fail(r == jpsm::Reason::CheatActive
-                                  ? jpsm::cheat_text(g.mh->bad_peer() == g.mh->host_slot() ? jpsm::Where::Here : jpsm::Where::Other, bad)
+                                  ? jpsm::cheat_text(jpsm::cheat_where_host(g.mh->bad_peer(), g.mh->host_slot()), bad, plan_player_of(g.mh->bad_peer()))
                                   : std::string("host settings refused: ") + jpsm::explain(r));
                 }
             }
@@ -1806,9 +1815,11 @@ void pump_tick(uint64_t t)
                 pump_fail(jrk::late_text());
             } else g.mh->start(0);
         }
+        if (jpsm::terminal(st) && st != jpsm::State::Ended && g.mh->reason() == jpsm::Reason::CheatActive)   // FIX (review L4): the field in the log only
+            std::fprintf(stderr, "[net] cheat refusal: peer %u (player %d), field %s\n", (unsigned)g.mh->bad_peer(), plan_player_of(g.mh->bad_peer()), jpsm::rule(g.mh->bad_id()).name);
         if (jpsm::terminal(st) && st != jpsm::State::Ended)
-            pump_fail(g.mh->reason() == jpsm::Reason::CheatActive   // FIX (test14 field): a client's Reject names its option
-                          ? jpsm::cheat_text(g.mh->bad_peer() == g.mh->host_slot() ? jpsm::Where::Here : jpsm::Where::Other, g.mh->bad_id())
+            pump_fail(g.mh->reason() == jpsm::Reason::CheatActive   // FIX (test14 field): a client's Reject names its option (review M2: and which player)
+                          ? jpsm::cheat_text(jpsm::cheat_where_host(g.mh->bad_peer(), g.mh->host_slot()), g.mh->bad_id(), plan_player_of(g.mh->bad_peer()))
                           : std::string("match cancelled: ") + (g.mh->reason() == jpsm::Reason::HostCancelled && g_close_peer_left.load() ? "the other player left" : jpsm::explain(g.mh->reason())));
         if (st == jpsm::State::Started) g.m2_started = true;
         // ENHANCEMENT (same-link rematch): a re-armed host waiting for its client's Hello says which match it is at, so a client that is still behind follows
@@ -1826,7 +1837,10 @@ void pump_tick(uint64_t t)
         // (State::Failed) knows its field. A Cancel no longer names a field (it always said JSP_ROLLBACK, the default).
         if (jpsm::terminal(st) && st != jpsm::State::Ended) {
             const bool cancel = st == jpsm::State::Cancelled;
-            if (g.mc->reason() == jpsm::Reason::CheatActive) pump_fail(jpsm::cheat_text(cancel ? jpsm::Where::Host : jpsm::Where::Here, g.mc->bad_id()));
+            if (g.mc->reason() == jpsm::Reason::CheatActive) {   // FIX (review M2): a Cancel in a room of 3-4 players blames no one; L4: the field in the log only
+                if (!cancel) std::fprintf(stderr, "[net] cheat refusal: this PC, field %s\n", jpsm::rule(g.mc->bad_id()).name);
+                pump_fail(jpsm::cheat_text(jpsm::cheat_where_client(cancel, (int)g.plan.total_players), g.mc->bad_id()));
+            }
             else pump_fail(std::string("match cancelled: ") + jpsm::explain(g.mc->reason()) + (cancel ? std::string() : std::string(" (field ") + jpsm::rule(g.mc->bad_id()).name + ")"));
         }
         if (st == jpsm::State::Started) g.m2_started = true;
@@ -3058,14 +3072,14 @@ const char* const kOneCoolText = "1 vs 1: the link was closed, the fight can sta
 const char* const kOneGaveText = "1 vs 1 was not confirmed: this room plays 2 vs 2";
 void one_poll(uint64_t now)
 {
-    static uint64_t wait_since = 0, gave_until = 0;
+    static uint64_t gave_until = 0;
+    static jsp1::WaitWatch ww;   // FIX (review M1): the give-up from a real start attempt; a one-tick drop of the wait keeps its clock
     if (gave_until) { if (now < gave_until) return; gave_until = 0; if (g.shown == kOneGaveText) show(""); }
     const bool wait = g_one_block.load() || g_one_plan_block.load() || g_one_pre_block.load();   // FIX (test14 field): the pre-plan block too
     const bool cool = now_ms() < g_one_cool.load();   // FIX (review 2, 6): the cooldown's own clock (jspnet's); `now` is GetTickCount64, as the gate's held time
-    if (!wait) wait_since = 0; else if (!wait_since) wait_since = now;
     const unsigned long long held = jsp_native_1v1_held_ms();
-    const bool pressed = (wait || cool) && held && now - held < 10000 && (!wait || held >= wait_since);
-    if (g_one_bt.step(wait && held >= wait_since && wait_since, now)) {
+    bool recent = false;
+    if (ww.step(wait, held, jsp_native_1v1_held_presses(), now, &recent)) {
         if (g_nat.link) {
             g_one_giveup_room = g_nat.room;
             std::fprintf(stderr, "[net] 1v1: the start waited %llu s for the other PC: this room plays 2 vs 2 now\n", (unsigned long long)(jsp1::kGiveUpMs / 1000));
@@ -3077,7 +3091,9 @@ void one_poll(uint64_t now)
         show(kOneGaveText); gave_until = now + 8000;
         return;
     }
-    if (pressed) show(wait ? kOneWaitText : kOneCoolText);
+    const bool waiting = wait || ww.on;   // a one-tick gap keeps the wait's notice
+    const bool pressed = waiting ? recent : cool && held && held <= now && now - held < 10000;
+    if (pressed) show(waiting ? kOneWaitText : kOneCoolText);
     else if (g.shown == kOneWaitText || g.shown == kOneCoolText) show("");
 }
 void native_open(uint64_t room, bool owner, int players, int claim, const std::vector<std::string>& expect)
@@ -3904,16 +3920,28 @@ extern "C" int jsp_online_1v1_applied(void)
 }
 extern "C" int jsp_online_1v1_fight_mode(void) { return jsp_online_1v1_applied() ? 1 : 2; }
 // The host's start must wait (atomics only: the pad gate runs on every pad read).
-extern "C" int jsp_online_1v1_block_start(void)
+// FIX (review L2): the mirrors in a defined order, pre-plan, plan, then the link's own block: the writers set the next block before they clear the
+// one before it (conn_open sets the plan block, then native_poll clears the pre-plan one; the plan's end sets g_one_block, then clears the plan
+// block), so a read in this order never sees all three clear in a hand-off.
+int one_block_kind_now()
 {
-    return jsp1::block_kind(g_one_in_room.load() != 0, g_one_plan_block.load() != 0, g_one_pre_block.load() != 0, now_ms() < g_one_cool.load(), g_one_block.load() != 0) ? 1 : 0;
+    const bool in = g_one_in_room.load() != 0;
+    const bool pre = g_one_pre_block.load() != 0;
+    const bool plan = g_one_plan_block.load() != 0;
+    const bool link = g_one_block.load() != 0;
+    const bool cool = now_ms() < g_one_cool.load();
+    return jsp1::block_kind(in, plan, pre, cool, link);
 }
+extern "C" int jsp_online_1v1_block_start(void) { return one_block_kind_now() ? 1 : 0; }
 // FIX (review 2, 1): which block. 2 (the cooldown, or a 1 vs 1 link still planning: no link could check the fight) holds every Cross; 1 (the open
 // link's own wait: both links are open and the start check refuses a mismatch on both PCs) lets the Leave-room box's Cross through.
 // FIX (test14 field): only in a native room, and the pre-plan block holds as a planning one does (jsp1::block_kind)
-extern "C" int jsp_online_1v1_block_kind(void)
+extern "C" int jsp_online_1v1_block_kind(void) { return one_block_kind_now(); }
+// FIX (review L3): in a native room with a 1 vs 1 link open or planned: the pre-plan block, the plan block, or an open link offering 1 vs 1 (host)
+extern "C" int jsp_online_1v1_gate_live(void)
 {
-    return jsp1::block_kind(g_one_in_room.load() != 0, g_one_plan_block.load() != 0, g_one_pre_block.load() != 0, now_ms() < g_one_cool.load(), g_one_block.load() != 0);
+    if (!g_one_in_room.load()) return 0;
+    return g_one_pre_block.load() || g_one_plan_block.load() || g_one_offer_now.load() == 1 ? 1 : 0;
 }
 extern "C" int jsp_online_1v1_role(void) { return g_one_role.load(); }
 // FIX (review 5): what this PC offers as host: the open link's fixed offer, else JSP_ONLINE_1V1 / JSP_ONLINE_MODE now (no link yet). 1 = 1 vs 1, 2 = 2 vs 2.
