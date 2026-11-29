@@ -909,7 +909,7 @@ def step_place(c):
 # community.ini exists in the shared folder and the game has no repsn.ini of its own; then, unless the settings file has a JSP_ROLLBACK line or a
 # rollback role key, JSP_ROLLBACK=1 (the lobby start: the game's own Online Battle room pairs the players and rollback runs the fight;
 # jsp_net_online.h NC_NATIVE) and JSP_ROLLBACK_RELAY; and app_id as JSP_DISCORD_APP_ID unless the settings file has a JSP_DISCORD_APP_ID or
-# JSP_DISCORD line. JSP_ROLLBACK is a settings line, not a game-side default: the thread registry reads it at process attach
+# JSP_DISCORD_SERVICE line or JSP_DISCORD=0 (test14's dormant JSP_DISCORD=1 is no choice: DiscordChoiceKept). JSP_ROLLBACK is a settings line, not a game-side default: the thread registry reads it at process attach
 # (jsp_thread_registry.cpp), before any code of the game runs. On an EU disc the game itself refuses the rollback takeover (US 1.00 addresses,
 # jsp_net_native_fight.cpp) and Online Battle plays on its own netcode. Off switch for the log lines: --no-online-defaults or JSP_ONLINE_DEFAULTS=0.
 SERVICE_FILE = "online-service.ini"

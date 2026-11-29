@@ -134,8 +134,22 @@ def run_checks(rel):
           "if (repsnOn)" in use and use.index('SettingsHas("JSP_ROLLBACK")') < use.index('OtherSet("JSP_ROLLBACK", "1")')
           and "foreach (string k in RollbackRoleKeys) if (SettingsHas(k)) role = true;" in use
           and 'bool relay = !SettingsHas("JSP_ROLLBACK_RELAY");' in use and 'if (relay) { OtherSet("JSP_ROLLBACK_RELAY", serviceRelay ? "1" : "0");' in use)
-    check("offer: the Discord app id only when the settings file has no JSP_DISCORD_APP_ID or JSP_DISCORD line",
-          'if (SettingsHas("JSP_DISCORD_APP_ID") || SettingsHas("JSP_DISCORD")) kept.Add(' in use and 'OtherSet("JSP_DISCORD_APP_ID", serviceAppId);' in use)
+    # FIX (test15 lane 2, upgrade from test14): test14 wrote a dormant JSP_DISCORD=1 (Restore defaults, or the row Off then On); it no longer
+    # blocks the service's Discord. Kept: JSP_DISCORD_APP_ID, JSP_DISCORD_SERVICE (test15's opt-in, 1 or 0) and JSP_DISCORD=0.
+    kept_fn = cs[cs.index("bool DiscordChoiceKept()"):]
+    kept_fn = kept_fn[:kept_fn.index("\n        }\n")]
+    get_fn = cs[cs.index("string SettingsGet(string key)"):]
+    get_fn = get_fn[:get_fn.index("\n        }\n")]
+    check("offer: the Discord app id only without a Discord choice (DiscordChoiceKept), never kept by a JSP_DISCORD line alone",
+          'if (DiscordChoiceKept()) kept.Add("your Discord setting");' in use and 'OtherSet("JSP_DISCORD_APP_ID", serviceAppId);' in use
+          and use.index("if (DiscordChoiceKept())") < use.index('OtherSet("JSP_DISCORD_APP_ID", serviceAppId);')
+          and 'SettingsHas("JSP_DISCORD")' not in cs)
+    check("offer: the kept Discord choices are JSP_DISCORD_APP_ID, JSP_DISCORD_SERVICE and JSP_DISCORD=0",
+          'return SettingsHas("JSP_DISCORD_APP_ID") || SettingsHas("JSP_DISCORD_SERVICE") || SettingsGet("JSP_DISCORD") == "0";' in kept_fn)
+    check("offer: SettingsGet reads the window's pending lines first, then the file, trimmed",
+          "foreach (string l in otherLines)" in get_fn and "if (v == null) v = SettingsValue(key);" in get_fn and "v.Trim()" in get_fn)
+    check("offer: only the click writes the Discord app id (DiscordChoiceKept and SettingsGet write nothing)",
+          cs.count('OtherSet("JSP_DISCORD_APP_ID"') == 1 and "OtherSet(" not in kept_fn and "OtherSet(" not in get_fn)
     # FIX (review): with the player's own online settings kept (no re-psn turned on by this click), the service's Discord app id is not added either
     check("offer: the Discord app id only when this click turned the service on (never beside kept online settings)",
           "if (serviceAppId.Length > 0 && repsnOn)" in use and "if (serviceAppId.Length > 0)\n" not in use
@@ -206,6 +220,28 @@ for txt, want in (("JSP_ROLLBACK=1", True), ("JSP_ROLLBACK=0", False), ("JSP_ROL
                   ("JSP_ROLLBACK=1\nJSP_ROLLBACK=0", False), ("JSP_ROLLBACK=00", False), (" JSP_ROLLBACK=1", False),
                   ("JSP_ROLLBACK =1", False), ("JSP_ROLLBACK=1\r", True), ("jsp_rollback=1", True), ("Jsp_Rollback=0", False), ("JSP_ROLLBACK=0\r", False)):
     check("parser model: %r -> %s" % (txt, "on" if want else "off"), rollback_on_model(txt) == want)
+
+
+# FIX (test15 lane 2): a model of UseService's Discord step (DiscordChoiceKept with SettingsHas and SettingsGet / SettingsValue: "KEY=" at
+# the line start, any case, the last line wins). True = the click adds the service's JSP_DISCORD_APP_ID.
+def discord_added_model(txt):
+    lines = txt.split("\n")
+    def has(k): return any(l.lower().startswith(k.lower() + "=") for l in lines)
+    def get(k):
+        v = None
+        for l in lines:
+            if l.lower().startswith(k.lower() + "="):
+                v = l[len(k) + 1:]
+        return None if v is None else v.strip()
+    return not (has("JSP_DISCORD_APP_ID") or has("JSP_DISCORD_SERVICE") or get("JSP_DISCORD") == "0")
+
+
+for txt, want in (("", True), ("JSP_DISCORD=1", True), ("JSP_DISCORD=1\r", True), ("MODE=2\nJSP_DISCORD=1\nX=1", True),   # test14's dormant line
+                  ("JSP_DISCORD=0", False), ("JSP_DISCORD= 0\r", False), ("JSP_DISCORD=0\nJSP_DISCORD=1", True), ("JSP_DISCORD=1\nJSP_DISCORD=0", False),
+                  ("JSP_DISCORD_APP_ID=123", False), ("JSP_DISCORD=1\nJSP_DISCORD_APP_ID=123", False), ("JSP_DISCORD_SERVICE=1", False),
+                  ("JSP_DISCORD_SERVICE=0", False), ("JSP_DISCORD=1\nJSP_DISCORD_SERVICE=0", False), ("#JSP_DISCORD=0", True),
+                  ("jsp_discord=0", False), ("JSP_DISCORD_AUTO_NAV=0", True)):
+    check("Discord step model: %r -> %s" % (txt, "app id added" if want else "kept"), discord_added_model(txt) == want)
 
 
 # the installer builds jsp-settings.exe from JStarsLauncher.cs; the v19 launcher is generated from it: both need the tab

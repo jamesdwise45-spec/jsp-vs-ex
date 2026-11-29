@@ -377,7 +377,7 @@ extern "C" void jsp_discord_start(void)
     switch (ch.st) {   // FIX (review): no built-in application; off until one is configured, or (FIX, test14 logs) JSP_DISCORD=1 takes the build's service's
     case jdp::AppId::Unset:
         if (set_id.empty() && !service_app().empty())
-            std::fprintf(stderr, "[discord] Rich Presence off: no Discord application set (JSP_DISCORD_APP_ID); this build offers one: Online Settings > Discord, Discord Rich Presence On (JSP_DISCORD=1)\n");
+            std::fprintf(stderr, "[discord] Rich Presence off: no Discord application set (JSP_DISCORD_APP_ID); this build offers one: Online Settings > Discord, Discord Rich Presence On (JSP_DISCORD_SERVICE=1)\n");
         else
             std::fprintf(stderr, "[discord] Rich Presence off: no Discord application set (JSP_DISCORD_APP_ID)\n");
         return;

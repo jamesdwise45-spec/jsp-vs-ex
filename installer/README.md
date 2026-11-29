@@ -289,8 +289,8 @@ in the settings window's Online tab: **Use** *label* (plus **(TEST BUILD)** for 
 and only it, writes the shared `repsn.ini` (re-psn on, that server, the tab's online name or a random `Player` + 4 digits) when neither
 `repsn.ini` nor `community.ini` exists in the shared folder and the game has no `repsn.ini` of its own, then adds `JSP_ROLLBACK=1` and
 `JSP_ROLLBACK_RELAY` (the service's relay) to `play_settings.txt` unless it already has a `JSP_ROLLBACK` line or a rollback role key, and
-adds the service's Discord application id as `JSP_DISCORD_APP_ID` unless the settings file has a `JSP_DISCORD` or `JSP_DISCORD_APP_ID`
-line. That is "Online Battle + rollback": the game's own Online Battle > Friendly Match pairs the players and rollback runs the fight.
+adds the service's Discord application id as `JSP_DISCORD_APP_ID` unless the player made a Discord choice (a `JSP_DISCORD_APP_ID` or
+`JSP_DISCORD_SERVICE` line, or `JSP_DISCORD=0`; the `JSP_DISCORD=1` line test14 wrote while it did nothing is no choice). That is "Online Battle + rollback": the game's own Online Battle > Friendly Match pairs the players and rollback runs the fight.
 Existing settings are never changed; the click says what it turned on and what it kept. `--no-online-defaults` (or
 `JSP_ONLINE_DEFAULTS=0`) only drops the first-run log lines. Tester guide:
 [docs/TESTING_ONLINE.md](../docs/TESTING_ONLINE.md). Without these files and settings, online is off. Setting up the server: download it from the [re-psn releases](https://github.com/undecuple/re-psn/releases) (Linux, or a
