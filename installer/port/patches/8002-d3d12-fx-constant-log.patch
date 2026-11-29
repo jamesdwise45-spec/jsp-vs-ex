@@ -1,4 +1,4 @@
-Patch 2522 (after 2521): FXK_LOG=1, a diagnostic that lists the fixed-resolution sampling constants of the effect passes.
+Patch 8002 (after 8001): FXK_LOG=1, a diagnostic that lists the fixed-resolution sampling constants of the effect passes.
 
 Diagnostic, off by default (one getenv at the first draw, then a single test per draw). For every draw that samples a texture,
 each fragment-program inline constant (read from the program in guest memory, as fpk_fill does) and each vertex constant whose
@@ -10,14 +10,14 @@ coordinates (resolution independent: the same screen width at any RES_SCALE) or 
 the constant bank and writes only stderr; at most 800 lines per run. Nothing the guest reads changes.
 
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index 86225d1..2f28fe0 100644
+index c3791de..7351d58 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
 @@ -6149,10 +6149,70 @@ __attribute__((target("sse4.1"))) static inline void ui_nt_load16(const void* p,
      const __m128i v = _mm_stream_load_si128((__m128i*)p);
      _mm_storeu_si128((__m128i*)out, v);
  }
-+/* 2522 FXK_LOG=1 (diagnostic, off by default): the fixed-resolution sampling constants of the effect passes. For each draw that
++/* 8002 FXK_LOG=1 (diagnostic, off by default): the fixed-resolution sampling constants of the effect passes. For each draw that
 + * samples a texture, every fragment-program inline constant and vertex constant whose value is k/N, with N a guest size in play
 + * (the target's, a sampled texture's, or 1280/720/640/360/320/180/160/90/80/45) and k a quarter-step between 1/4 and 16, is
 + * logged once per (program, bank, slot, lane, value) with the target and the textures it samples. Read-only: it reads guest
@@ -80,7 +80,7 @@ index 86225d1..2f28fe0 100644
  {
      const rsx_state* st = s_d3d.current_rsx_state;
      if (!s_d3d.vp_cb_mapped || !st || slot >= MAX_DRAWS) return;
-+    fxk_log(dr, st);   /* 2522 FXK_LOG (diagnostic) */
++    fxk_log(dr, st);   /* 8002 FXK_LOG (diagnostic) */
      /* FP texcoord scale (b1): 1/size for UNnormalized textures (fmt bit
       * 0x40 -- wave samples everything in texel space), 1.0 otherwise. */
      if (s_d3d.vp_fpcb_mapped) {

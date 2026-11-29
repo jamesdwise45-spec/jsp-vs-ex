@@ -1,4 +1,4 @@
-Patch 2521: a filtered downsample to the window instead of the DXGI stretch, and a swap chain that follows the window (DOWNSAMPLE).
+Patch 8001: a filtered downsample to the window instead of the DXGI stretch, and a swap chain that follows the window (DOWNSAMPLE).
 
 With RES_SCALE above 1 the swap chain used to be the render size (3840x2160 at 3x) and DXGI stretched it to the client area;
 shrinking that way skips source pixels, so supersampling gave shimmering edges instead of anti-aliasing. Now (DOWNSAMPLE unset or
@@ -17,14 +17,14 @@ Dumps, captures and readbacks read the back buffers as before (render size). Pre
 Log lines: "[DOWNSAMPLE] area filter on: render WxH, ..." once, "[DOWNSAMPLE] swap chain WxH (...)" per resize (first 40).
 
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index d2dcd42..86225d1 100644
+index d2dcd42..c3791de 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
 @@ -670,6 +670,20 @@ static float s_rs = 1.0f;   /* 2504: any factor 1-4 (1.25 = 900p, 1.5 = 1080p, 2
  /* A guest size in resource pixels at scale sc (rounded). */
  static u32 RSZ(u32 v, float sc) { return (u32)((float)v * sc + 0.5f); }
  static int s_rs_zfull = 0;
-+/* 2521 DOWNSAMPLE (presentation only): with RES_SCALE above 1 the game's back buffers become our own render-size targets and
++/* 8001 DOWNSAMPLE (presentation only): with RES_SCALE above 1 the game's back buffers become our own render-size targets and
 + * the swap chain follows the window's client size. When the render is larger than the client area in either direction, one
 + * fullscreen pass filters it down in linear light (1 = exact pixel-area average, the default; 2 = Lanczos-2, sharper); when it is
 + * not, the frame is copied 1:1 into a render-size swap chain that DXGI stretches as before. DOWNSAMPLE=0, or RES_SCALE 1:
@@ -45,7 +45,7 @@ index d2dcd42..86225d1 100644
  /* 7938: the adapter the device runs on, for the video memory figures of the [RSXMEM] line (NULL: not available). */
  static IDXGIAdapter3* s_vram_ad = NULL;
  
-+/* ---- 2521 DOWNSAMPLE: present-time filter from the render size to the window's client size (see s_ds_mode). ---- */
++/* ---- 8001 DOWNSAMPLE: present-time filter from the render size to the window's client size (see s_ds_mode). ---- */
 +static HRESULT ds_make_target(u32 w, u32 h, ID3D12Resource** out)
 +{
 +    /* the swap chain's own format and flags; created in PRESENT (= COMMON), the state the frame code expects a back buffer in */
@@ -261,7 +261,7 @@ index d2dcd42..86225d1 100644
      s_d3d.rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rtv_heap, &rtv_handle);
  
      for (u32 i = 0; i < FRAME_COUNT; i++) {
-+        if (s_ds_mode)   /* 2521: the game's back buffer is our own render-size target; ds_present puts it on the swap chain */
++        if (s_ds_mode)   /* 8001: the game's back buffer is our own render-size target; ds_present puts it on the swap chain */
 +            hr = ds_make_target(width, height, &s_d3d.render_targets[i]);
 +        else
          hr = s_d3d.swap_chain->lpVtbl->GetBuffer(
@@ -271,7 +271,7 @@ index d2dcd42..86225d1 100644
              s_d3d.device, s_d3d.render_targets[i], NULL, rtv_handle);
          rtv_handle.ptr += s_d3d.rtv_descriptor_size;
      }
-+    if (s_ds_mode && ds_init(width, height, sc_desc.Flags) != 0) return -1;   /* 2521 */
++    if (s_ds_mode && ds_init(width, height, sc_desc.Flags) != 0) return -1;   /* 8001 */
  
      /* ---------------------------------------------------------------
       * Depth/stencil buffer
@@ -279,7 +279,7 @@ index d2dcd42..86225d1 100644
          barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
          s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &barrier);
      }
-+    if (f->present && s_ds_mode && s_ds_rtv) ds_present(fi);   /* 2521: back buffer -> swap chain (filtered when larger) */
++    if (f->present && s_ds_mode && s_ds_rtv) ds_present(fi);   /* 8001: back buffer -> swap chain (filtered when larger) */
  
      rtread_issue();
      gput_end();   /* patch 2906 */
@@ -287,7 +287,7 @@ index d2dcd42..86225d1 100644
          if (s_rs > 1)
              fprintf(stderr, "[RES_SCALE] %g: guest %ux%u renders at %ux%u%s%c", s_rs, width, height,
                      RSZ(width, s_rs), RSZ(height, s_rs), s_rs_zfull ? " (ZCOPY_FULL)" : "", 10);
-+        /* 2521 DOWNSAMPLE: 1 (unset) area filter, 2 Lanczos-2, 0 the old DXGI stretch; only when the render is scaled */
++        /* 8001 DOWNSAMPLE: 1 (unset) area filter, 2 Lanczos-2, 0 the old DXGI stretch; only when the render is scaled */
 +        const char* ds = getenv("DOWNSAMPLE");
 +        s_ds_mode = (ds && *ds) ? atoi(ds) : 1;
 +        if (s_ds_mode < 0 || s_ds_mode > 2) s_ds_mode = 1;
@@ -300,7 +300,7 @@ index d2dcd42..86225d1 100644
          if (s_d3d.cmd_allocators[i]) s_d3d.cmd_allocators[i]->lpVtbl->Release(s_d3d.cmd_allocators[i]);
          if (s_d3d.render_targets[i]) s_d3d.render_targets[i]->lpVtbl->Release(s_d3d.render_targets[i]);
      }
-+    ds_shutdown();   /* 2521 */
++    ds_shutdown();   /* 8001 */
      if (s_d3d.rtv_heap) s_d3d.rtv_heap->lpVtbl->Release(s_d3d.rtv_heap);
      if (s_d3d.swap_chain) s_d3d.swap_chain->lpVtbl->Release(s_d3d.swap_chain);
      if (s_d3d.cmd_queue) s_d3d.cmd_queue->lpVtbl->Release(s_d3d.cmd_queue);
