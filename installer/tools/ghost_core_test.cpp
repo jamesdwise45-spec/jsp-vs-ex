@@ -1,0 +1,153 @@
+// Host test of installer/port/jsp/jsp_ghost_core.h (ghost CPU Phase 1): the .jghost loader and its refusals (plus random mutations),
+// the situation key against the shared vectors from ghost_build.py, the back-off lookup, the policy's determinism, its pad (fight
+// buttons only, chunks played as written), the levels and the stick maths. No game, no GPU.
+//   ghost_core_test <ghost_key_vectors.csv> <synth.jghost> <synth_style.jghost>
+#include "../port/jsp/jsp_ghost_core.h"
+#include <algorithm>
+#include <cstdio>
+#include <iterator>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+static int fails = 0, checks = 0;
+#define CHECK(c) do { checks++; if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
+using namespace jgh;
+
+static std::vector<uint8_t> slurp(const char* p)
+{
+    std::ifstream f(p, std::ios::binary);
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+static void put32(std::vector<uint8_t>& d, size_t o, uint32_t v) { for (int i = 0; i < 4; i++) d[o + i] = (uint8_t)(v >> (8 * i)); }
+static void reseal(std::vector<uint8_t>& d)   // a body edit with a fresh SHA, so the rule behind the SHA is the one tested
+{
+    jpsm::Sha256 h; h.update(d.data() + kHeader, d.size() - kHeader); const jpsm::Digest g = h.finish();
+    std::memcpy(d.data() + 84, g.data(), 32);
+}
+static size_t sec_off(const std::vector<uint8_t>& d, const char* t, uint32_t* size = nullptr)
+{
+    const uint8_t* b = d.data() + kHeader;
+    for (uint32_t i = 0; i < rd16(b); i++) if (rd32(b + 4 + 12 * i) == tag(t)) { if (size) *size = rd32(b + 12 + 12 * i); return kHeader + rd32(b + 8 + 12 * i); }
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 4) { std::printf("usage: ghost_core_test vectors.csv synth.jghost synth_style.jghost\n"); return 2; }
+    // ---- the key: the same as the Python builder's, row by row
+    Ghost tg; tg.mask = kMaskAll;
+    {
+        std::ifstream f(argv[1]); std::string line; int n = 0, bad = 0;
+        while (std::getline(f, line)) {
+            if (line.empty()) continue;
+            if (line[0] == '#') {
+                const size_t p = line.find("move map:");
+                if (p != std::string::npos) { std::istringstream is(line.substr(p + 9)); std::string kv;
+                    while (is >> kv) { const size_t c = kv.find(':'); tg.move.push_back({ (uint32_t)std::stoul(kv.substr(0, c)), (uint8_t)std::stoi(kv.substr(c + 1)) }); }
+                    std::sort(tg.move.begin(), tg.move.end()); }
+                continue;
+            }
+            std::vector<std::string> c; std::stringstream ss(line); std::string x;
+            while (std::getline(ss, x, ',')) c.push_back(x);
+            if (c.size() != 24 + 3 + 4) { bad++; continue; }
+            auto ob = [&](int b) { Obs o; o.ok = std::stoi(c[b]) != 0; o.x = std::stof(c[b + 1]); o.y = std::stof(c[b + 2]); o.z = std::stof(c[b + 3]); o.yaw = std::stof(c[b + 4]);
+                                   o.hp = std::stoi(c[b + 5]); o.hp_max = std::stoi(c[b + 6]); o.act = std::stoi(c[b + 7]); return o; };
+            const Obs me = ob(0), on = ob(8), ot = ob(16);
+            tg.mask = (uint16_t)std::stoi(c[26]);
+            uint8_t fe[kFeats]; features(tg, me, on, ot, std::stoi(c[24]), std::stoi(c[25]), fe);
+            for (int lv = 0; lv < 4; lv++) { const uint64_t want = std::stoull(c[27 + lv], nullptr, 16); if (make_key(lv, fe) != want) { bad++; if (bad < 4) std::printf("key mismatch line %d L%d: %016llX want %016llX\n", n, lv, (unsigned long long)make_key(lv, fe), (unsigned long long)want); } }
+            n++;
+        }
+        CHECK(n >= 300); CHECK(bad == 0);
+        std::printf("key vectors: %d rows, %d mismatches\n", n, bad);
+    }
+    // ---- the loader
+    const std::vector<uint8_t> good = slurp(argv[2]), sty = slurp(argv[3]);
+    Ghost g; std::string why;
+    CHECK(good.size() > 1000);
+    CHECK(load(good.data(), good.size(), &g, &why)); if (!why.empty()) std::printf("load: %s\n", why.c_str());
+    CHECK(g.character == 39 && g.alias == "synth test" && (g.flags & 1) && g.level == 4 && g.gameplay == kGameplayId && !g.style.on);
+    CHECK(!g.act.empty() && !g.keys[3].empty() && !g.choi.empty() && g.lev[3].temp == 1.0f && g.lev[0].mistakes > 0);
+    Ghost gs; CHECK(load(sty.data(), sty.size(), &gs, &why) && gs.style.on && gs.style.cls[kLight] == 2.0f);
+    { Ghost x; CHECK(!load(good.data(), good.size(), &x, &why, kGameplayId ^ 1) && why.find("gameplay id") != std::string::npos); }   // another game build of fighting
+    { Ghost x; CHECK(!load(good.data(), good.size(), &x, &why, kGameplayId, 17) && why.find("character") != std::string::npos); }
+    CHECK(load(good.data(), good.size(), &g, &why, kGameplayId, 39));
+    auto refused = [&](std::vector<uint8_t> d, const char* expect) { Ghost x; std::string w; const bool ok = load(d.data(), d.size(), &x, &w);
+        if (ok || w.find(expect) == std::string::npos) std::printf("  expected refusal '%s', got %s '%s'\n", expect, ok ? "loaded" : "refused", w.c_str()); return !ok && w.find(expect) != std::string::npos; };
+    { auto d = good; d.resize(d.size() - 1); CHECK(refused(d, "body size")); }
+    { auto d = good; d.resize(100); CHECK(refused(d, "size")); }
+    { auto d = good; d[0] = 'X'; CHECK(refused(d, "magic")); }
+    { auto d = good; d[8] = 2; CHECK(refused(d, "format version")); }
+    { auto d = good; d[good.size() - 1] ^= 1; CHECK(refused(d, "SHA-256")); }
+    { auto d = good; d[130] = 1; CHECK(refused(d, "reserved")); }
+    { auto d = good; d[40] = '!'; CHECK(refused(d, "alias")); }
+    { auto d = good; put32(d, 16, 0); CHECK(refused(d, "schema")); }
+    { auto d = good; uint32_t sz; const size_t o = sec_off(d, "ACTN", &sz); d[o + 4] = 0x08; d[o + 5] = 0x00; reseal(d); CHECK(refused(d, "ACTN")); }   // START in a step
+    { auto d = good; const size_t o = sec_off(d, "ACTN"); d[o] = 17; reseal(d); CHECK(refused(d, "ACTN")); }
+    { auto d = good; uint32_t sz; const size_t o = sec_off(d, "KEY3", &sz); if (sz >= 32) { std::swap_ranges(d.begin() + o, d.begin() + o + 16, d.begin() + o + 16); reseal(d); CHECK(refused(d, "KEY order")); } }
+    { auto d = good; const size_t o = sec_off(d, "CHOI"); d[o] = 0xFF; d[o + 1] = 0xFF; reseal(d); CHECK(refused(d, "CHOI")); }
+    { auto d = good; const size_t o = sec_off(d, "LEVL"); d[o] = 0; d[o + 1] = 0; reseal(d); CHECK(refused(d, "LEVL")); }
+    { auto d = good; d[kHeader + 4] = 'Z'; reseal(d); CHECK(refused(d, "unknown section")); }
+    { // random mutations of the body: never a crash, never a load of a changed body (the SHA), and resealed ones only load if valid
+        std::srand(5); int loaded_changed = 0, resealed_ok = 0;
+        for (int i = 0; i < 20000; i++) {
+            auto d = good; const int nb = 1 + std::rand() % 4;
+            for (int k = 0; k < nb; k++) d[kHeader + (size_t)std::rand() % (d.size() - kHeader)] ^= (uint8_t)(1 + std::rand() % 255);
+            Ghost x; std::string w;
+            if (d != good && load(d.data(), d.size(), &x, &w)) loaded_changed++;
+            reseal(d); if (load(d.data(), d.size(), &x, &w)) resealed_ok++;   // must not crash; may load when the change is benign (counts)
+        }
+        CHECK(loaded_changed == 0);
+        std::printf("mutations: 20000, changed bodies loaded without a fresh SHA: %d, resealed that still pass the rules: %d\n", loaded_changed, resealed_ok);
+    }
+    // ---- the policy: synthetic fight rows
+    auto run = [&](const Ghost& gh, int level, uint64_t seed, std::vector<uint32_t>* stream, Stats* st) {
+        Policy p; p.reset(&gh, nullptr, level, seed);
+        std::srand(9);
+        Obs me, op; me.ok = op.ok = true; me.hp = op.hp = me.hp_max = op.hp_max = 400000;
+        const int32_t acts[] = { 0, 10, 23, 35, 88, 60, 50, 70 };
+        int bad = 0;
+        for (int t = 0; t < 10000; t++) {
+            if (t % 7 == 0) { me.act = acts[std::rand() % 8]; op.act = acts[std::rand() % 8]; }
+            me.x = (float)(std::rand() % 2000) / 100.0f - 10; me.z = 0; op.x = 0; op.z = (float)(std::rand() % 400) / 100.0f; me.yaw = 90;
+            if (me.act == 70) me.hp -= 100;
+            const Out o = p.tick(me, op, t % 9000);
+            if (o.buttons & ~kFightButtons) bad++;
+            if (stream) stream->push_back(((uint32_t)o.buttons << 16) | ((uint32_t)o.dir << 8) | ((uint32_t)o.mag << 4) | (o.cpu ? 1u : 0u));
+        }
+        if (st) *st = p.stats();
+        return bad;
+    };
+    std::vector<uint32_t> s1, s2, s3; Stats a1, a4;
+    CHECK(run(g, 4, 1234, &s1, &a4) == 0);
+    run(g, 4, 1234, &s2, nullptr); run(g, 4, 999, &s3, nullptr);
+    CHECK(s1 == s2); CHECK(s1 != s3);
+    CHECK(run(g, 1, 1234, nullptr, &a1) == 0);
+    CHECK(a4.decisions > 300 && a4.src[kSrcMistake] == 0 && a1.src[kSrcMistake] > 0);
+    { uint32_t sum = 0; for (int i = 0; i < kSrcN; i++) sum += a4.src[i]; CHECK(sum == a4.decisions); }
+    { int press = 0; for (uint32_t v : s1) press += (v >> 16) != 0; CHECK(press > 500); }
+    std::printf("policy: level 4 decisions %u (L0 %u L1 %u L2 %u L3 %u cpu %u), level 1 decisions %u mistakes %u, punished %u\n", a4.decisions, a4.src[0], a4.src[1],
+                a4.src[2], a4.src[3], a4.src[kSrcCpu], a1.decisions, a1.src[kSrcMistake], a4.punished);
+    // an empty ghost (no keys) hands the slot to the game's CPU, for kCpuStay ticks at a time
+    { Ghost e = g; for (auto& k : e.keys) k.clear(); Policy p; p.reset(&e, nullptr, 4, 1); Obs me, op; me.ok = op.ok = true; me.hp_max = op.hp_max = me.hp = op.hp = 1; me.act = 0; op.act = 0; op.z = 3;
+      int cpu = 0; for (int t = 0; t < 300; t++) cpu += p.tick(me, op, 0).cpu; CHECK(cpu >= 280);
+      // ... unless the house ghost answers
+      Policy q; q.reset(&e, &g, 4, 1); int cpu2 = 0; for (int t = 0; t < 300; t++) cpu2 += q.tick(me, op, 0).cpu; CHECK(cpu2 < 30 && q.stats().src[kSrcHouse] > 0); }
+    // hit-stun drops the chunk at once: neutral pad while hit
+    { Policy p; p.reset(&g, nullptr, 4, 3); Obs me, op; me.ok = op.ok = true; me.hp_max = op.hp_max = me.hp = op.hp = 1; op.z = 3; me.act = 0;
+      for (int t = 0; t < 50; t++) p.tick(me, op, 0);
+      me.act = 70; Out o = p.tick(me, op, 0); CHECK(o.buttons == 0 && o.dir == 0 && !o.cpu); }
+    // ---- directions and the stick: toward the opponent with the camera looking at it is stick up
+    { double wx, wz; dir_world(1, 0, 1, &wx, &wz); CHECK(std::fabs(wx) < 1e-9 && std::fabs(wz - 1) < 1e-9);
+      dir_world(5, 0, 1, &wx, &wz); CHECK(std::fabs(wz + 1) < 1e-9);
+      dir_world(3, 0, 1, &wx, &wz); CHECK(std::fabs(wx - 1) < 1e-9);   // right of +z is (tz, -tx) = (1, 0)
+      uint8_t sx, sy; stick_for(0, 1, 1, 0, 0, 1, 2, &sx, &sy); CHECK(sx == 128 && sy == 1);
+      stick_for(1, 0, 1, 0, 0, 1, 2, &sx, &sy); CHECK(sx == 255 && sy == 128);
+      stick_for(1, 0, 1, 0, 0, 1, 0, &sx, &sy); CHECK(sx == 128 && sy == 128); }
+    // ids are fixed texts (a change is a format change: ghost_build.py must change with it)
+    CHECK(kGameplayId == fnv("J-Stars Victory VS+ BLUS31519 1.00 | ghost state map 1 (STATE_MAP.md 2026-11-29)"));
+    std::printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
+    return fails ? 1 : 0;
+}

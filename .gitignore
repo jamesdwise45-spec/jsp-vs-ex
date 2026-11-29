@@ -193,6 +193,11 @@ __pycache__/
 !/installer/tools/net_perf_test.sh
 !/installer/tools/hitch_test.cpp
 !/installer/tools/hitch_test.sh
+!/installer/tools/ghost_rec_test.cpp
+!/installer/tools/ghost_rec_test.sh
+!/installer/tools/ghost_core_test.cpp
+!/installer/tools/ghost_core_test.sh
+!/installer/tools/ghost_key_vectors.csv
 !/installer/tools/snapshot_hostthr_test.cpp
 !/installer/tools/snapshot_hostthr_test.sh
 !/installer/tools/native_fight_test.cpp
