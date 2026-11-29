@@ -302,6 +302,19 @@ static void mp_put(MpTex& t, const uint8_t* src)
     std::memcpy(vm_base + t.addr, src, t.bytes); t.fwrote = mp_fnv(src, t.prefix);
     { static const bool lg = std::getenv("MP_LOG") != nullptr; static int n = 0; if (lg && n < 400) { n++; std::printf("[mpput] %08X <- fnv %08X\n", t.addr, t.fwrote); std::fflush(stdout); } }
 }
+/* The "Training Mode" row label (the owner 2026-11-29: the Training menu in game art and the game's font, no Fira): drawn by feat_training_menu.cpp
+ * in the game's system font SpFt, read from the player's disc copy (jsp_train_skin.h label_rgba + dxt5_encode), in the row labels' light / dark
+ * styles. Until that art is read (a background thread the first mp_pad starts) the row shows no label (blank blocks); mp_pad writes the page
+ * again once it is there. Never the port's Fira picture of mp_pic_<lang>.inc. */
+extern "C" __attribute__((weak)) const uint8_t* jsp_train_label_dxt5(const char* text_utf8, int dark);   /* 13200 bytes, or null until ready */
+extern "C" __attribute__((weak)) void jsp_train_art_start(void);
+static const uint8_t* mp_training_label(int st)
+{
+    static const std::vector<uint8_t> blank(kMpLabBytes, 0);
+    const uint8_t* p = jsp_train_label_dxt5 ? jsp_train_label_dxt5(jml::text(jml::MENU_TRAINING_MODE, mp_lang()).c_str(), st) : nullptr;
+    return p ? p : blank.data();
+}
+static bool mp_training_label_ready() { return jsp_train_label_dxt5 && jsp_train_label_dxt5(jml::text(jml::MENU_TRAINING_MODE, mp_lang()).c_str(), 0) != nullptr; }
 /* the pictures of one page into the row textures (call with the lock held) */
 static void mp_write_page(int page)
 {
@@ -310,6 +323,7 @@ static void mp_write_page(int page)
         const int want = mp_lab_of(page, r), slot = k_mp_row_lab[r];
         for (int st = 0; st < 2; st++) {
             const uint8_t* src = want < 0 ? blank.data() : want >= 100 ? mp_cur_set().lab[want - 100][st] : (g_mp_lab[want][st].orig.size() == kMpLabBytes ? g_mp_lab[want][st].orig.data() : nullptr);
+            if (want == 101) src = mp_training_label(st);   /* the Training Mode row: the game's font (above), never the Fira picture */
             mp_put(g_mp_lab[slot][st], src); }
     }
     mp_put(g_mp_title, page == 1 ? mp_cur_set().title : (g_mp_title.orig.empty() ? nullptr : g_mp_title.orig.data()));
@@ -424,6 +438,9 @@ void mp_pad(uint32_t port, uint16_t* b)
      * 2026-11-19_0043: the Cross on Battle Modes also opened J-Adventure; jsp_main_list_open() is not true on every poll) */
     static bool eat[2] = { false, false };
     if (eat[port]) { if (cur & (CROSS | START | CIRCLE)) { *b = (uint16_t)(*b & ~(CROSS | START | CIRCLE)); return; } eat[port] = false; }
+    if (jsp_train_art_start) jsp_train_art_start();   /* the game's art for the Training Mode label (and the Training menu), once */
+    { static bool lab_in = false;   /* the Training Mode label's picture arrived after the page was written: write it again */
+      if (!lab_in && mp_training_label_ready()) { lab_in = true; std::lock_guard<std::mutex> lk(g_mp_tex_mx); mp_write_page(g_mp_page); } }
     if (g_mp_applied != g_mp_page) { std::lock_guard<std::mutex> lk(g_mp_tex_mx); mp_write_page(g_mp_page); }
     if (g_ps_wait == 1) {   /* the list is sliding out for the settings screen */
         *b = 0;
