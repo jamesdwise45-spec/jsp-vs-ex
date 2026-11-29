@@ -41,6 +41,7 @@ extern "C" volatile int g_ghost_play_on = 0;
 namespace {
 
 constexpr uint32_t kSetup = 0x009540E4u, kSetupP = 0x0095158Cu;
+constexpr uint32_t kStill = 300;   // ticks (10 s) of nobody moving, acting or losing health: the match is over (result) or frozen
 constexpr uint32_t kPadVt = 0x00875858u, kCamVt = 0x00874DF8u, kCamUpdate = 0x0006FF10u;
 
 bool plausible(uint32_t p) { return p >= 0x10000u && p < 0xF0000000u && !(p & 3u); }
@@ -69,6 +70,7 @@ struct Live {
     uint16_t b = 0; uint8_t lx = 128, ly = 128;   // the pad served on port 1
     jgh::Policy pol;
     uint32_t fight = 0, ticks = 0, cam_miss = 0, served = 0, still = 0;
+    bool moved = false;
     jgr::Row last;
     double us_sum = 0, us_max = 0;
     FILE* trace = nullptr;
@@ -189,13 +191,20 @@ void start(uint32_t fight_no)
     std::fflush(stdout);
 }
 
-// the slot's pad object: pads number the fighters that take part, in setup order
+// the slot's pad object. Run p1_g1smoke (2 vs 2): the pad's +0x14 is the fighter's BATTLE UNIT (unit 0 slot 0, 1 slot 2, 2 slot 1, 3 slot 3,
+// as STATE_MAP.md), and +0x08 is its owner object; so the pad is the one whose +0x14 is the slot's unit and whose +0x08 is an owner object
+// (class 0x00876538). In a 1 vs 1 the units are 0 and 1 (slot 2 = unit 1 again).
+constexpr uint32_t kOwnerVt = 0x00876538u;
+int unit_of_slot(int s) { return s == 0 ? 0 : s == 1 ? 2 : s == 2 ? 1 : 3; }
 uint32_t find_pad()
 {
-    int idx = 0;
-    for (int k = 0; k < g_slot; k++) if (vm_read32(setup_field(k, 0x08)) != 2) idx++;
+    const uint32_t unit = (uint32_t)unit_of_slot(g_slot);
     std::lock_guard<std::mutex> lk(g_mu);
-    for (uint32_t p : g_pads) if (vm_read32(p) == kPadVt && vm_read32(p + 0x14) == (uint32_t)idx) return p;
+    for (uint32_t p : g_pads) {
+        if (vm_read32(p) != kPadVt || vm_read32(p + 0x14) != unit) continue;
+        const uint32_t o = vm_read32(p + 0x08);
+        if (plausible(o) && vm_read32(o) == kOwnerVt) return p;
+    }
     return 0;
 }
 
@@ -247,7 +256,7 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
         if (g.on || g.flipped) release("a new fight");
         { std::lock_guard<std::mutex> lk(g_mu); g_pads.clear(); g_cams.clear(); }
         start(fight_no);
-        g.still = 0;
+        g.still = 0; g.moved = false;
     }
     if (closed) { if (g.on || g.flipped) release("the fight ended or the offline gate closed"); g.refused = false; return; }
     if (!g.on) return;
@@ -259,10 +268,11 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
           if (a.ok != b.ok || a.x != b.x || a.z != b.z || a.act != b.act || a.hp != b.hp) chg = true;
       }
       g.last = r;
-      if (chg) g.still = 0; else g.still++;
-      if (g.still >= 45) {
+      if (chg) { if (g.still >= kStill) { std::printf("[ghost] fight %u: moving again after %u still ticks: the ghost plays on\n", g.fight, g.still); std::fflush(stdout); } g.still = 0; g.moved = true; }
+      else g.still++;
+      if (g.moved && g.still >= kStill) {   // only after the fight has moved once (the intros stand still too)
           if (g.flipped) { set_driver(g.pad, 3); g.flipped = false; }
-          if (g.still == 45) { std::printf("[ghost] fight %u: everything stands still (the match is over or frozen): the CPU driver until it moves again\n", g.fight); std::fflush(stdout); }
+          if (g.still == kStill) { std::printf("[ghost] fight %u: the match looks over (everything stood still %u ticks): the CPU driver until it moves again\n", g.fight, kStill); std::fflush(stdout); }
           g.b = 0; g.lx = g.ly = 128; return;
       } }
 #ifdef _WIN32
