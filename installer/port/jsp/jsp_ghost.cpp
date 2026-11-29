@@ -376,6 +376,7 @@ extern "C" int jsp_ghost_play_pad0(uint16_t* b, uint16_t* lx, uint16_t* ly)
 
 // ---- GT0: Ghost Training (feat_ghost_training.cpp). All on the pad-read thread, like jsp_ghost_play_row. ----
 extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on);   // jsp_ghost_rec.cpp: 0 = not this disc (US 1.00 only)
+extern "C" int jsp_ghost_rec_span_open(void);
 
 // THE DRIVER SEAM (GT0): the slot a Training ghost plays. The product layout is slot 2, the human's opponent; Phase 1's driver cannot
 // drive a CPU slot yet (P1_RESULTS.md section 4: the CPU slot's pad does not read port 1), so until feat/ghost-p2 lands the in-game dev
@@ -445,6 +446,9 @@ extern "C" int jsp_ghost_gt_begin(void)
 {
     if (!g_gt_armed) return 0;
     if (g.on || g.flipped) release("the match was restarted");
+    // FIX (run g2): before the span is open (the recorder had been off) the ghost starts with it, at its first row (jsp_ghost_play_row's
+    // "opened"); starting here would be closed again at once by the not-yet-open span
+    if (!jsp_ghost_rec_span_open()) return 0;
     start(g.fight + 1000u);   // a fresh seed for the restarted match (the fight number only feeds the seed and the log)
     g.still = 0; g.moved = false;
     return g.on ? 1 : 0;

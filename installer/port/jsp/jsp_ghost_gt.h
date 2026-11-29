@@ -253,7 +253,7 @@ inline int winner_of(const jgh::Obs& ghost, const jgh::Obs& player)
 
 // ---- "Record my fights": off by default; a short consent first, a second press agrees (the UX review B7: not CONSENT.md) -------------
 inline constexpr const char* kConsentHelp =
-    "Saves every offline fight, any mode, as files on this PC. Never online, nothing uploaded. Support bundles include them. Right: agree.";
+    "Saves offline fights (any mode) on this PC. Never online. Support bundles include them. Right: agree.";
 inline constexpr const char* kRecordHelp = "On: your offline fights (any mode) are saved on this PC; support bundles include them. Off any time.";
 class Consent {
 public:

@@ -295,7 +295,8 @@ extern "C" void jsp_gt_cs_set(int on)
 // Once per port-0 pad read (jsp_game.cpp game_pad_filter): the rules, the requests, the offline gate.
 extern "C" void jsp_gt_tick(void)
 {
-    static bool fight_prev = false, paused_prev = false;
+    static bool fight_prev = false;
+    static unsigned long long gone_at = 0;   // since when the pause has been away while a request waits for the game's answer
     if (!jsp_training_active()) {   // Training left: everything back
         if (g_flow.armed() || g_flow.live() || g_flow.pending()) all_off("Training was left");
         if (g_rules.active()) state_set(g_rules.leave());
@@ -310,7 +311,12 @@ extern "C" void jsp_gt_tick(void)
         if (g_flow.live()) { char b[16]; std::snprintf(b, sizeof b, "%d", g_flow.level()); say("a ghost match begins (standard rules, level %s)", b); }
     }
     fight_prev = fight;
-    if (g_flow.pending() && paused_prev && !paused) {   // the game's Yes: the Restart happens
+    // the game's Yes: the pause is over for good. FIX (run g2): its pause info blinks to "no pause" for a moment while the Yes / No box
+    // comes up, which counted as a Yes; now the pause must stay away kYesMs (a No brings the pause list back: jsp_ghost_menu_opened).
+    constexpr unsigned long long kYesMs = 400;
+    const unsigned long long now = GetTickCount64();
+    if (!g_flow.pending() || paused) gone_at = 0; else if (!gone_at) gone_at = now;
+    if (g_flow.pending() && gone_at && now - gone_at >= kYesMs) {   // the Restart happens
         const int req = g_flow.pending();
         g_flow.commit(); g_time_was = -1;
         if (req == jgt::kReqStart) { if (arm_driver("Start Ghost Match")) jsp_ghost_gt_begin(); else all_off("the ghost could not be loaded"); }
@@ -318,7 +324,6 @@ extern "C" void jsp_gt_tick(void)
         else if (req == jgt::kReqBack) jsp_ghost_gt_disarm("Back to Training");
         say(req == jgt::kReqBack ? "the match restarts with the practice rules" : "the match restarts as a ghost match");
     }
-    paused_prev = paused;
     // the rules: saved and turned off for a ghost match, put back as they were after it
     if (g_flow.live()) {
         const jgt::TrainState want = g_rules.enter(state_now(), g_flow.level());

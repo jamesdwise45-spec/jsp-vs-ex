@@ -312,6 +312,8 @@ extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on)
     return 1;
 }
 extern "C" int jsp_ghost_rec_writing(void) { return g_rec_write ? 1 : 0; }
+// GT0 (jsp_ghost.cpp jsp_ghost_gt_begin): the recorder's fight span is open (a fight is going on that the ghost can join now)
+extern "C" int jsp_ghost_rec_span_open(void) { return g_span.open() ? 1 : 0; }
 
 // Port 0's pad read, after every other filter: the pad the game reads this frame.
 extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint16_t rx, uint16_t ry)
