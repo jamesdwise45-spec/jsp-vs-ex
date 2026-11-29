@@ -45,9 +45,10 @@
  * JSP_DISCORD_AUTO_NAV (ENHANCEMENT, on unless 0; only with the game's own online on and JSP_DISCORD not 0): a Discord Join
  *   (jsp_discord_take_join) runs "home battle row4 X~sub4@7000 w2500 D w1000 X w4000 D w1000 J end" for the player: home = Circle back to the
  *   main menu list, J = Cross every 5 s until jsp_discord_join_state says joined (one more search on a failure, then it gives up).
- *   FIX: it hands the pad back on the player's own input, after 60 s in any case, when Circle does not reach the main menu in 15 s (a
- *   Yes/No box: it never answers one) and when the join is dropped (state 0: no Cross on an unfiltered room list); between its presses the
- *   player's input passes through. The AUTO_ONLINE test autopilot keeps its old behaviour (no limit, pad zeroed).
+ *   FIX: it hands the pad back on the player's fresh Circle (or the stick held far out, jsp_native_nav_gate.h), after 60 s in any case, when
+ *   Circle does not reach the main menu in 15 s (a Yes/No box: it never answers one) and when the join is dropped (state 0: no Cross on an
+ *   unfiltered room list). FIX (test14 tester logs): while it drives, the player's other presses are held back (they stopped 30 of 30 drives
+ *   and a Cross on the Online Battle list picked Rank Match). The AUTO_ONLINE test autopilot keeps its old behaviour (no limit, pad zeroed).
  * Addresses: the US 1.00 EBOOT's. */
 #include <algorithm>
 #include <atomic>
@@ -79,6 +80,7 @@ extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 #include "jsp_net_pick_own.h"    // FIX (pick7): the fighter map the coming session will build (predict_map, the planned seats)
 #include "jsp_net_pick_page.h"   // ENHANCEMENT (JSP_PICK_NATIVE_SELECT=1): the Battle settings page's update targets
 #include "jsp_net_1v1.h"         // ENHANCEMENT (test14, online 1 vs 1): the room write and the world write at the builder, the agreed mode (jsp_online_1v1_*)
+#include "jsp_native_nav_gate.h" // FIX (test14 tester logs): when a menu drive hands the pad back (a fresh Circle or the stick held far out only)
 extern "C" int jsp_setting_get(const char* key, char* out, int n);
 extern "C" __attribute__((weak)) int jsp_online_menu_overlay_held(void);   /* jsp_online_menu.cpp (layout B): its pages hold the screen and pads */
 /* jsp_net_game.cpp (ENHANCEMENT, post-game / pick): the pair the coming build applies, whether one is active, the switch, and the AUTO_ONLINE steps */
@@ -579,12 +581,14 @@ uint16_t g_button = 0;
 unsigned g_every = 5000;
 bool g_auto_on = false;
 int g_sub = 0;   /* per-step sub state */
-/* FIX (Discord auto-nav): the running script is the Discord one (not the AUTO_ONLINE test autopilot): it ends at g_nav_deadline, hands the pad
- * back on the player's own input (buttons not already held when it started, g_nav_held0; a stick once it was centred) and passes the player's
- * input through between its presses. */
-bool g_discord_run = false, g_nav_stick_ok = false;
+/* FIX (Discord auto-nav): the running script is the Discord one or an online-menu hand-off (not the AUTO_ONLINE test autopilot): it ends at
+ * g_nav_deadline and hands the pad back on a deliberate abort only.
+ * FIX (test14 tester logs: 30 of 30 hand-offs stopped "by the player's input": the players' own Cross presses while the game's Online Battle panel
+ * came up, see jsp_native_nav_gate.h): the player's input is held back while the drive runs (it no longer passes through between the scripted
+ * presses, where a Cross picked Rank Match) and only a fresh Circle or the stick held far out hands the pad back. */
+bool g_discord_run = false;
 unsigned long long g_nav_deadline = 0;
-uint16_t g_nav_held0 = 0;
+jnng::Gate g_nav_gate;
 const unsigned long long k_nav_limit_ms = 60000;
 
 /* Main menu row 4 = Online Battle (submenu word 0x0095654C becomes 4); its list: Rank Match, Friendly Match (Down once), ...;
@@ -664,17 +668,17 @@ void auto_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     const unsigned long long now = now_ms();
     if (g_discord_run) {   /* FIX: *b / *lx / *ly are still the player's real pad here (read before anything below writes them) */
-        g_nav_held0 &= *b;   /* a button held at the start counts once it was let go */
-        const bool stick_out = std::abs((int)*lx - 128) > 48 || std::abs((int)*ly - 128) > 48;
-        if (!stick_out) g_nav_stick_ok = true;
-        const char* why = (*b & ~g_nav_held0) || (stick_out && g_nav_stick_ok) ? "the player's input" : now >= g_nav_deadline ? "the 60 s limit" : nullptr;
+        const uint16_t injected = g_pick ? (uint16_t)jsp_pick_pressing() : 0;   /* the after-match drive's press is never the player's */
+        const jnng::Tick t = g_nav_gate.tick(*b, (int)*lx, (int)*ly, injected, now);
+        if (t.ignored && g_nav_gate.ignored() == 1)
+            NLOG("[auto-online] menu drive: the player's press %04X held back at step %zu (the drive keeps the pad; Circle stops it)\n", (unsigned)t.ignored, g_step);
+        const char* why = t.abort != jnng::Why::None ? jnng::why_text(t.abort) : now >= g_nav_deadline ? "the 60 s limit" : nullptr;
         if (why) {
             g_auto_on = false; g_discord_run = false; g_press_until = 0;
-            /* FIX (test14 tester logs: 30 of 30 online-menu hand-offs stopped "by the player's input", most 0.3-1.2 s after the game's Online Battle
-             * panel opened): which buttons / stick did it, so the next logs tell a real press from an injected or stray one */
-            NLOG("[auto-online] discord auto-nav stopped at step %zu (%s) at %.1f s: pad handed back (buttons %04X new %04X, stick %d,%d)\n", g_step, why, secs(),
-                 (unsigned)*b, (unsigned)(*b & ~g_nav_held0), (int)*lx, (int)*ly);
-            return;   /* the player's input as read */
+            /* FIX (test14 tester logs): which buttons / stick did it, and how many of the player's presses were held back before */
+            NLOG("[auto-online] discord auto-nav stopped at step %zu (%s) at %.1f s: pad handed back (buttons %04X, stick %d,%d, %d presses held back)\n", g_step, why,
+                 secs(), (unsigned)*b, (int)*lx, (int)*ly, g_nav_gate.ignored());
+            return;   /* the player's input as read (a Circle backs out of the screen, as the player meant) */
         }
     }
     if (g_step >= g_steps.size()) { g_auto_on = false; g_discord_run = false; NLOG("[auto-online] script done at %.1f s\n", secs()); return; }
@@ -684,7 +688,12 @@ void auto_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
              (now - g_step_t) / 1000.0, flips(), scene_word(), vm_read32(0x0095654Cu), vm_read32(0x00956550u), (int)main_list_open(), (int)cond("fight"));
     }
     const std::string& s = g_steps[g_step];
-    if (s == "end") { g_auto_on = false; g_discord_run = false; g_press_until = 0; NLOG("[auto-online] end at %.1f s: pad handed back\n", secs()); return; }
+    if (s == "end") {
+        if (g_discord_run) NLOG("[auto-online] end at %.1f s: pad handed back (%d presses held back)\n", secs(), g_nav_gate.ignored());
+        else NLOG("[auto-online] end at %.1f s: pad handed back\n", secs());
+        g_auto_on = false; g_discord_run = false; g_press_until = 0;
+        return;
+    }
     if (s == "home") {   /* back to the main menu list from wherever the player is: Circle only (FIX: no Yes/No answers) */
         if (main_list_open()) { g_press_until = 0; next_step(now); }
         else if (now - g_step_t > 15000) {   /* FIX: a Yes/No box (or another screen) that Circle does not close: give up, the player decides */
@@ -699,7 +708,7 @@ void auto_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
         uint64_t room = 0;
         const int st = jsp_discord_join_state(&room);
         static int last_st = 0;
-        if (st != last_st) { NLOG("[auto-online] discord join state %d (room %llX) at %.1f s\n", st, (unsigned long long)room, secs()); last_st = st; }
+        if (st != last_st) { NLOG("[auto-online] discord join state %d (room %llu) at %.1f s\n", st, (unsigned long long)room, secs()); last_st = st; }   /* FIX (test14 logs): decimal, as [onlinemenu] prints it */
         if (st == 0) {   /* FIX: the join was dropped (or the search is no longer pointed at its room): never press Cross on an unfiltered list */
             jsp_discord_join_done(0); NLOG("[auto-online] discord join: dropped (no join target): gave up, pad handed back\n");
             g_auto_on = false; g_discord_run = false; g_press_until = 0; return;
@@ -778,8 +787,10 @@ void auto_pad(uint16_t* b, uint16_t* lx, uint16_t* ly)
         NLOG("[auto-online] unknown step '%s', skipped\n", s.c_str());
         next_step(now);
     }
-    if (g_discord_run) {   /* FIX: the player's input passes through between the scripted presses (never zeroed) */
-        if (now < g_press_until) *b = g_button;
+    if (g_discord_run) {   /* FIX (test14 tester logs): the game reads the drive's presses only; the player's are held back (jsp_native_nav_gate.h) */
+        if (jsp_net_lobby_phase() == JSP_LOBBY_RUNNING) return;   /* never over a running rollback match (a drive never starts in a fight) */
+        *b = jnng::driven_buttons(now < g_press_until, g_button, g_pick ? (uint16_t)jsp_pick_pressing() : 0);
+        *lx = 128; *ly = 128;
         return;
     }
     if (g_rb_phase == JSP_LOBBY_RUNNING) return;   /* ENHANCEMENT (post-fight phase): a running rollback match owns the fight's input: pad untouched */
@@ -822,8 +833,8 @@ void discord_poll(unsigned long long now, uint16_t held, bool stick_centred)
     g_steps = split_steps(k_discord_script);
     g_step = 0; g_sub = 0; g_step_t = g_said_t = now; g_press_t = 0; g_press_until = 0;
     g_auto_on = true;
-    g_discord_run = true; g_nav_deadline = now + k_nav_limit_ms; g_nav_held0 = held; g_nav_stick_ok = stick_centred;   /* FIX: deadline and give-back */
-    NLOG("[auto-online] discord join request (room %llX on %s): %s\n", (unsigned long long)room, srv, k_discord_script);
+    g_discord_run = true; g_nav_deadline = now + k_nav_limit_ms; g_nav_gate.start(held, stick_centred, now);   /* FIX: deadline and give-back */
+    NLOG("[auto-online] discord join request (room %llu on %s): %s\n", (unsigned long long)room, srv, k_discord_script);
 }
 
 /* ENHANCEMENT (test14, online 1 vs 1): the host's start gate. While jsp_online_1v1_block_start() (1 vs 1 offered on the rollback link and not
@@ -878,8 +889,9 @@ void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 }  // namespace
 
 /* ENHANCEMENT (online menus layout B, JSP_ONLINE_MENU_B=1; jsp_online_menu.cpp): the hub's hand-offs to the game's own screens (jomb::nav_script)
- * run here as autopilot scripts with the Discord Join drive's rules: the player's own input hands the pad back at once (a button held when it
- * starts counts only after it was let go), 60 s at most, no Yes/No answered, never during a fight. 1 = started; 0 = refused (one is running, a
+ * run here as autopilot scripts with the Discord Join drive's rules: a fresh Circle (a Circle held when it starts counts only after it was let go)
+ * or the stick held far out hands the pad back at once, the player's other presses are held back meanwhile (jsp_native_nav_gate.h), 60 s at
+ * most, no Yes/No answered, never during a fight. 1 = started; 0 = refused (one is running, a
  * fight is on screen, or an empty script). With JSP_ONLINE_MENU_B off nothing calls these. */
 extern "C" int jsp_native_nav_start(const char* script)
 {
@@ -893,7 +905,7 @@ extern "C" int jsp_native_nav_start(const char* script)
     g_steps = split_steps(script);
     g_step = 0; g_sub = 0; g_step_t = g_said_t = now; g_press_t = 0; g_press_until = 0;
     g_auto_on = true;
-    g_discord_run = true; g_nav_deadline = now + k_nav_limit_ms; g_nav_held0 = 0xFFFF; g_nav_stick_ok = false;
+    g_discord_run = true; g_nav_deadline = now + k_nav_limit_ms; g_nav_gate.start(0xFFFF, false, now);   /* whatever is down at the first report (the tile's Cross) is held */
     NLOG("[auto-online] online menu hand-off: %s\n", script);
     return 1;
 }

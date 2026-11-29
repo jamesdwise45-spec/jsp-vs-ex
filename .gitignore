@@ -197,6 +197,8 @@ __pycache__/
 !/installer/tools/snapshot_hostthr_test.sh
 !/installer/tools/native_fight_test.cpp
 !/installer/tools/native_fight_test.sh
+!/installer/tools/native_nav_gate_test.cpp
+!/installer/tools/native_nav_gate_test.sh
 !/installer/tools/net_ranked_test.cpp
 !/installer/tools/net_ranked_test.sh
 !/installer/tools/discord_test.cpp

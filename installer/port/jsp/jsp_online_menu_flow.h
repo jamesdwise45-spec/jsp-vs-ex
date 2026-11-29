@@ -17,7 +17,8 @@
 // Watch and the 3 vs 3 filter are shown disabled ("3 vs 3 online is coming later"). Nothing loops on screen except the busy icon.
 //
 // Hand-offs (Go): the hub never plays a match itself. Quick Play joins the room jor::RoomList::quick_pick chooses (a tag of this build: rollback
-// for sure), through the runtime's join target (the Discord Join path), else waits up to kQuickWaitMs for one and then offers Create a Room;
+// for sure), through the runtime's join target (the Discord Join path); with open rooms listed but none tagged for this build it hands off to the
+// game's own Search for a Room after kQuickFallbackMs (FIX, test14); with no open room it waits up to kQuickWaitMs and then offers Create a Room;
 // with the port's room list off (JSP_ROOM_LIST=0) it hands off to the game's own Search for a Room. Ranked Match, Create a Room and Search for a
 // Room hand off to the game's own screens. A room from the list or a code is joined through the join target. Direct Connection opens the
 // Netcode tab of Online Settings (the existing direct-IP rollback keys, applied at the next start).
@@ -74,6 +75,7 @@ struct Action { Go go = Go::None; uint64_t room = 0; std::string why; int mode =
 inline uint64_t ms_since(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 inline constexpr uint64_t kQuickWaitMs = 30000;   // Quick Play waits this long for a room before it offers Create a Room
 inline constexpr uint64_t kQuickErrorMs = 1500;   // an error is believed only this long after the start (the start's own refresh must go out first)
+inline constexpr uint64_t kQuickFallbackMs = 2500; // FIX (test14): rooms listed but none tagged for this build this long after the start: the game's own search
 inline constexpr uint64_t kIdleLeaveMs = 180000;  // the hub closes after 180 s without input (JSP_ONLINE_MENU_IDLE_S; 0 = never)
 
 struct RecentRow { std::string name, mode, when; };
@@ -104,7 +106,7 @@ inline bool open_hub_now(bool on, bool main_list, bool page_ok, int row, bool cr
 {
     return on && main_list && page_ok && row == kOnlineBattleRow && cross_edge && !nav_busy;
 }
-// The hand-off scripts (jsp_net_native.cpp's autopilot steps, run with the player's input handed back at once and a 60 s limit). They start on
+// The hand-off scripts (jsp_net_native.cpp's autopilot steps, run with the player's presses held back, a fresh Circle handing the pad back at once, and a 60 s limit). They start on
 // the main list where the hub was opened (Online Battle highlighted) and end on the game's own screen: the Online Battle list is Rank Match,
 // Friendly Match; Friendly Match is Create a Room, Search for a Room (k_host_script / k_join_script). JoinRoom is the Discord Join drive: the
 // runtime's join target makes the search list that one room, and J presses Cross until it is joined.
@@ -121,11 +123,18 @@ inline const char* nav_script(Go g)
 
 // ---- the hand-off decisions (pure) -------------------------------------------------------------------------------------------------
 enum class QP { Join, Wait, NoRoom, Error, GameSearch };
+// FIX (test14 tester logs: Quick Play never found a room, 9 of 9 tries): quick_pick takes only rooms with this build's room tag (patch 7943), and
+// the tag is off by default (JSP_ROOM_ADVERT), so no room ever qualified. Now: a tagged room of this build is still joined at once; when the list
+// has open rooms but none qualifies (no tags, or other builds) for kQuickFallbackMs, Quick Play hands off to the game's own Search for a Room
+// (the Search route): the game's own filters leave out the rooms it cannot join (in a fight, closed: the "not in this search" of b/cur:1866), the
+// player sees the rooms and picks one, and the port never puts a player blind into an untagged room whose mode it cannot see (a 1 vs 1 room shows
+// 4 places: a third human would land in it) or of another build. No open room at all: wait as before, then the no-room dialog (Create a Room).
 inline QP quick_play(const Snap& s, uint64_t since, uint64_t now, jor::RoomEntry* pick)
 {
     if (!s.list_on) return QP::GameSearch;   // no port list: the game's own Search for a Room
     if (s.list.quick_pick(jor::Tab::All, pick)) return QP::Join;
     if (!s.list.has_data() && !s.list.error().empty() && !s.list.in_flight() && ms_since(now, since) >= kQuickErrorMs) return QP::Error;
+    if (s.list.has_data() && !s.list.rooms(jor::Tab::All).empty() && ms_since(now, since) >= kQuickFallbackMs) return QP::GameSearch;
     if (ms_since(now, since) >= kQuickWaitMs) return QP::NoRoom;
     return QP::Wait;
 }
@@ -250,7 +259,11 @@ public:
             jor::RoomEntry pick;
             const QP q = quick_play(snap, dlg_since, now, &pick);
             if (q == QP::Join) { dlg = D_NONE; join(pick.id, "Quick Play: " + pick.host + "'s room"); }
-            else if (q == QP::GameSearch) { dlg = D_NONE; go(Go::Search, "Quick Play without the port's room list: the game's own Search for a Room"); }
+            else if (q == QP::GameSearch) {
+                dlg = D_NONE;
+                go(Go::Search, snap.list_on ? "Quick Play: no room tagged for this build: the game's own Search for a Room"
+                                            : "Quick Play without the port's room list: the game's own Search for a Room");
+            }
             else if (q == QP::Error) { dlg = D_ERROR; dlg_btn = 0; dlg_why = snap.list.error(); events.push_back("quick play: error: " + dlg_why); }
             else if (q == QP::NoRoom) { dlg = D_NOROOM; dlg_btn = 0; events.push_back("quick play: no room in 30 s"); }
             return;

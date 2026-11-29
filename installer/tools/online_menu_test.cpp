@@ -361,12 +361,20 @@ static void test_flow_quick()
     s.now = now + kQuickErrorMs; f.update(s); CHECK(f.dlg == D_ERROR);
     press(f, B_RIGHT, now); press(f, B_CROSS, now); CHECK(f.dlg == D_NONE && f.screen == S_SETTINGS && f.set.tab == ST_CONNECTION);
     press(f, B_CIRCLE, now); CHECK(f.screen == S_HUB);
-    // a list without a room for us: wait 30 s, then No open room: Create a Room (default) / Search again; Circle closes back on the tile
+    // FIX (test14): open rooms but none tagged for this build (the tag is off by default): the game's own Search for a Room after kQuickFallbackMs
     jor::Context c; c.own_build = kBuild; jor::RoomList L2(c); jor::WirePage p; p.total = 2;
     p.rooms = { wroom(9, "oldbuild", 1, 4, "2v2", "x", 0x11111111u), wroom(8, "untagged", 1, 4, nullptr, nullptr) };
     L2.requested(now); L2.apply(p, 0, now);
     s.list = L2; s.now = now; f.update(s); f.take();
+    press(f, B_CROSS, now); CHECK(f.dlg == D_LOADING); f.take();
+    s.now = f.dlg_since + kQuickFallbackMs - 1; f.update(s); CHECK(f.dlg == D_LOADING && f.take().empty());
+    s.now = f.dlg_since + kQuickFallbackMs; f.update(s);
+    { const auto a = acts(f); CHECK(has(a, Go::Search) && !has(a, Go::JoinRoom) && f.dlg == D_NONE); }
+    // a list with no open room at all: wait 30 s, then No open room: Create a Room (default) / Search again; Circle closes back on the tile
+    jor::RoomList L0(c); jor::WirePage p0; p0.total = 0; L0.requested(now); L0.apply(p0, 0, now);
+    s.list = L0; s.now = now; f.update(s); f.take();
     press(f, B_CROSS, now); CHECK(f.dlg == D_LOADING);
+    s.now = f.dlg_since + kQuickFallbackMs + 100; f.update(s); CHECK(f.dlg == D_LOADING);
     s.now = now + kQuickWaitMs - 200; f.update(s); CHECK(f.dlg == D_LOADING);
     { const PageView v = f.view(1920, 1080); CHECK(v.dlg.timer == "0:29"); }
     s.now = now + kQuickWaitMs + 100; f.update(s); CHECK(f.dlg == D_NOROOM);
@@ -380,6 +388,16 @@ static void test_flow_quick()
     jor::RoomEntry pick;
     Snap q = snap_with(rooms_r3(), 0); CHECK(quick_play(q, 0, 100, &pick) == QP::Join && pick.id == 6);
     q.list_on = false; CHECK(quick_play(q, 0, 100, &pick) == QP::GameSearch);
+    {   // FIX (test14): untagged rooms only: wait, then the game's own search (never a blind join); an error before any data stays an error
+        jor::Context c2; c2.own_build = kBuild; jor::RoomList U(c2); jor::WirePage w; w.total = 1; w.rooms = { wroom(30, "YuujiDev", 1, 4, nullptr, nullptr) };
+        U.requested(0); U.apply(w, 0, 0);
+        Snap u = snap_with(U, 0);
+        CHECK(quick_play(u, 0, kQuickFallbackMs - 1, &pick) == QP::Wait);
+        CHECK(quick_play(u, 0, kQuickFallbackMs, &pick) == QP::GameSearch);
+        CHECK(quick_play(u, 0, kQuickWaitMs + 1, &pick) == QP::GameSearch);
+        jor::RoomList E(c2); E.requested(0); E.failed("no answer from the server");
+        CHECK(quick_play(snap_with(E, 0), 0, kQuickFallbackMs, &pick) == QP::Error);
+    }
 }
 
 static void test_flow_rooms()
