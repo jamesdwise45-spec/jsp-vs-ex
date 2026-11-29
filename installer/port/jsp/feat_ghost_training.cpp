@@ -1,0 +1,462 @@
+/* ENHANCEMENT (offline only; nothing happens until the player turns it on): Ghost Training GT0. A ghost (a .jghost file built from a
+ * player's recordings, jsp_ghost.cpp / jsp_ghost_core.h) is the Training opponent, in a STANDARD MATCH (the owner 2026-11-29: "when you
+ * turn ghost mode on you have to play it like a standard match, there wont be a lab rules option").
+ *
+ * Where the player meets it (inside Training only, the owner's answer: no new main-menu line):
+ *   - Character Select (Training, 1 Player): on the opponent's COM Level row, Right past 5 stars gives "Ghost" (the game's own stars with a
+ *     blue tint, jsp_game.cpp ghost_charsel / ghost_tint_rects); Stage Select then keeps the game's 300 s timer (locked) instead of
+ *     Training's Unlimited, and the fight is a ghost match.
+ *   - The Training pause menu (feat_training_menu.cpp, the GHOST EXTENSION POINT): a "Ghost" category. In practice: Ghost (the installed
+ *     ghosts of the opponent's fighter), Level, Start Ghost Match, Record my fights. Start Ghost Match restarts the fight at once as a
+ *     standard match (the game's own Restart and its Yes / No; same fighters and stage). In a ghost match: Ghost, Level (a change asks to
+ *     restart the match at that level), Record my fights, Back to Training; "What would they do?" (the ghost table's top 3 replies, entered
+ *     on purpose); "This Match" (the tester numbers and the session's wins and losses). The practice categories are not shown in a match.
+ * The match rules (jgt::rules_for(true)): real KOs (jsp_game.cpp's damage cap is off), no refill, the 300 s timer, no Unlimited Stamina,
+ * no cooldown switch, no Infinite Victory Burst, no free camera, no position resets or key line, no dummy: the CPU fights at stars that
+ * match the level when neither the ghost nor its house ghost has an answer. The player's Training settings are saved when the match
+ * begins and put back as they were on Back to Training, Return to main menu or when ghost mode is refused.
+ * The timer: Training's fights run with 0 (Unlimited) in the battle settings; the game's Restart reads them again, so a ghost match writes
+ * the game's 300 there before its Restart (and 0 again for Back to Training). The settings block: *(*(TOC + 0x37C)) + mode * 32 + 4, field
+ * +0x18 (the lifted getter 0x00270A9C, 0x00270CD8 / 0x00155274 the mode block, 0x00270D1C the write; ASSUMPTION: measured on the US disc).
+ *
+ * Offline only: every ghost row is refused (locked, "Offline only") and a ghost in play is let go at once while a rollback run or session,
+ * the online lobby, an online battle mode or a native online fight is on (jgt::offline). The Training menu itself is off then too. Nothing
+ * here is written to play_settings.txt except JSP_GHOST_RECORD (the "Record my fights" row, off by default, after its consent step);
+ * JSP_GHOST_PLAY is never written, so ghost mode never blocks a later online session.
+ * Ghosts: <exe folder>\ghosts\*.jghost and <exe folder>\..\ghosts\*.jghost (the player's PC only; read once per pause when needed).
+ * US 1.00 only (jsp_region.h), like the Training menu. */
+#include "jsp_region.h"
+#if JSP_US_CODE
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+#include "jsp_ghost_gt.h"
+#include "jsp_settings.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+#include "ppu_recomp.h"
+
+extern "C" int jsp_session_on(void);                  // jsp_game.cpp: a rollback run, a running session or a re-run tick
+extern "C" int jsp_tr_active(void);                   // jsp_game.cpp: plain Training, no session
+extern "C" int jsp_training_active(void);             // jsp_game.cpp: Training at all
+extern "C" int jsp_tr_fight(void);                    // the fight HUD is up
+extern "C" int jsp_tr_paused(void);                   // the game's pause menu is up
+extern "C" int jsp_tr_two_players(void);              // Training with 2 Players
+extern "C" int jsp_tr_flag(int which, int set);       // 0 Unlimited Stamina, 1 Free Camera
+extern "C" int train_opt_value(int what, int set);    // feat_training_opts.cpp: 0 CPU Level, 1 CPU Behavior, 2 Support cooldown off, 3 Burst
+extern "C" uint32_t jsp_ghost_mode_vt(void);          // jsp_ghost_rec.cpp: the battle mode object's class
+extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on);
+extern "C" int jsp_setting_get(const char* key, char* out, int n);
+extern "C" void jsp_setting_set_live(const char* key, const char* value);
+extern "C" __attribute__((weak)) int jsp_net_lobby_phase(void);
+extern "C" __attribute__((weak)) int jsp_native_fight_online(void);
+extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int level, std::string* why);   // jsp_ghost.cpp
+extern "C" void jsp_ghost_gt_disarm(const char* why);
+extern "C" void jsp_ghost_gt_level(int level);
+extern "C" int jsp_ghost_gt_live(void);
+extern "C" int jsp_ghost_gt_begin(void);
+extern "C++" bool jsp_ghost_gt_now(const jgh::Ghost** gh, const jgh::Ghost** house, jgh::Obs* me, jgh::Obs* opp, int32_t* vg, int* prev, jgh::Stats* st);
+namespace jps { std::string io_path(); bool io_load(std::string& text, std::string& note); bool io_save(const std::string& text, std::string& err); }
+
+namespace {
+
+constexpr uint32_t kSetup = 0x009540E4u, kToc = 0x008D3888u, kOnlineVt = 0x00878A70u;
+constexpr int kSlot = 2;   // Training's opponent
+bool plausible(uint32_t p) { return p >= 0x10000u && p < 0xF0000000u && !(p & 3u); }
+int opp_char() { return (int)vm_read32(kSetup + 0x2Cu * kSlot + 0x0C); }
+void say(const char* f, const char* a = "", const char* b = "") { std::printf("[ghostgt] "); std::printf(f, a, b); std::printf("\n"); std::fflush(stdout); }
+
+jgt::Gate gate_now()
+{
+    jgt::Gate g;
+    g.session = jsp_session_on() != 0;
+    g.lobby = jsp_net_lobby_phase && jsp_net_lobby_phase() != 0;
+    g.online_mode = jsp_ghost_mode_vt() == kOnlineVt;
+    g.native_online = jsp_native_fight_online && jsp_native_fight_online() != 0;
+    return g;
+}
+
+// ---- the battle settings' time limit (see the header) ----
+uint32_t time_ea()
+{
+    const uint32_t p = vm_read32(kToc + 0x37Cu); if (!plausible(p)) return 0;
+    const uint32_t s = vm_read32(p); if (!plausible(s)) return 0;
+    const uint32_t q = vm_read32(kToc - 0x3CB4u); if (!plausible(q)) return 0;
+    const uint32_t m = vm_read32(q); if (!plausible(m)) return 0;
+    const uint32_t idx = vm_read32(m + 0xCu); if (idx > 31) return 0;
+    return s + idx * 32u + 4u + 0x18u;
+}
+bool set_time(int secs, int* was)
+{
+    const uint32_t ea = time_ea();
+    if (!ea) { say("the battle settings were not found: the time limit is unchanged"); return false; }
+    if (was) *was = (int)vm_read32(ea);
+    vm_write32(ea, (uint32_t)secs);
+    char b[48]; std::snprintf(b, sizeof b, "%d s", secs); say("battle settings time limit -> %s", b);
+    return true;
+}
+
+// ---- Training's settings ----
+jgt::TrainState state_now()
+{
+    jgt::TrainState t;
+    t.stamina = jsp_tr_flag(0, -1); t.freecam = jsp_tr_flag(1, -1);
+    t.nocool = train_opt_value(2, -1); t.burst = train_opt_value(3, -1);
+    t.stars = train_opt_value(0, -1); t.behavior = train_opt_value(1, -1);
+    return t;
+}
+void state_set(const jgt::TrainState& t)
+{
+    const jgt::TrainState n = state_now();
+    if (n.stamina != t.stamina) jsp_tr_flag(0, t.stamina);
+    if (n.freecam != t.freecam) jsp_tr_flag(1, t.freecam);
+    if (n.nocool != t.nocool) train_opt_value(2, t.nocool);
+    if (n.burst != t.burst) train_opt_value(3, t.burst);
+    if (n.stars != t.stars) train_opt_value(0, t.stars);
+    if (n.behavior != t.behavior) train_opt_value(1, t.behavior);
+}
+
+// ---- the ghosts on this PC ----
+struct Item { jgt::Entry e; bool ok = false; std::string why; };
+std::vector<std::string> ghost_dirs()
+{
+    std::vector<std::string> v;
+#ifdef _WIN32
+    char p[MAX_PATH * 2];
+    const DWORD n = GetModuleFileNameA(NULL, p, sizeof p);
+    if (n && n < sizeof p) {
+        std::string s(p, n);
+        const size_t sl = s.find_last_of("\\/");
+        const std::string exe = sl == std::string::npos ? std::string(".") : s.substr(0, sl);
+        v.push_back(exe + "\\ghosts");
+        const size_t up = exe.find_last_of("\\/");
+        if (up != std::string::npos) v.push_back(exe.substr(0, up) + "\\ghosts");
+    }
+#endif
+    return v;
+}
+std::vector<Item> scan(int ch)
+{
+    std::vector<Item> out, bad;
+#ifdef _WIN32
+    for (const std::string& d : ghost_dirs()) {
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA((d + "\\*.jghost").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            const std::string name = fd.cFileName, path = d + "\\" + name;
+            if (!jgt::is_ghost_name(name) || fd.nFileSizeHigh || fd.nFileSizeLow > jgh::kMaxFile) continue;
+            std::vector<uint8_t> b;
+            if (FILE* f = std::fopen(path.c_str(), "rb")) { b.resize(fd.nFileSizeLow); b.resize(std::fread(b.data(), 1, b.size(), f)); std::fclose(f); }
+            Item it; std::string why;
+            if (jgt::entry_of(path, b.data(), b.size(), ch, &it.e, &why)) { it.ok = true; out.push_back(it); continue; }
+            // refused: shown dimmed only when its header says it is this fighter's (or it cannot be read at all)
+            const int hc = b.size() >= 24 && !std::memcmp(b.data(), "JGHOST\r\n", 8) ? (int)jgh::rd16(b.data() + 22) : -1;
+            if (hc >= 0 && hc != ch) continue;
+            it.e.path = path; it.e.alias = name.substr(0, name.size() - 7); it.e.character = hc;
+            it.why = (why.rfind("built for gameplay", 0) == 0 || why == "key schema" || why.rfind("format version", 0) == 0) ? "Needs update" : "Can't read file";
+            say("ghost %s refused: %s", path.c_str(), why.c_str());
+            bad.push_back(it);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#endif
+    std::vector<jgt::Entry> es; for (const Item& i : out) es.push_back(i.e);
+    jgt::sort_entries(&es);
+    std::vector<Item> v;
+    for (const jgt::Entry& e : es) { Item i; i.e = e; i.ok = true; v.push_back(i); }
+    for (const Item& i : bad) v.push_back(i);
+    return v;
+}
+
+// ---- state (all on the pad-read thread: the menu, the tick and the driver share it) ----
+jgt::Flow g_flow;
+jgt::Rules g_rules;
+jgt::Consent g_consent;
+bool g_consent_read = false;
+std::vector<Item> g_list; int g_list_char = -2; int g_pick = 0;
+std::string g_armed_path;           // the ghost the driver holds
+int g_go = 0;                       // a game row the menu is to do after the last change
+int g_time_was = -1;                // the time limit before a pending request wrote one
+int g_gen = 0;                      // the menu model's generation
+bool g_last_match = false, g_last_two = false;
+bool g_was_live = false;            // the driver played last tick (the match's end is counted on the edge)
+jgh::Obs g_end_me, g_end_op;        // the last situation of the match in play
+int g_wins = 0, g_losses = 0;
+std::string g_val;                  // the returned value text
+
+void ensure_list()
+{
+    const int ch = opp_char();
+    if (ch == g_list_char) return;
+    g_list_char = ch; g_list = scan(ch); g_pick = 0;
+    for (size_t i = 0; i < g_list.size(); i++) if (g_list[i].ok && g_list[i].e.path == g_armed_path) g_pick = (int)i;
+    g_gen++;
+}
+const Item* picked() { return g_pick >= 0 && g_pick < (int)g_list.size() ? &g_list[(size_t)g_pick] : nullptr; }
+std::string house_for(const Item& it)
+{
+    if (it.e.house) return "";
+    for (const Item& i : g_list) if (i.ok && i.e.house && i.e.character == it.e.character) return i.e.path;
+    return "";
+}
+bool arm_driver(const char* why)
+{
+    const Item* it = picked();
+    if (!it || !it->ok) return false;
+    std::string w;
+    if (!jsp_ghost_gt_arm(it->e.path.c_str(), house_for(*it).c_str(), g_flow.next_level(), &w)) { say("ghost %s refused: %s", it->e.path.c_str(), w.c_str()); return false; }
+    g_armed_path = it->e.path;
+    say("ghost armed (%s)", why);
+    return true;
+}
+void all_off(const char* why)
+{
+    if (g_flow.armed() || g_flow.live() || g_flow.pending()) { say("ghost mode off: %s", why); }
+    if (g_flow.pending() && g_time_was >= 0) set_time(g_time_was, nullptr);
+    g_flow.off(); g_time_was = -1; g_go = 0;
+    jsp_ghost_gt_disarm(why);
+}
+bool usable(std::string* why)
+{
+    const jgt::Gate g = gate_now();
+    if (!jgt::offline(g)) { *why = "Offline only"; return false; }
+    if (jsp_tr_two_players()) { *why = "1 Player only"; return false; }
+    return true;
+}
+void read_consent()
+{
+    if (g_consent_read) return;
+    g_consent_read = true;
+    char v[8] = {};
+    g_consent = jgt::Consent(jsp_setting_get("JSP_GHOST_RECORD", v, sizeof v) && v[0] == '1');
+}
+void save_record(bool on)
+{
+    std::string text, note, err;
+    if (!jps::io_load(text, note)) { say("Record my fights: the settings file cannot be read: %s", note.c_str()); }
+    else {
+        jps::File f = jps::File::parse(text);
+        if (on) f.set("JSP_GHOST_RECORD", "1"); else f.erase("JSP_GHOST_RECORD");
+        if (!jps::io_save(f.text(), err)) say("Record my fights: not saved: %s", err.c_str());
+    }
+    jsp_setting_set_live("JSP_GHOST_RECORD", on ? "1" : "");
+    jsp_ghost_rec_runtime(-1, on ? 1 : 0);
+    say("Record my fights %s", on ? "on (the player agreed in the Training menu)" : "off");
+}
+
+std::vector<int> rows_now() { return jgt::rows_for(g_flow.live()); }
+int id_of(int row) { const std::vector<int> r = rows_now(); return row >= 0 && row < (int)r.size() ? r[(size_t)row] : -1; }
+
+jgt::Think think_now(jgh::Stats* st)
+{
+    const jgh::Ghost* gh = nullptr; const jgh::Ghost* hs = nullptr; jgh::Obs me, op; int32_t vg = -1; int prev = jgh::kU; jgh::Stats s;
+    jgt::Think t;
+    const bool have = jsp_ghost_gt_now(&gh, &hs, &me, &op, &vg, &prev, &s);
+    if (st) *st = s;
+    if (have && gh) t = jgt::what_would(*gh, hs, me, op, vg, prev < 0 ? jgh::kU : prev);
+    return t;
+}
+
+}  // namespace
+
+/* ---- jsp_game.cpp ---- */
+// 1: this fight is a ghost match: Training's practice rules are off (jsp_game.cpp training_practice_rules, feat_training_opts.cpp)
+extern "C" int jsp_gt_match(void) { return g_flow.live() ? 1 : 0; }
+// the time limit Stage Select is to lock (0 Training's Unlimited, 300 a ghost match)
+extern "C" int jsp_gt_stage_time(void) { return g_flow.next_time(); }
+// Character Select's COM row: may the opponent (slot 2) be a ghost? (offline, 1 Player, an installed ghost of that fighter)
+extern "C" int jsp_gt_cs_can(void)
+{
+    std::string w; if (!usable(&w)) return 0;
+    ensure_list();
+    for (const Item& i : g_list) if (i.ok) return 1;
+    return 0;
+}
+extern "C" int jsp_gt_cs_on(void) { return g_flow.armed() ? 1 : 0; }
+extern "C" void jsp_gt_cs_set(int on)
+{
+    if (on) {
+        ensure_list();
+        if (!picked() || !picked()->ok) for (size_t i = 0; i < g_list.size(); i++) if (g_list[i].ok) { g_pick = (int)i; break; }
+        if (!arm_driver("Character Select")) return;
+        g_flow.cs_arm(true); g_gen++;
+    } else if (g_flow.armed()) { g_flow.cs_arm(false); if (!g_flow.live()) jsp_ghost_gt_disarm("Character Select"); g_gen++; }
+}
+
+// Once per port-0 pad read (jsp_game.cpp game_pad_filter): the rules, the requests, the offline gate.
+extern "C" void jsp_gt_tick(void)
+{
+    static bool fight_prev = false, paused_prev = false;
+    if (!jsp_training_active()) {   // Training left: everything back
+        if (g_flow.armed() || g_flow.live() || g_flow.pending()) all_off("Training was left");
+        if (g_rules.active()) state_set(g_rules.leave());
+        g_list_char = -2; fight_prev = false;
+        return;
+    }
+    std::string why;
+    if (!usable(&why) && (g_flow.armed() || g_flow.live() || g_flow.pending())) all_off(why.c_str());
+    const bool fight = jsp_tr_fight() != 0, paused = jsp_tr_paused() != 0;
+    if (fight && !fight_prev) {   // a fight opened (from Stage Select or the game's Fight again)
+        g_flow.fight_open();
+        if (g_flow.live()) { char b[16]; std::snprintf(b, sizeof b, "%d", g_flow.level()); say("a ghost match begins (standard rules, level %s)", b); }
+    }
+    fight_prev = fight;
+    if (g_flow.pending() && paused_prev && !paused) {   // the game's Yes: the Restart happens
+        const int req = g_flow.pending();
+        g_flow.commit(); g_time_was = -1;
+        if (req == jgt::kReqStart) { if (arm_driver("Start Ghost Match")) jsp_ghost_gt_begin(); else all_off("the ghost could not be loaded"); }
+        else if (req == jgt::kReqLevel) { jsp_ghost_gt_level(g_flow.level()); jsp_ghost_gt_begin(); }
+        else if (req == jgt::kReqBack) jsp_ghost_gt_disarm("Back to Training");
+        say(req == jgt::kReqBack ? "the match restarts with the practice rules" : "the match restarts as a ghost match");
+    }
+    paused_prev = paused;
+    // the rules: saved and turned off for a ghost match, put back as they were after it
+    if (g_flow.live()) {
+        const jgt::TrainState want = g_rules.enter(state_now(), g_flow.level());
+        if (!(state_now() == want)) state_set(want);
+    } else if (g_rules.active()) { state_set(g_rules.leave()); say("practice settings put back"); }
+    // the match's end: the local win / loss count (no J-Points or records)
+    const bool live = jsp_ghost_gt_live() != 0;
+    if (live) { const jgh::Ghost* a; const jgh::Ghost* b; int32_t vg; int pv; jgh::Stats st; jsp_ghost_gt_now(&a, &b, &g_end_me, &g_end_op, &vg, &pv, &st); }
+    if (g_was_live && !live) {
+        const int w = jgt::winner_of(g_end_me, g_end_op);
+        if (w == 1) g_wins++; else if (w == 2) g_losses++;
+        jgh::Stats st; think_now(&st);
+        char b[32]; std::snprintf(b, sizeof b, "%d - %d", g_wins, g_losses);
+        say("a ghost match ended: %s (wins - losses this session %s)", w == 1 ? "the player won" : w == 2 ? "the ghost won" : "no KO seen", b);
+        say("summary: %s", jgt::summary_line(st, g_flow.level()).c_str());
+    }
+    g_was_live = live;
+    const bool two = jsp_tr_two_players() != 0;
+    if (g_flow.live() != g_last_match || two != g_last_two) { g_last_match = g_flow.live(); g_last_two = two; g_gen++; }
+}
+
+/* ---- the Training menu's GHOST EXTENSION POINT (feat_training_menu.cpp) ---- */
+extern "C" int jsp_ghost_menu_gen(void) { return g_gen; }
+extern "C" int jsp_ghost_menu_match(void) { return g_flow.live() ? 1 : 0; }
+extern "C" int jsp_ghost_menu_rows(void) { read_consent(); return jsp_tr_active() ? (int)rows_now().size() : 0; }
+extern "C" int jsp_ghost_menu_cats(void) { return jgt::cats_for(g_flow.live()); }
+extern "C" const char* jsp_ghost_menu_cat_name(int c) { return jgt::cat_name(c); }
+extern "C" int jsp_ghost_menu_cat(int row) { return jgt::cat_of(id_of(row)); }
+extern "C" const char* jsp_ghost_menu_label(int row) { return jgt::row_label(id_of(row)); }
+extern "C" int jsp_ghost_menu_kind(int row)
+{
+    std::string w;
+    const int id = id_of(row);
+    if (id == jgt::G_RECORD) return jgt::kValue;   // the recorder has its own offline gate; the row works in 2 Players too
+    if (!usable(&w)) return jgt::kLocked;
+    ensure_list();
+    switch (id) {
+    case jgt::G_GHOST: return g_flow.live() ? jgt::kInfo : (g_list.size() > 1 ? jgt::kValue : jgt::kInfo);
+    case jgt::G_LEVEL: return jgt::kValue;
+    case jgt::G_START: return picked() && picked()->ok ? jgt::kAction : jgt::kLocked;
+    case jgt::G_BACK: return jgt::kAction;
+    default: return jgt::kInfo;
+    }
+}
+extern "C" const char* jsp_ghost_menu_help(int row)
+{
+    const int id = id_of(row);
+    std::string w;
+    if (id != jgt::G_RECORD && !usable(&w)) { g_val = w == "Offline only" ? "Ghost matches are offline only: an online or rollback session is on." : "Ghost matches are for 1 Player Training."; return g_val.c_str(); }
+    if (id == jgt::G_RECORD) { read_consent(); return g_consent.help(); }
+    if (id == jgt::G_LEVEL) {
+        if (g_flow.live() && g_flow.next_level() != g_flow.level()) { g_val = std::string("Cross: Restart the match at ") + jgt::level_name(g_flow.next_level()) + "? (the game asks Yes / No)"; return g_val.c_str(); }
+        return jgt::level_help(g_flow.next_level());
+    }
+    if (id == jgt::G_GHOST) {
+        ensure_list();
+        const Item* it = picked();
+        if (!it) return "No ghost for this fighter yet. Put .jghost files in the ghosts folder beside the game.";
+        if (!it->ok) { g_val = it->e.alias + ": " + it->why + ". This file cannot be used."; return g_val.c_str(); }
+        char b[160]; std::snprintf(b, sizeof b, "From %u matches%s. Plays 1 on 1, real KOs, timer on.", it->e.matches, it->e.house ? " (a house ghost)" : "");
+        g_val = b; return g_val.c_str();
+    }
+    if (id >= jgt::G_THINK1 && id <= jgt::G_SURE) {
+        const jgt::Think t = think_now(nullptr);
+        g_val = t.ok || t.f[jgh::fD] != jgh::kU ? jgt::situation_words(t) : std::string("Nothing to read yet: the match has not started.");
+        if (id == jgt::G_SURE) g_val = std::string(jgt::row_help(id)) + " " + g_val;
+        return g_val.c_str();
+    }
+    return jgt::row_help(id);
+}
+extern "C" const char* jsp_ghost_menu_value(int row)
+{
+    const int id = id_of(row);
+    std::string w;
+    if (id != jgt::G_RECORD && !usable(&w)) { g_val = w; return g_val.c_str(); }
+    ensure_list();
+    jgh::Stats st; jgt::Think t;
+    if (id >= jgt::G_THINK1) t = think_now(&st);
+    switch (id) {
+    case jgt::G_GHOST: { const Item* it = picked(); if (!it) g_val = "No ghost yet"; else { g_val = it->e.alias.substr(0, 16); if (!it->ok) g_val += ": " + it->why; } break; }
+    case jgt::G_LEVEL: g_val = jgt::level_name(g_flow.next_level()); if (g_flow.live() && g_flow.next_level() != g_flow.level()) g_val += "?"; break;
+    case jgt::G_START: g_val = "Start"; break;
+    case jgt::G_BACK: g_val = "Restart"; break;
+    case jgt::G_RECORD: read_consent(); g_val = g_consent.value(); break;
+    case jgt::G_THINK1: case jgt::G_THINK2: case jgt::G_THINK3: g_val = jgt::reply_value(t, id - jgt::G_THINK1); break;
+    case jgt::G_SURE: g_val = jgt::confidence_value(t); break;
+    case jgt::G_PLAYED: g_val = jgt::summary_played(st); break;
+    case jgt::G_HOUSE: g_val = jgt::summary_house(st); break;
+    case jgt::G_CPU: g_val = jgt::summary_cpu(st); break;
+    case jgt::G_PUNISH: g_val = jgt::summary_punished(st); break;
+    case jgt::G_WINS: { char b[32]; std::snprintf(b, sizeof b, "%d - %d", g_wins, g_losses); g_val = b; break; }
+    default: g_val = ""; break;
+    }
+    return g_val.c_str();
+}
+// dir: -1 Left, +1 Right, +2 Cross
+extern "C" void jsp_ghost_menu_change(int row, int dir)
+{
+    const int id = id_of(row);
+    g_go = 0;
+    if (id == jgt::G_RECORD) { read_consent(); if (g_consent.press(dir)) save_record(g_consent.on()); return; }
+    std::string w; if (!usable(&w)) return;
+    ensure_list();
+    switch (id) {
+    case jgt::G_GHOST:
+        if (g_flow.live() || g_list.size() < 2 || dir == 2) return;
+        g_pick = (g_pick + (dir < 0 ? (int)g_list.size() - 1 : 1)) % (int)g_list.size();
+        break;
+    case jgt::G_LEVEL:
+        if (dir == 2) {   // Cross: in a match with another level chosen, ask the game to restart at it
+            int was = -1;
+            if (g_flow.live() && g_flow.next_level() != g_flow.level() && set_time(jgt::kStandardTime, &was)) { g_time_was = was; g_go = g_flow.restart_at(); }
+            return;
+        }
+        g_flow.set_next(jgt::level_step(g_flow.next_level(), dir));
+        if (!g_flow.live() && g_flow.armed()) jsp_ghost_gt_level(g_flow.next_level());
+        break;
+    case jgt::G_START: {
+        if (dir != 2 || !picked() || !picked()->ok) return;
+        int was = -1;
+        if (set_time(jgt::kStandardTime, &was)) { g_time_was = was; g_go = g_flow.start(); say("Start Ghost Match: the game's Restart is asked"); }
+        break; }
+    case jgt::G_BACK: {
+        if (dir != 2) return;
+        int was = -1;
+        if (set_time(0, &was)) { g_time_was = was; g_go = g_flow.back(); say("Back to Training: the game's Restart is asked"); }
+        break; }
+    default: break;
+    }
+}
+extern "C" int jsp_ghost_menu_go(void) { const int r = g_go; g_go = 0; return r; }
+// the windows came up again: a request still pending means the game's Yes / No got a No (or Circle)
+extern "C" void jsp_ghost_menu_opened(void)
+{
+    if (!g_flow.pending()) return;
+    say("the game's Restart was declined: nothing changes");
+    if (g_time_was >= 0) set_time(g_time_was, nullptr);
+    g_time_was = -1;
+    g_flow.revert();
+}
+extern "C" void jsp_ghost_menu_closed(void) { g_consent.forget_ask(); }
+#endif  // JSP_US_CODE

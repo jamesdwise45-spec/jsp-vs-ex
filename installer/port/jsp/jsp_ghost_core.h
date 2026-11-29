@@ -373,6 +373,11 @@ public:
         punish_.clear(); watch_ = 0; st_ = Stats(); opp_cls_prev_ = kU; opp_new_at_ = -1000; in_hit_ = false; mist_wait_ = 0;
     }
     const Stats& stats() const { return st_; }
+    // GT0 (jsp_ghost_gt.h, feat_ghost_training.cpp): the level changes live from the pause menu (the stream of draws does not shift);
+    // the class of the last chunk (the C feature of the next decision) and the level in play, for "What would they do here?"
+    void set_level(int level) { lv_ = level < 1 ? 1 : level > 4 ? 4 : level; }
+    int level() const { return lv_; }
+    int prev_cls() const { return prev_cls_; }
 
     // One fight tick. me/opp: this tick's rows; vg: my team's gauge. tr (optional): set when a decision was made this tick.
     Out tick(const Obs& me, const Obs& opp, int32_t vg, Trace* tr = nullptr, bool* decided = nullptr)

@@ -176,21 +176,43 @@ struct Flags {
     bool groupcam = false;   // the build has the Group Camera
     int ghost_rows = 0;      // GHOST EXTENSION POINT: rows of the Ghost category (0 = no category)
     std::vector<std::string> ghost_labels, ghost_help;   // their labels and help lines (ghost_rows of each)
+    // GT0 (feat_ghost_training.cpp): the ghost rows may come in more than one category (ghost_cat[i], index into ghost_cat_names; empty =
+    // all in "Ghost"), and a ghost match (ghost_match) is a standard match: the practice categories (CPU Settings, System Settings,
+    // Position Reset, Free Camera) are not shown and the game's Restart row is.
+    std::vector<int> ghost_cat;
+    std::vector<std::string> ghost_cat_names;
+    bool ghost_match = false;
 };
 // The categories, the same rows and order as before the re-skin; the game's rows carry the game's own names when `S` has them.
 inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
 {
     auto w = [S](const char* id, const char* d) { return S ? S->word(id, d) : std::string(d); };
     std::vector<Cat> v;
-    if (f.opts) v.push_back({ "CPU Settings", 0, "", {
-        { "CPU Level", K_STARS, V_STARS, "0 stars: a training dummy. 1 to 5 stars: the CPU fights at that level." },
+    if (f.opts && !f.ghost_match) v.push_back({ "CPU Settings", 0, "", {
+        { "CPU Level", K_STARS, V_STARS, f.ghost_rows > 0 ? "0 stars: a training dummy. 1 to 5 stars: the CPU fights. Right past 5 stars on Character Select: Ghost."
+                                                         : "0 stars: a training dummy. 1 to 5 stars: the CPU fights at that level." },
         { "CPU Behavior", K_BEHAVIOR, V_BEHAVIOR, "What the dummy does at 0 stars." } } });
-    if (f.ghost_rows > 0) {   // GHOST EXTENSION POINT (GT0): the Ghost category, right after the CPU's
-        Cat g{ "Ghost", 0, "", {} };
-        for (int i = 0; i < f.ghost_rows; i++)
-            g.opts.push_back({ i < int(f.ghost_labels.size()) ? f.ghost_labels[size_t(i)] : std::string("Ghost"), K_GHOST, V_GHOST0 + i,
-                               i < int(f.ghost_help.size()) ? f.ghost_help[size_t(i)] : std::string() });
-        v.push_back(g);
+    if (f.ghost_rows > 0) {   // GHOST EXTENSION POINT (GT0): the Ghost categories, right after the CPU's (first in a ghost match)
+        const size_t nc = f.ghost_cat_names.empty() ? 1 : f.ghost_cat_names.size();
+        for (size_t c = 0; c < nc; c++) {
+            Cat g{ f.ghost_cat_names.empty() ? std::string("Ghost") : f.ghost_cat_names[c], 0, "", {} };
+            for (int i = 0; i < f.ghost_rows; i++) {
+                const size_t ci = i < int(f.ghost_cat.size()) ? size_t(f.ghost_cat[size_t(i)]) : 0;
+                if (ci != c) continue;
+                g.opts.push_back({ i < int(f.ghost_labels.size()) ? f.ghost_labels[size_t(i)] : std::string("Ghost"), K_GHOST, V_GHOST0 + i,
+                                   i < int(f.ghost_help.size()) ? f.ghost_help[size_t(i)] : std::string() });
+            }
+            if (!g.opts.empty()) v.push_back(g);
+        }
+    }
+    if (f.ghost_match) {   // GT0: a standard match: no practice settings; Hide HUD stays (pictures); the game's Restart is back
+        Cat cam{ "Camera / HUD", 0, "", { { "Hide HUD", K_ONOFF, V_HIDEHUD, "No bars, portraits or map (for pictures)." } } };
+        v.push_back(cam);
+        v.push_back({ w("PAU_003", "Skill table"), 2, "The fighter's moves and how to do them.", {} });
+        v.push_back({ "Restart", 3, "The match again from the start, against the same ghost.", {} });
+        v.push_back({ w("PAU_009", "Re-select character(s)"), 4, "Back to Character Select.", {} });
+        v.push_back({ w("PAU_010", "Return to main menu"), 5, "Leave Training Mode.", {} });
+        return v;
     }
     Cat sys{ "System Settings", 0, "", { { "Unlimited Stamina", K_ONOFF, V_STAMINA, "Stamina is not used up." } } };
     if (f.opts) { sys.opts.push_back({ "Support Cooldown", K_ONOFF, V_COOLDOWN, "Off: a Support can be called again as soon as it has left." });
@@ -213,7 +235,7 @@ inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
 }
 
 // ---- the view (what one paint shows) ------------------------------------------------------------------------------------------------------
-struct Row { std::string label, value; int kind = K_ONOFF; int stars = 0; bool locked = false, dim_value = false; };
+struct Row { std::string label, value; int kind = K_ONOFF; int stars = 0; bool locked = false, dim_value = false, noarrows = false; };   // noarrows: a read-only value (GT0 info rows)
 struct View {
     std::string ltitle = "Training Menu";
     std::vector<std::string> cats; std::vector<int> cat_game;   // cat_game[i]: 1 = one of the game's own rows (a little apart, below)
@@ -231,7 +253,7 @@ struct View {
     std::string key_right() const
     {
         std::string k = rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
-        for (const Row& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) + (r.locked ? "L" : "") + (r.dim_value ? "D" : "");
+        for (const Row& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) + (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "");
         return k;
     }
     std::string key_guide() const
@@ -377,7 +399,7 @@ inline Pic paint_right(const Set& S, const View& v)
             vw = P.tw(r.value, kRowSc);
             say_c(c, a, P, vcx, y + 29, r.value, kRowSc, r.locked ? jpskin::DIM : (on ? jpskin::WHITE : jpskin::GREY), dim);
         }
-        if (on && !r.locked) {   // the game's value arrows either side (Character Select's)
+        if (on && !r.locked && !r.noarrows) {   // the game's value arrows either side (Character Select's)
             const float ah = 21, aw = e.arrow_r.w * (ah / e.arrow_r.h), gap = 14, half = std::max(vw * 0.5f, 40.0f);
             c.image(e.arrow_l, vcx - half - gap - aw, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
             c.image(e.arrow_r, vcx + half + gap, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);

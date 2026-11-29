@@ -1,0 +1,372 @@
+// jsp_ghost_gt.h -- ENHANCEMENT (offline only, off until the player turns it on): Ghost Training GT0, the pure part. No game or runtime
+// calls, so installer/tools/ghost_gt_test.cpp runs it on the host. The glue is feat_ghost_training.cpp (the Training menu's Ghost category,
+// the COM-row Ghost of Training's Character Select, the match rules); the ghost itself is jsp_ghost.cpp / jsp_ghost_core.h (Phase 1).
+//
+// What is here:
+//   - the offline gate: every ghost row is refused in a rollback run, an online session, the online lobby or the online battle mode;
+//   - the match rules: a ghost fight is ALWAYS a standard match (the owner 2026-11-29: "when you turn ghost mode on you have to play it like
+//     a standard match, there wont be a lab rules option"): real KOs, the game's 300 s timer, normal health and gauges, no refill, nothing
+//     infinite, no dummy. The Training effects are saved when a ghost fight begins and put back as they were when ghost mode is left;
+//   - the ghost list (installed .jghost files, the opponent's character only);
+//   - "What would they do here?": the ghost table's top 3 replies for the situation now, with shares and how sure the table is (the same
+//     key and back-off ladder the policy uses, jsp_ghost_core.h Policy::lookup);
+//   - the consent step of "Record my fights" (off by default; the text first, a second press agrees);
+//   - the tester summary of a ghost fight (decisions, own table / house / CPU fallback shares, punished).
+// Every word is ASCII (the game's system font SpFt draws it: jsp_train_skin.h).
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+#include "jsp_ghost_core.h"
+
+namespace jgt {
+
+// ---- the offline gate ---------------------------------------------------------------------------------------------------------------------
+struct Gate {
+    bool session = false;      // jsp_session_on(): a rollback run, a running session or a re-run tick
+    bool lobby = false;        // jsp_net_lobby_phase() != 0: the online lobby or a rollback match
+    bool online_mode = false;  // the battle mode object is the online one (Friendly / Rank Match)
+    bool native_online = false;// jsp_native_fight_online(): a native online fight
+};
+inline bool offline(const Gate& g) { return !g.session && !g.lobby && !g.online_mode && !g.native_online; }
+inline const char* refusal(const Gate& g)
+{
+    return g.session ? "Offline only: a rollback session is on" : g.lobby ? "Offline only: online lobby" : g.online_mode ? "Offline only: online battle"
+         : g.native_online ? "Offline only: online fight" : "";
+}
+
+// ---- levels ---------------------------------------------------------------------------------------------------------------------------------
+inline const char* level_name(int l) { return l == 1 ? "Easy" : l == 2 ? "Normal" : l == 3 ? "Hard" : "Full"; }
+inline int level_step(int l, int dir) { l += dir < 0 ? -1 : 1; return l < 1 ? 4 : l > 4 ? 1 : l; }
+inline const char* level_help(int l)
+{
+    return l == 1 ? "Easy: slower, makes mistakes." : l == 2 ? "Normal: plays like the player." : l == 3 ? "Hard: faster and sharper." : "Full: the player at their best.";
+}
+inline constexpr int kDefaultLevel = 2;   // Normal (the UX review C11: never Full by default)
+// When the ghost has no answer: first the house ghost of that fighter (Design B), then the game's own CPU (jsp_ghost_core.h Policy,
+// kCpuStay) at stars that match the level, never a 5-star CPU behind an Easy ghost.
+inline int fallback_stars(int level) { return level <= 1 ? 2 : level == 2 ? 3 : level == 3 ? 4 : 5; }
+
+// ---- the match rules ---------------------------------------------------------------------------------------------------------------------
+// What a fight's rules are. Training: no KO (damage stops at 1 health), refill, unlimited time, position resets, readout. A ghost fight:
+// the standard match.
+struct MatchRules { bool no_ko, refill, time_unlimited, resets, readout; int time_s; };
+inline constexpr int kStandardTime = 300;   // the game's own default time limit (Stage Select's choice 1 = 300 s; TRAINING_MODE.md)
+inline MatchRules rules_for(bool ghost_fight)
+{
+    if (ghost_fight) return MatchRules{ false, false, false, false, false, kStandardTime };
+    return MatchRules{ true, true, true, true, true, 0 };
+}
+// The Training settings a ghost fight turns off. Values as the Training menu shows them (feat_training_menu.cpp value_of).
+struct TrainState {
+    int stamina = 0;       // Unlimited Stamina (jsp_tr_flag 0)
+    int freecam = 0;       // Free Camera (jsp_tr_flag 1): the fighters stand still while it is on
+    int nocool = 0;        // Support cooldown off (train_opt_value 2)
+    int burst = 0;         // Infinite Victory Burst (train_opt_value 3)
+    int stars = 0;         // CPU Level (train_opt_value 0): 0 = the training dummy
+    int behavior = 0;      // CPU Behavior (train_opt_value 1)
+    bool operator==(const TrainState& o) const { return stamina == o.stamina && freecam == o.freecam && nocool == o.nocool && burst == o.burst && stars == o.stars && behavior == o.behavior; }
+};
+// The standard-match state for a ghost fight at this level: nothing infinite, no cooldown switch, no free camera, the CPU fights (never a
+// dummy) at the fallback stars; the behaviour row is left as it was (it means nothing for a fighting CPU).
+inline TrainState standard_state(const TrainState& now, int level)
+{
+    TrainState m = now;
+    m.stamina = 0; m.freecam = 0; m.nocool = 0; m.burst = 0; m.stars = fallback_stars(level);
+    return m;
+}
+// Save on entry, put back on leave. enter() twice keeps the first saving (a level change in a ghost fight does not lose the player's own).
+class Rules {
+public:
+    bool active() const { return on_; }
+    TrainState enter(const TrainState& now, int level) { if (!on_) { saved_ = now; on_ = true; } return standard_state(now, level); }
+    TrainState leave() { on_ = false; return saved_; }
+    const TrainState& saved() const { return saved_; }
+private:
+    bool on_ = false;
+    TrainState saved_;
+};
+
+// ---- the ghost list --------------------------------------------------------------------------------------------------------------------
+struct Entry { std::string path, alias; int character = -1, level = 4; uint32_t matches = 0; bool house = false; };
+// From a file's bytes: a valid ghost of this game (jgh::load, the whole file checked) of the character `ch` (< 0: any). false + why.
+inline bool entry_of(const std::string& path, const uint8_t* d, size_t n, int ch, Entry* e, std::string* why)
+{
+    jgh::Ghost g;
+    if (!jgh::load(d, n, &g, why, jgh::kGameplayId, ch)) return false;
+    e->path = path; e->alias = g.alias; e->character = g.character; e->level = g.level; e->matches = g.matches; e->house = (g.flags & 1) != 0;
+    return true;
+}
+// sorted: player ghosts first, then by alias, then path (a stable order for the menu)
+inline void sort_entries(std::vector<Entry>* v)
+{
+    std::sort(v->begin(), v->end(), [](const Entry& a, const Entry& b) {
+        if (a.house != b.house) return !a.house;
+        if (a.alias != b.alias) return a.alias < b.alias;
+        return a.path < b.path; });
+}
+inline bool is_ghost_name(const std::string& n)
+{
+    if (n.size() < 8) return false;
+    std::string t = n.substr(n.size() - 7);
+    for (char& c : t) if (c >= 'A' && c <= 'Z') c = char(c + 32);
+    return t == ".jghost";
+}
+
+// ---- "What would they do here?" ---------------------------------------------------------------------------------------------------------
+struct Reply { int action = -1; int cls = jgh::kU; uint8_t dir = 0; uint16_t count = 0; double share = 0; };
+struct Think {
+    bool ok = false;             // a trusted entry was found (else the game's own CPU would answer)
+    bool house = false;          // ... in the house ghost
+    int level = -1;              // the ladder step: 0 exact .. 3 coarse
+    uint32_t total = 0;          // samples behind the entry
+    uint64_t key = 0;
+    uint8_t f[jgh::kFeats] = {};
+    int n = 0; Reply r[3];
+};
+// the ladder of jsp_ghost_core.h Policy::lookup (the first trusted level)
+inline const jgh::KeyEnt* ladder(const jgh::Ghost& g, const uint8_t f[jgh::kFeats], int* level, uint64_t* key)
+{
+    for (int lv = 0; lv < 4; lv++) {
+        const uint64_t k = jgh::make_key(lv, f);
+        const jgh::KeyEnt* e = g.find(lv, k);
+        if (e && e->total >= g.band.min_count[lv]) { *level = lv; *key = k; return e; }
+    }
+    return nullptr;
+}
+// the dominant stick direction of an action (the step held longest; 0 none)
+inline uint8_t main_dir(const jgh::Action& a)
+{
+    int best = 0; uint8_t d = 0;
+    for (int i = 0; i < a.steps && i < jgh::kMaxSteps; i++) if (a.s[i].dir && a.s[i].ticks > best) { best = a.s[i].ticks; d = a.s[i].dir; }
+    return d;
+}
+// me = the ghost's fighter, opp = the player now, vg = the ghost's team gauge (-1 unknown), prev = the class of its last chunk (kU none).
+// No reaction delay: the situation as it stands while paused (opp_then = opp).
+inline Think what_would(const jgh::Ghost& g, const jgh::Ghost* house, const jgh::Obs& me, const jgh::Obs& opp, int32_t vg, int prev)
+{
+    Think t;
+    jgh::features(g, me, opp, opp, vg, prev, t.f);
+    const jgh::Ghost* src = &g;
+    const jgh::KeyEnt* e = ladder(g, t.f, &t.level, &t.key);
+    if (!e && house && house->character == g.character) {
+        uint8_t fh[jgh::kFeats]; jgh::features(*house, me, opp, opp, vg, prev, fh);
+        e = ladder(*house, fh, &t.level, &t.key);
+        if (e) { src = house; t.house = true; }
+    }
+    if (!e) return t;
+    t.ok = true;
+    std::vector<Reply> all;
+    uint32_t sum = 0;
+    for (unsigned j = 0; j < e->n; j++) {
+        const jgh::Choice& c = src->choi[e->first + j];
+        Reply r; r.action = c.action; r.count = c.count; r.cls = src->act[c.action].cls; r.dir = main_dir(src->act[c.action]);
+        all.push_back(r); sum += c.count;
+    }
+    t.total = e->total;
+    std::stable_sort(all.begin(), all.end(), [](const Reply& a, const Reply& b) { return a.count > b.count; });
+    for (size_t i = 0; i < all.size() && t.n < 3; i++) { all[i].share = sum ? double(all[i].count) / sum : 0; t.r[t.n++] = all[i]; }
+    return t;
+}
+// A reply in plain words, from its class and its stick (relative to the line to the opponent: 1 toward, 5 away, 3 / 7 the sides)
+inline std::string reply_words(const Reply& r)
+{
+    const bool in = r.dir == 1 || r.dir == 2 || r.dir == 8, out = r.dir >= 4 && r.dir <= 6, side = r.dir == 3 || r.dir == 7;
+    switch (r.cls) {
+    case jgh::kNeutral: return "Wait";
+    case jgh::kMove: return in ? "Dash in" : out ? "Back off" : side ? "Circle" : "Move";
+    case jgh::kLight: return in ? "Rush light" : "Light attack";
+    case jgh::kHeavy: return "Heavy attack";
+    case jgh::kSpecial: return "Special";
+    case jgh::kAir: return "Jump";
+    case jgh::kGuard: return "Guard";
+    default: return "Something else";
+    }
+}
+inline std::string pct(double share) { char b[16]; std::snprintf(b, sizeof b, "%d%%", int(share * 100.0 + 0.5)); return b; }
+inline std::string reply_value(const Think& t, int i)
+{
+    if (!t.ok) return i == 0 ? "The CPU fills in" : "-";
+    if (i >= t.n) return "-";
+    return reply_words(t.r[i]) + " " + pct(t.r[i].share);
+}
+// how sure, in the player's words (never "L0..L3": "Level" is Easy..Full only). Exact situation = High, close = Medium, rough = Low,
+// coarse = Guess; the house ghost's answers are one step less sure.
+inline const char* sure_word(int ladder, bool house)
+{
+    const int k = ladder + (house ? 1 : 0);
+    return ladder < 0 ? "None" : k <= 0 ? "High" : k == 1 ? "Medium" : k == 2 ? "Low" : "Guess";
+}
+inline std::string confidence_value(const Think& t)
+{
+    if (!t.ok) return "No answer";
+    char b[64]; std::snprintf(b, sizeof b, "%s (seen %u times)", sure_word(t.level, t.house), t.total);
+    return b;
+}
+// The situation in words (the features of the lookup): range, what the player is doing, health
+inline std::string situation_words(const Think& t)
+{
+    static const char* const range[] = { "Point blank", "Close", "Mid range", "Mid range", "Far", "Very far" };
+    const uint8_t d = t.f[jgh::fD], o = t.f[jgh::fO], p = t.f[jgh::fP];
+    std::string s = d <= 5 ? range[d] : "Range unknown";
+    switch (o) {
+    case jgh::kLight: case jgh::kHeavy: case jgh::kSpecial: s += ", you are attacking"; break;
+    case jgh::kGuard: s += ", you are guarding"; break;
+    case jgh::kAir: s += ", you are in the air"; break;
+    case jgh::kHit: s += ", you are being hit"; break;
+    case jgh::kMove: s += ", you are moving"; break;
+    case jgh::kNeutral: s += ", you are standing"; break;
+    default: break;
+    }
+    if (p == 0) s += ", ghost low on health"; else if (p == 1) s += ", ghost behind"; else if (p == 2) s += ", even health"; else if (p == 3) s += ", ghost ahead";
+    return s + ".";
+}
+
+// ---- the tester summary ------------------------------------------------------------------------------------------------------------------
+inline std::string share_of(uint32_t part, uint32_t whole) { return whole ? pct(double(part) / whole) : std::string("-"); }
+inline uint32_t own_of(const jgh::Stats& s) { return s.src[jgh::kSrcL0] + s.src[jgh::kSrcL1] + s.src[jgh::kSrcL2] + s.src[jgh::kSrcL3]; }
+inline std::string summary_played(const jgh::Stats& s) { return share_of(own_of(s) + s.src[jgh::kSrcMistake], s.decisions); }
+inline std::string summary_house(const jgh::Stats& s) { return share_of(s.src[jgh::kSrcHouse], s.decisions); }
+inline std::string summary_cpu(const jgh::Stats& s) { return share_of(s.src[jgh::kSrcCpu], s.decisions); }
+inline std::string summary_punished(const jgh::Stats& s) { return std::to_string(s.punished) + (s.punished == 1 ? " time" : " times"); }
+// one log line for the support bundle (testers report these numbers)
+inline std::string summary_line(const jgh::Stats& s, int level)
+{
+    char b[320];
+    const double n = s.decisions ? s.decisions : 1;
+    std::snprintf(b, sizeof b, "level %d (%s), decisions %u, own table %.0f%% (exact %.0f%% close %.0f%% rough %.0f%% coarse %.0f%%), house %.0f%%, cpu %.0f%%, mistakes %.0f%%, punished %u",
+                  level, level_name(level), s.decisions, 100 * own_of(s) / n, 100 * s.src[0] / n, 100 * s.src[1] / n, 100 * s.src[2] / n, 100 * s.src[3] / n,
+                  100 * s.src[4] / n, 100 * s.src[5] / n, 100 * s.src[6] / n, s.punished);
+    return b;
+}
+// The local win / loss count (no J-Points, records or trophies: the owner 2026-11-29, "1v1, no rewards"). From the last situation of a
+// match: the side still standing won. 0 = not known.
+inline int winner_of(const jgh::Obs& ghost, const jgh::Obs& player)
+{
+    if (!ghost.ok || !player.ok) return 0;
+    if (player.hp <= 0 && ghost.hp > 0) return 2;    // the ghost won
+    if (ghost.hp <= 0 && player.hp > 0) return 1;    // the player won
+    return 0;
+}
+
+// ---- "Record my fights": off by default; a short consent first, a second press agrees (the UX review B7: not CONSENT.md) -------------
+inline constexpr const char* kConsentHelp =
+    "Saves every offline fight, any mode, as files on this PC. Never online, nothing uploaded. Support bundles include them. Right: agree.";
+inline constexpr const char* kRecordHelp = "On: your offline fights (any mode) are saved on this PC; support bundles include them. Off any time.";
+class Consent {
+public:
+    enum State { kOff = 0, kAsked = 1, kOn = 2 };
+    explicit Consent(bool on = false) : st_(on ? kOn : kOff) {}
+    State state() const { return st_; }
+    bool on() const { return st_ == kOn; }
+    // Left (-1), Right (+1), Cross (+2). Returns true when the saved value changes (the caller writes JSP_GHOST_RECORD).
+    bool press(int dir)
+    {
+        if (st_ == kOff) { st_ = kAsked; return false; }                      // any press: the text first
+        if (st_ == kAsked) { if (dir > 0) { st_ = kOn; return true; } st_ = kOff; return false; }   // Left: no
+        st_ = kOff; return true;                                                // on -> off: one press
+    }
+    void forget_ask() { if (st_ == kAsked) st_ = kOff; }                      // the menu closed: not agreed
+    const char* value() const { return st_ == kOn ? "On" : st_ == kAsked ? "Agree?" : "Off"; }
+    const char* help() const { return st_ == kAsked ? kConsentHelp : kRecordHelp; }
+private:
+    State st_;
+};
+
+// ---- the flow: a ghost match always starts as a new standard match --------------------------------------------------------------------
+// The owner 2026-11-29: "Start Ghost Match" restarts the fight in play right away as a standard match (same fighters and stage); a level
+// change in a match asks "Restart the match at <level>?"; "Back to Training" restarts it with the practice rules. All three go through the
+// game's own Restart row and its Yes / No box: Yes ends the pause (the request is done: commit), No brings the pause list back (dropped:
+// revert). The COM row of Training's Character Select arms the ghost for the fight Stage Select starts.
+enum Req { kReqNone = 0, kReqStart = 1, kReqLevel = 2, kReqBack = 3 };
+inline constexpr int kGameRestart = 3, kGameReselect = 4;   // the game's pause rows (Close 1, Skill table 2, Restart 3, Re-select 4, Return 5)
+class Flow {
+public:
+    bool armed() const { return armed_; }          // a ghost is chosen for the coming fight
+    bool live() const { return live_; }            // this fight is a ghost match (standard rules)
+    int level() const { return level_; }           // the level in play
+    int next_level() const { return next_; }       // the Level row's choice
+    int pending() const { return req_; }
+    // the time limit the next fight must start with (seconds, 0 = Training's unlimited)
+    int next_time() const
+    {
+        const bool ghost = req_ == kReqBack ? false : (req_ == kReqStart || req_ == kReqLevel) ? true : armed_;
+        return ghost ? kStandardTime : 0;
+    }
+    void set_next(int l) { next_ = l < 1 ? 1 : l > 4 ? 4 : l; if (!live_) level_ = next_; }
+    // practice: "Start Ghost Match" (returns the game row to do, 0 = refused)
+    int start() { if (live_ || req_) return 0; req_ = kReqStart; return kGameRestart; }
+    // a match: Cross on Level with another level chosen
+    int restart_at() { if (!live_ || req_ || next_ == level_) return 0; req_ = kReqLevel; return kGameRestart; }
+    // a match: "Back to Training"
+    int back() { if (!live_ || req_) return 0; req_ = kReqBack; return kGameRestart; }
+    // the game said Yes (the pause ended after the request): the fight restarts under the new rules
+    void commit()
+    {
+        if (req_ == kReqStart) { armed_ = true; live_ = true; level_ = next_; }
+        else if (req_ == kReqLevel) level_ = next_;
+        else if (req_ == kReqBack) { armed_ = false; live_ = false; }
+        req_ = kReqNone;
+    }
+    // the game said No (its pause list is back): nothing changes; a level choice goes back to the level in play
+    void revert() { if (req_ == kReqLevel) next_ = level_; req_ = kReqNone; }
+    // Character Select's COM row: Ghost on / off for the fight Stage Select starts
+    void cs_arm(bool on) { armed_ = on; if (on) level_ = next_; }
+    // a new fight opened from Stage Select (or the game's Fight again): a ghost match when armed
+    void fight_open() { if (!req_) live_ = armed_; }
+    // Training left (the main menu) or ghost mode refused (offline gate, 2 Players, no ghost): everything off
+    void off() { armed_ = false; live_ = false; req_ = kReqNone; }
+private:
+    bool armed_ = false, live_ = false;
+    int level_ = kDefaultLevel, next_ = kDefaultLevel, req_ = kReqNone;
+};
+
+// ---- the menu rows ----------------------------------------------------------------------------------------------------------------------
+// Practice (a Training fight): one "Ghost" category. A ghost match: "Ghost", "What would they do?" (entered on purpose), "This Match".
+enum RowId { G_GHOST = 0, G_LEVEL, G_START, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, kRowIds };
+enum Kind { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
+inline std::vector<int> rows_for(bool match)
+{
+    if (match) return { G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS };
+    return { G_GHOST, G_LEVEL, G_START, G_RECORD };
+}
+inline int cat_of(int id) { return id >= G_PLAYED ? 2 : id >= G_THINK1 ? 1 : 0; }
+inline int cats_for(bool match) { return match ? 3 : 1; }
+inline const char* cat_name(int c) { return c == 1 ? "What would they do?" : c == 2 ? "This Match" : "Ghost"; }
+inline const char* row_label(int id)
+{
+    switch (id) {
+    case G_GHOST: return "Ghost";
+    case G_LEVEL: return "Level";
+    case G_START: return "Start Ghost Match";
+    case G_RECORD: return "Record my fights";
+    case G_BACK: return "Back to Training";
+    case G_THINK1: return "Most likely";
+    case G_THINK2: return "Next";
+    case G_THINK3: return "Then";
+    case G_SURE: return "Sure";
+    case G_PLAYED: return "Played as the ghost";
+    case G_HOUSE: return "House ghost filled in";
+    case G_CPU: return "CPU filled in";
+    case G_PUNISH: return "Learned to punish you";
+    case G_WINS: return "Wins - losses";
+    default: return "Ghost";
+    }
+}
+inline const char* row_help(int id)
+{
+    switch (id) {
+    case G_GHOST: return "The installed ghosts of the opponent's fighter (the ghosts folder beside the game).";
+    case G_LEVEL: return "Easy, Normal, Hard or Full.";
+    case G_START: return "Restarts this fight as a standard match: real KOs, a timer, no refill, practice settings off.";
+    case G_RECORD: return kRecordHelp;
+    case G_BACK: return "Restarts this fight with the practice rules and your settings as they were.";
+    case G_SURE: return "How much of the ghost's play this answer comes from.";
+    case G_WINS: return "Your wins and losses against ghosts this session. No J-Points or records.";
+    default: return "This match so far. Testers: please report these numbers.";
+    }
+}
+
+}  // namespace jgt

@@ -76,6 +76,19 @@ extern "C" __attribute__((weak)) const char* jsp_ghost_menu_label(int row);
 extern "C" __attribute__((weak)) const char* jsp_ghost_menu_help(int row);
 extern "C" __attribute__((weak)) const char* jsp_ghost_menu_value(int row);
 extern "C" __attribute__((weak)) void jsp_ghost_menu_change(int row, int dir);
+// GT0 additions (feat_ghost_training.cpp): the model is built again when jsp_ghost_menu_gen() moves (a ghost match begins or ends, the list
+// changes); rows can sit in more than one category; each row is a value, an action (Cross), a read-only line or locked; after a change or
+// an action jsp_ghost_menu_go() may name one of the game's own pause rows to do (4 Re-select: a ghost match starts from Character Select);
+// the help line is asked live (it can say the situation or the consent text); jsp_ghost_menu_closed() when the windows go.
+extern "C" __attribute__((weak)) int jsp_ghost_menu_gen(void);
+extern "C" __attribute__((weak)) int jsp_ghost_menu_match(void);        // 1: this fight is a ghost match (a standard match)
+extern "C" __attribute__((weak)) int jsp_ghost_menu_cats(void);         // categories of the ghost rows (0 or 1: one "Ghost")
+extern "C" __attribute__((weak)) const char* jsp_ghost_menu_cat_name(int cat);
+extern "C" __attribute__((weak)) int jsp_ghost_menu_cat(int row);
+extern "C" __attribute__((weak)) int jsp_ghost_menu_kind(int row);      // 0 value, 1 action, 2 read-only, 3 locked
+extern "C" __attribute__((weak)) int jsp_ghost_menu_go(void);
+extern "C" __attribute__((weak)) void jsp_ghost_menu_closed(void);
+extern "C" __attribute__((weak)) void jsp_ghost_menu_opened(void);      // the windows came up (the game's pause list is back)
 
 /* ---- the game's art: read once, kept for the process ---- */
 static std::atomic<const jptskin::Set*> g_tm_set{ nullptr };
@@ -151,7 +164,12 @@ using jptskin::V_RESET_SAVED; using jptskin::V_GHOST0;
  * game's own row names come from it). Only called while tm_set() is non-null. */
 const std::vector<Cat>& cats()
 {
-    static const std::vector<Cat> c = [] {
+    static std::vector<Cat> c;
+    static int built = -2;
+    const int gen = jsp_ghost_menu_gen ? jsp_ghost_menu_gen() : -1;   /* GT0: built again when the ghost side changes */
+    if (built == gen && !c.empty()) return c;
+    built = gen;
+    c = [] {
         jptskin::Flags f;
         f.opts = train_opt_on() != 0;   /* TRAIN_OPTS=0: the rows that feat_training_opts.cpp does are not shown (they would do nothing) */
         f.groupcam = jsp_tr_has_groupcam() != 0;
@@ -160,7 +178,11 @@ const std::vector<Cat>& cats()
         for (int i = 0; i < f.ghost_rows; i++) {
             const char* l = jsp_ghost_menu_label ? jsp_ghost_menu_label(i) : nullptr; const char* h = jsp_ghost_menu_help ? jsp_ghost_menu_help(i) : nullptr;
             f.ghost_labels.push_back(l ? l : "Ghost"); f.ghost_help.push_back(h ? h : "");
+            f.ghost_cat.push_back(jsp_ghost_menu_cat ? jsp_ghost_menu_cat(i) : 0);
         }
+        const int nc = jsp_ghost_menu_cats ? jsp_ghost_menu_cats() : 0;
+        for (int k = 0; k < nc && k < 8; k++) { const char* n = jsp_ghost_menu_cat_name ? jsp_ghost_menu_cat_name(k) : nullptr; f.ghost_cat_names.push_back(n ? n : "Ghost"); }
+        f.ghost_match = f.ghost_rows > 0 && jsp_ghost_menu_match && jsp_ghost_menu_match() != 0;
         return jptskin::build_model(f, tm_set()); }();
     return c;
 }
@@ -235,6 +257,7 @@ jptskin::View make_view(const jptskin::Set& S)
     const Cat& cat = cs[(size_t)g_cat];
     jptskin::View v;
     v.cat = g_cat; v.focus = g_focus;
+    if (jsp_ghost_menu_match && jsp_ghost_menu_match()) v.ltitle = "Ghost Match";   /* GT0: a standard match against a ghost */
     for (const Cat& c : cs) { v.cats.push_back(c.name); v.cat_game.push_back(c.game_row ? 1 : 0); }
     v.rtitle = cat.name; v.about = cat.about;
     const int n = (int)cat.opts.size();
@@ -252,16 +275,26 @@ jptskin::View make_view(const jptskin::Set& S)
         case K_STARS: r.stars = value_of(o.id); break;
         case K_BEHAVIOR: r.locked = stars > 0; r.value = r.locked ? "Fights" : beh[value_of(o.id) & 3]; break;   /* a fighting CPU has no dummy behaviour */
         case K_ACTION: if (o.id == V_RESET_SAVED && !train_opt_saved()) { r.value = "Nothing saved"; r.dim_value = true; } break;
-        case K_GHOST: { const char* t = jsp_ghost_menu_value ? jsp_ghost_menu_value(o.id - V_GHOST0) : nullptr; r.value = t ? t : ""; break; }
+        case K_GHOST: {
+            const int gi = o.id - V_GHOST0, gk = jsp_ghost_menu_kind ? jsp_ghost_menu_kind(gi) : 0;
+            const char* t = jsp_ghost_menu_value ? jsp_ghost_menu_value(gi) : nullptr; r.value = t ? t : "";
+            if (gk == 1) r.kind = K_ACTION;          /* Cross + the row's word */
+            else if (gk == 2) r.noarrows = true;     /* a read-only line */
+            else if (gk == 3) r.locked = true;       /* locked (2 Players, offline only, ...) */
+            break; }
         default: r.value = value_of(o.id) ? "On" : "Off"; break;
         }
         v.rows.push_back(r);
     }
-    if (g_focus == 1 && n) v.help = cat.opts[(size_t)g_row].help;
+    if (g_focus == 1 && n) {
+        const Opt& so = cat.opts[(size_t)g_row];
+        v.help = so.help;
+        if (so.kind == K_GHOST && jsp_ghost_menu_help) { const char* h = jsp_ghost_menu_help(so.id - V_GHOST0); if (h) v.help = h; }   /* GT0: live */
+    }
     /* the game's guide strip: its glyphs and its words (Confirm, Back, Switch, Close menu) */
     const std::string confirm = S.word("BUT_000", "Confirm"), back = S.word("BUT_013", "Back"), sw = S.word("BUT_045", "Switch"), close = S.word("PAU_000", "Close menu");
     if (g_focus == 0) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, close } };
-    else if (n && cat.opts[(size_t)g_row].kind == K_ACTION) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, back } };
+    else if (n && (cat.opts[(size_t)g_row].kind == K_ACTION || (cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_kind && jsp_ghost_menu_kind(cat.opts[(size_t)g_row].id - V_GHOST0) == 1))) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, back } };
     else v.guide = { { jpart::PG_LEFT, jpart::PG_RIGHT, sw }, { jpart::PG_CIRCLE, -1, back } };
     return v;
 }
@@ -285,6 +318,7 @@ void draw()
 
 void hide_windows(const char* why)
 {
+    if (jsp_ghost_menu_closed) jsp_ghost_menu_closed();   /* GT0: an unanswered consent question is a no */
     if (!g_shown) return;
     g_shown = false; if (layer_free()) jsp_overlay_close();   /* another user's drawing is not ours to close (its begin() has replaced ours already) */
     if (logon()) { std::printf("[trainmenu] windows off (%s) at %llu\n", why, GetTickCount64()); std::fflush(stdout); }
@@ -407,7 +441,8 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         }
         return 1;
     }
-    if (!g_shown) { g_shown = true; g_cover = true; g_focus = 0; g_prev = 0xFFFF; draw();
+    if (!g_shown) { if (jsp_ghost_menu_opened) jsp_ghost_menu_opened();   /* GT0: the game's No to a Restart asked by a ghost row */
+        g_shown = true; g_cover = true; g_focus = 0; g_prev = 0xFFFF; draw();
         if (!g_owner_known) { g_owner_known = true; g_owner = (g_start_ms[1] > g_start_ms[0] && now - g_start_ms[1] < 3000) ? 1 : 0; }
         if (g_owner == 1) { std::printf("[trainmenu] this pause was opened by Player 2's pad: the game's rows are answered on it\n"); std::fflush(stdout); }
         if (logon()) { std::printf("[trainmenu] windows on (pause row %d) at %llu\n", row, now); std::fflush(stdout); } }
@@ -418,7 +453,9 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     else { g_hold_dir = dir; g_hold = 0; }
     if (!pressed) { if (now - g_drawn_at >= kReblitMs) draw(); return 1; }   /* the cached pictures again (another user may have had the layer) */
     const std::vector<Cat>& cs = cats();
+    if (g_cat >= (int)cs.size()) { g_cat = 0; g_row = 0; g_scroll = 0; }   /* GT0: the model can be built again (a ghost match began or ended) */
     const Cat& cat = cs[(size_t)g_cat];
+    if (g_focus == 1 && g_row >= (int)cat.opts.size()) { g_focus = 0; g_row = 0; g_scroll = 0; }
     bool redraw = false;
     if (g_focus == 0) {
         if (pressed & (B_CIRCLE | B_START)) { go(1, "close"); hide_windows("closing"); return 1; }
@@ -435,6 +472,15 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (pressed & B_CIRCLE) { g_focus = 0; redraw = true; }
         else if (pressed & B_UP) { g_row = (g_row + n - 1) % n; redraw = true; }
         else if (pressed & B_DOWN) { g_row = (g_row + 1) % n; redraw = true; }
+        else if (o.kind == K_GHOST) {   /* GT0: value rows change, action rows act on Cross, read-only and locked rows do nothing */
+            const int gi = o.id - V_GHOST0, gk = jsp_ghost_menu_kind ? jsp_ghost_menu_kind(gi) : 0;
+            const bool act = gk == 1 ? (pressed & B_CROSS) != 0 : gk == 0 ? (pressed & (B_LEFT | B_RIGHT | B_CROSS)) != 0 : false;
+            if (act) {
+                change(o, (pressed & B_LEFT) ? -1 : (pressed & B_CROSS) ? 2 : 1); redraw = true;   /* 2 = Cross */
+                const int gr = jsp_ghost_menu_go ? jsp_ghost_menu_go() : 0;
+                if (gr >= 1 && gr <= 5) { go(gr, o.label.c_str()); hide_windows("a ghost row asked the game"); return 1; }
+            }
+        }
         else if (o.kind == K_ACTION) {
             if (pressed & B_CROSS) {   /* a position reset: the menu closes and the fighters are placed as the fight goes on */
                 if (o.id == V_RESET_SAVED && !train_opt_saved()) return 1;   /* nothing saved yet: the row says so */

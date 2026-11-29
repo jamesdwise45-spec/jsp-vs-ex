@@ -298,6 +298,21 @@ extern "C" void jsp_ghost_rec_install(void)
 
 extern "C" uint32_t jsp_ghost_mode_vt(void) { return mode_vt(); }
 
+// GT0 (feat_ghost_training.cpp, jsp_ghost.cpp): turned on and off from the Training menu while the game runs. play_on: a ghost is armed
+// (1) or not (0); record_on: "Record my fights" (1 on, 0 off, -1 unchanged). The per-frame read runs while either is on. A recording
+// turned off in a fight is closed there (kept, like any finished one); one turned on starts with the next fight. 0 = not this disc.
+extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on)
+{
+    if (!jsp_game_is_us()) return 0;
+    static int play = 0;
+    if (play_on >= 0) play = play_on;
+    if (record_on == 0 && g_rec_write) { g_rec_write = false; if (g_f) close_file("recording turned off in the Training menu"); }
+    else if (record_on == 1 && !g_rec_write) { g_rec_write = true; std::printf("[ghost] recorder on (Training menu): offline fights go to %s\\ghost_rec from the next fight\n", run_dir().c_str()); std::fflush(stdout); }
+    g_ghost_rec_on = (play || g_rec_write || g_ghost_play_on) ? 1 : 0;
+    return 1;
+}
+extern "C" int jsp_ghost_rec_writing(void) { return g_rec_write ? 1 : 0; }
+
 // Port 0's pad read, after every other filter: the pad the game reads this frame.
 extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint16_t rx, uint16_t ry)
 {

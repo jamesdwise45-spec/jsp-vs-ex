@@ -54,6 +54,11 @@ bool pad_getter(uint32_t t)
 
 jgh::Ghost g_ghost, g_house;
 bool g_have_house = false;
+// GT0 (feat_ghost_training.cpp, the Training menu's Ghost Match): a ghost chosen in the menu waits here until the next fight opens (the
+// fight in play keeps its ghost); g_gt_armed lets the ghost play Training's fights (the mode allow-list) while ghost mode is on.
+jgh::Ghost g_gt_next;
+bool g_gt_next_ready = false, g_gt_armed = false, g_env_play = false;
+jgh::Stats g_gt_last;   // the numbers of the last ghost fight (the summary rows show them after it ended)
 int g_level = 4, g_slot = 2;
 uint32_t g_home = 3;   // the slot's own driver (3 CPU; 1 for Player 1 in the slot-0 test mode), put back when the ghost lets go
 unsigned g_modes = jgh::kAllowFreeBattle;   // JSP_GHOST_MODES
@@ -70,6 +75,7 @@ struct Live {
     bool flipped = false;       // the pad is on the human driver (the ghost's)
     uint16_t b = 0; uint8_t lx = 128, ly = 128;   // the pad served on port 1
     jgh::Policy pol;
+    jgh::Obs me_o, op_o; int32_t vg_o = -1; bool have_o = false;   // the last tick's situation (the pause panel reads it)
     uint32_t fight = 0, ticks = 0, cam_miss = 0, served = 0, still = 0;
     bool moved = false;
     jgr::Row last;
@@ -115,6 +121,7 @@ void release(const char* why)
     g.b = 0; g.lx = g.ly = 128;
     if (g.on) {
         const jgh::Stats& s = g.pol.stats();
+        g_gt_last = s;
         const double n = s.decisions ? s.decisions : 1;
         std::printf("[ghost] fight %u over (%s): %u ticks, decisions %u, L0 %.0f%% L1 %.0f%% L2 %.0f%% L3 %.0f%% house %.0f%% cpu %.0f%% mistakes %.0f%%, "
                     "interrupts %u, punished %u, cpu ticks %u, classes n%u m%u l%u h%u s%u a%u g%u, no camera %u ticks, port 1 served %u, us avg %.1f max %.1f\n",
@@ -162,9 +169,12 @@ std::string run_dir()
 // a new fight: is this fight the ghost's? (the slot takes part, is a CPU and plays the ghost's character; 1 Player: port 1 is free)
 void start(uint32_t fight_no)
 {
+    if (g_gt_next_ready) { g_ghost = std::move(g_gt_next); g_gt_next = jgh::Ghost(); g_gt_next_ready = false; }   // GT0: the menu's choice
+    g.have_o = false;
     g.refused = true; g.on = false; g.fight = fight_no; g.ticks = 0; g.cam_miss = 0; g.served = 0; g.us_sum = g.us_max = 0; g.pad = 0; g.flipped = false;
     { const int kind = jgh::mode_kind(jsp_ghost_mode_vt(), jsp_ghost_training());
-      if (!jgh::mode_allowed(kind, g_modes)) { std::printf("[ghost] fight %u: %s (mode class %08X) is not in the ghost's modes (%s): off\n", fight_no, jgh::mode_name(kind),
+      const unsigned modes = g_gt_armed ? (g_modes | jgh::kAllowTraining) : g_modes;   // GT0: Ghost Match in Training
+      if (!jgh::mode_allowed(kind, modes)) { std::printf("[ghost] fight %u: %s (mode class %08X) is not in the ghost's modes (%s): off\n", fight_no, jgh::mode_name(kind),
                                                          jsp_ghost_mode_vt(), (g_modes & jgh::kAllowTraining) ? ((g_modes & jgh::kAllowFreeBattle) ? "Free Battle, Training" : "Training") : "Free Battle"); std::fflush(stdout); return; } }
     if (vm_read32(setup_field(g_slot, 0x08)) == 2) { std::printf("[ghost] fight %u: slot %d does not take part: off\n", fight_no, g_slot); std::fflush(stdout); return; }
     // slot 0 (TEST, JSP_GHOST_SLOT=0): the ghost plays Player 1's pad through port 0, against the game's CPU (unattended checks; port 0 always
@@ -227,7 +237,7 @@ extern "C" int jsp_ghost_play_install(void)
     if (jsp_setting_get(jgh::kSlotKey, v, sizeof v) && v[0] >= '0' && v[0] <= '3') g_slot = v[0] - '0';
     g_trace_on = jsp_setting_get(jgh::kTraceKey, v, sizeof v) && v[0] == '1';
     { char mv[64] = {}; g_modes = jgh::parse_modes(jsp_setting_get(jgh::kModesKey, mv, sizeof mv) ? mv : nullptr); }
-    g_ghost_play_on = 1;
+    g_ghost_play_on = 1; g_env_play = true;
     std::printf("[ghost] ghost on: level %d (%s), slot %d, offline only, in %s; a rollback session refuses to start while %s is set\n", g_level,
                 g_level == 1 ? "Easy" : g_level == 2 ? "Normal" : g_level == 3 ? "Hard" : "Full", g_slot,
                 (g_modes & jgh::kAllowTraining) ? ((g_modes & jgh::kAllowFreeBattle) ? "Free Battle and Training" : "Training") : "Free Battle", jgh::kPlayKey);
@@ -305,6 +315,7 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
         if (d < bd) { bd = d; opp = k; }
     }
     jgh::Obs me = obs_of(mf), op; if (opp >= 0) op = obs_of(r.f[opp]);
+    g.me_o = me; g.op_o = op; g.vg_o = r.vg[team]; g.have_o = me.ok && op.ok;
     jgh::Trace tr{}; bool decided = false;
     const jgh::Out o = g.pol.tick(me, op, r.vg[team], g.trace ? &tr : nullptr, &decided);
     g.ticks++;
@@ -359,4 +370,69 @@ extern "C" int jsp_ghost_play_pad0(uint16_t* b, uint16_t* lx, uint16_t* ly)
     *b = g.b; *lx = g.lx; *ly = g.ly;
     g.served++;
     return 1;
+}
+
+// ---- GT0: Ghost Training (feat_ghost_training.cpp). All on the pad-read thread, like jsp_ghost_play_row. ----
+extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on);   // jsp_ghost_rec.cpp: 0 = not this disc (US 1.00 only)
+
+// Load a ghost chosen in the Training menu and arm it for the next fight (the fight in play keeps its ghost). false + why on any failure.
+extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int level, std::string* why)
+{
+    if (house && *house) {   // Design B: the house ghost of that fighter answers when the player ghost has none
+        std::vector<uint8_t> hd; jgh::Ghost h; std::string hw;
+        if (read_file(house, &hd) && jgh::load(hd.data(), hd.size(), &h, &hw)) { if (!g.on) { g_house = std::move(h); g_have_house = true; } }
+        else { std::printf("[ghost] GT0: house ghost %s refused: %s\n", house, hw.c_str()); std::fflush(stdout); }
+    } else if (!g.on && !g_env_play) g_have_house = false;
+    std::vector<uint8_t> d;
+    if (!path || !read_file(path, &d)) { if (why) *why = "cannot read the file"; return false; }
+    jgh::Ghost x;
+    if (!jgh::load(d.data(), d.size(), &x, why)) return false;
+    if (!jsp_ghost_rec_runtime(1, -1)) { if (why) *why = "not this disc"; return false; }
+    g_level = level >= 1 && level <= 4 ? level : x.level;
+    std::printf("[ghost] GT0: ghost %s (%s, character %u, %u matches) armed at level %d for the next fight\n", path, x.alias.c_str(), x.character, x.matches, g_level);
+    std::fflush(stdout);
+    if (g.on) { g_gt_next = std::move(x); g_gt_next_ready = true; }
+    else { g_ghost = std::move(x); g_gt_next_ready = false; }
+    g_slot = 2; g_gt_armed = true; g_ghost_play_on = 1;
+    return true;
+}
+// Ghost mode off: the slot goes back to the game's CPU at once.
+extern "C" void jsp_ghost_gt_disarm(const char* why)
+{
+    if (!g_gt_armed) return;
+    if (g.on || g.flipped) release(why ? why : "ghost mode off");
+    g.refused = false; g.have_o = false;
+    g_gt_armed = false; g_gt_next_ready = false;
+    if (!g_env_play) g_ghost_play_on = 0;
+    jsp_ghost_rec_runtime(g_ghost_play_on, -1);
+    std::printf("[ghost] GT0: ghost mode off (%s)\n", why ? why : ""); std::fflush(stdout);
+}
+// The level, live (the fight in play too)
+extern "C" void jsp_ghost_gt_level(int level)
+{
+    if (level < 1 || level > 4) return;
+    g_level = level;
+    if (g.on) g.pol.set_level(level);
+    std::printf("[ghost] GT0: level %d\n", level); std::fflush(stdout);
+}
+extern "C" int jsp_ghost_gt_live(void) { return g.on ? 1 : 0; }
+extern "C" int jsp_ghost_gt_level_now(void) { return g_level; }
+// The ghost in play (or armed), its house ghost, the last situation and the fight's numbers. false: no ghost fight has a situation yet.
+extern "C++" bool jsp_ghost_gt_now(const jgh::Ghost** gh, const jgh::Ghost** house, jgh::Obs* me, jgh::Obs* opp, int32_t* vg, int* prev, jgh::Stats* st)
+{
+    *gh = &g_ghost; *house = (g_have_house && g_house.character == g_ghost.character) ? &g_house : nullptr;
+    *st = g.on ? g.pol.stats() : g_gt_last;
+    if (!g.on || !g.have_o) return false;
+    *me = g.me_o; *opp = g.op_o; *vg = g.vg_o; *prev = g.pol.prev_cls();
+    return true;
+}
+// The fight was restarted by the game's Restart (no reload, so the recorder's fight span may stay open): the ghost begins this match
+// afresh (new policy, new seed, the armed ghost and level). 0 = no ghost armed.
+extern "C" int jsp_ghost_gt_begin(void)
+{
+    if (!g_gt_armed) return 0;
+    if (g.on || g.flipped) release("the match was restarted");
+    start(g.fight + 1000u);   // a fresh seed for the restarted match (the fight number only feeds the seed and the log)
+    g.still = 0; g.moved = false;
+    return g.on ? 1 : 0;
 }
