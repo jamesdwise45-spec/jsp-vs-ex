@@ -9,10 +9,10 @@ Diagnostic, off by default (one getenv, then a single test per draw and per new 
 Read-only: it reads the constant bank and guest memory and writes files and stderr only. Nothing the guest reads changes.
 
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index 7351d58..c989e81 100644
+index 7351d58..d01fe22 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
-@@ -3538,6 +3538,24 @@ static int vp_get_vs(const rsx_state* st)
+@@ -3538,6 +3538,76 @@ static int vp_get_vs(const rsx_state* st)
      }
      return r;
  }
@@ -34,21 +34,7 @@ index 7351d58..c989e81 100644
 +    char pn[64]; snprintf(pn, sizeof pn, "cel_dump/vs_%08X.hlsl", hash);
 +    FILE* f = fopen(pn, "w"); if (f) { fputs(hlsl, f); fclose(f); }
 +}
- static int vp_get_vs_lookup(const rsx_state* st)
- {
-     extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
-@@ -3573,6 +3591,7 @@ static int vp_get_vs_lookup(const rsx_state* st)
-     int ni = rsx_vp_decompile(vuc, vlen, hlsl, sizeof hlsl);
-     rsx_vp_set_pull(0);
-     if (ni <= 0) return -1;
-+    cel_vs_dump(hash, hlsl);   /* 8011 CEL_LOG (diagnostic) */
-     if (getenv("VP_DUMP")) { static int _d=0; if (PS3_LOG_FIRST(_d, 4)) {
-         FILE* f = fopen("vp2_dump.hlsl", _d==1 ? "w" : "a");
-         if (f) { fprintf(f, "/* per-draw VS hash pending, %d instrs */%s%s", ni, hlsl, "\n"); fclose(f); } } }
-@@ -6208,11 +6227,63 @@ static void fxk_log(const D3D12DrawRecord* dr, const rsx_state* st)
-         }
-     }
- }
++static int off_rt_find(u32 off);
 +/* 8011 CEL_LOG=1: one [CEL] line per (vertex program, fragment program, culling, blend), see cel_log_on. */
 +static void cel_log(const D3D12DrawRecord* dr, const rsx_state* st, int vs_idx)
 +{
@@ -100,8 +86,18 @@ index 7351d58..c989e81 100644
 +        }
 +    }
 +}
- static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+ static int vp_get_vs_lookup(const rsx_state* st)
  {
+     extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
+@@ -3573,6 +3643,7 @@ static int vp_get_vs_lookup(const rsx_state* st)
+     int ni = rsx_vp_decompile(vuc, vlen, hlsl, sizeof hlsl);
+     rsx_vp_set_pull(0);
+     if (ni <= 0) return -1;
++    cel_vs_dump(hash, hlsl);   /* 8011 CEL_LOG (diagnostic) */
+     if (getenv("VP_DUMP")) { static int _d=0; if (PS3_LOG_FIRST(_d, 4)) {
+         FILE* f = fopen("vp2_dump.hlsl", _d==1 ? "w" : "a");
+         if (f) { fprintf(f, "/* per-draw VS hash pending, %d instrs */%s%s", ni, hlsl, "\n"); fclose(f); } } }
+@@ -6213,6 +6284,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
      const rsx_state* st = s_d3d.current_rsx_state;
      if (!s_d3d.vp_cb_mapped || !st || slot >= MAX_DRAWS) return;
      fxk_log(dr, st);   /* 8002 FXK_LOG (diagnostic) */
