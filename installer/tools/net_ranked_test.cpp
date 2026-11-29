@@ -298,19 +298,114 @@ int main()
         {   // PeerLossWait: released at once when the room shows the leaver within kLeaveWaitMs; after that an ordinary refusal
             AfterRefusal w; w.start(62, 1000, 2);
             CHECK(w.poll(62, 1100, 2) && !w.released_by_leave);
-            CHECK(!w.poll(62, 1200, 1) && w.released_by_leave && w.until == 0);
+            CHECK(!w.poll(62, 1200, 1) && w.released_by_leave && !w.on);
             CHECK(!w.poll(62, 1300, 1) && !w.released_by_leave);                      // one line only
             w.start(62, 1000, 2); CHECK(w.poll(62, 1000 + kLeaveWaitMs, 1) && !w.released_by_leave);   // too late: stays refused
             CHECK(w.poll(0, 5000 + kLeaveWaitMs, 0));                                  // no room: still refused (members of no room do not count)
             AfterRefusal q; q.start(62, 1000); CHECK(q.poll(62, 1100, 1) && !q.released_by_leave);   // a LocalQuit / Unconfirmed refusal ignores the count
         }
         AfterRefusal ar;
-        CHECK(!ar.active(60, 0) && !ar.poll(60, 0));
+        CHECK(!ar.on && !ar.poll(60, 0));
         ar.start(62, 1000);
-        CHECK(ar.active(62, 1000) && ar.active(0, 5000) && ar.poll(62, 2000) && ar.poll(0, 60000));   // that room, or no room (the menu after it)
-        CHECK(ar.active(62, 1000 + kRefuseMs - 1) && !ar.active(62, 1000 + kRefuseMs));
-        CHECK(!ar.poll(64, 3000) && ar.until == 0 && !ar.active(62, 3001));   // another room: over for good
-        ar.start(62, 1000); CHECK(!ar.poll(62, 1000 + kRefuseMs) && ar.until == 0);
+        CHECK(ar.on && ar.poll(62, 2000) && ar.poll(0, 60000));                       // that room, or no room (the menu after it)
+        CHECK(!ar.poll(64, 3000) && !ar.on && !ar.poll(62, 3001));                   // another room: over for good
+        {   // FIX (test15 review H1): NO time limit while this PC is in the link's room (the native fight goes on there, its result scene comes later)
+            AfterRefusal h; h.start(62, 1000);
+            for (uint64_t t : {2000ull, 1000ull + 119999ull, 1000ull + 120000ull, 1000ull + 600000ull, 1000ull + 3600000ull}) CHECK(h.poll(62, t, 2));
+            // the review's case: a desync 20 s in, the native continuation and its result scene 2+ minutes later, still in the room: refused
+            AfterRefusal d; d.start(62, 20000); CHECK(d.poll(62, 20000 + 150000, 2) && d.poll(62, 20000 + 300000, 2));
+            // no room: kNoRoomMs from leaving the room, not from the end
+            AfterRefusal n; n.start(62, 1000);
+            CHECK(n.poll(62, 500000) && n.poll(0, 600000) && n.poll(0, 600000 + kNoRoomMs - 1) && !n.poll(0, 600000 + kNoRoomMs) && !n.on);
+            // a room-view gap back into the room restarts the no-room clock
+            AfterRefusal gp; gp.start(62, 1000);
+            CHECK(gp.poll(0, 10000) && gp.poll(62, 10000 + kNoRoomMs - 10) && gp.poll(0, 10000 + kNoRoomMs) && gp.poll(0, 10000 + 2 * kNoRoomMs - 1) && !gp.poll(0, 10000 + 3 * kNoRoomMs));
+            // ended in no room (the quitter left the room first): kNoRoomMs from the first poll
+            AfterRefusal z; z.start(62, 1000); CHECK(z.poll(0, 1100) && z.poll(0, 1100 + kNoRoomMs - 1) && !z.poll(0, 1100 + kNoRoomMs));
+            AfterRefusal o; o.start(62, 1000); CHECK(!o.poll(70, 1000 + 999999) && !o.on);   // another room: at once
+        }
+    }
+
+    // ==== FIX (test15 review round) ====
+    {   // M2: "Left the lobby" after the OTHER player left the room (native_poll's 10 s away close) is a peer loss: the remaining PC gets the win
+        CHECK(end_cause_room(EndCause::LocalQuit, "Left the lobby", true) == EndCause::PeerLoss);
+        CHECK(end_cause_room(EndCause::LocalQuit, "Left the lobby", false) == EndCause::LocalQuit);   // this PC left
+        CHECK(end_cause_room(EndCause::LocalQuit, "Match ended", true) == EndCause::LocalQuit);       // F9 / the menus' end stays this player's quit
+        for (EndCause c : {EndCause::MatchOver, EndCause::PeerLoss, EndCause::Failure}) CHECK(end_cause_room(c, "Left the lobby", true) == c);
+        CHECK(end_cause_room(EndCause::LocalQuit, nullptr, true) == EndCause::LocalQuit);
+        const Policy rk = policy(Kind::Ranked, true);
+        // the race of the review: the stayer's room shows 1 of 2 for 10 s before GekkoNet's timeout
+        const bool left = room_left(2, 62, 1, 62, expected_players(2, 0));
+        const EndKind stayer = end_kind(end_cause_room(end_cause("Left the lobby"), "Left the lobby", left), false, true, left);
+        CHECK(stayer == EndKind::OpponentQuit && !refuse_after(rk, stayer));
+        // the leaver itself: no room any more, its own close (peer_left false): LocalQuit, refused
+        const bool l2 = room_left(0, 0, 0, 62, 2);
+        CHECK(end_kind(end_cause_room(end_cause("Left the lobby"), "Left the lobby", l2), false, true, l2) == EndKind::LocalQuit);
+    }
+    {   // M3: after a confirmed KO, a quit (F9 in the tail) or a peer loss keeps the result; a failure does not
+        const Policy rk = policy(Kind::Ranked, true);
+        CHECK(end_kind(EndCause::LocalQuit, false, true, false, true) == EndKind::ResultConfirmed);
+        CHECK(end_kind(EndCause::PeerLoss, false, true, false, true) == EndKind::ResultConfirmed);
+        CHECK(end_kind(EndCause::PeerLoss, false, true, true, true) == EndKind::ResultConfirmed);
+        CHECK(end_kind(EndCause::Failure, false, true, true, true) == EndKind::Unconfirmed);       // a desync after the KO: no result
+        CHECK(end_kind(EndCause::MatchOver, true, true, false, true) == EndKind::Confirmed);
+        CHECK(end_kind(EndCause::LocalQuit, false, false, false, true) == EndKind::NotTakenOver);
+        CHECK(end_kind(EndCause::LocalQuit, false, true, false, false) == EndKind::LocalQuit);     // before the KO: still this player's quit
+        CHECK(!refuse_after(rk, end_kind(EndCause::LocalQuit, false, true, false, true)));        // the loser cannot dodge the loss by F9 in the tail
+    }
+    {   // M4: 2v2, one player left (the match went on), later a cut link with nobody new gone: no win; a real second leaver: the win
+        CHECK(expected_players(4, 0) == 4 && expected_players(4, 1) == 3 && expected_players(2, 0) == 2 && expected_players(2, 5) == 1 && expected_players(4, -1) == 4);
+        CHECK(!room_left(2, 62, 3, 62, expected_players(4, 1)));                     // 3 of 4 after the first leaver: nobody new gone
+        CHECK(room_left(2, 62, 2, 62, expected_players(4, 1)));                      // a second player gone from the room
+        CHECK(end_kind(end_cause("Connection lost"), false, true, room_left(2, 62, 3, 62, expected_players(4, 1))) == EndKind::PeerLossWait);
+        CHECK(end_kind(end_cause("Connection lost"), false, true, room_left(2, 62, 2, 62, expected_players(4, 1))) == EndKind::OpponentQuit);
+        // the wait's own baseline is the same number: released when the room shows fewer than 3
+        AfterRefusal w; w.start(62, 1000, expected_players(4, 1));
+        CHECK(w.poll(62, 1100, 3) && !w.poll(62, 1200, 2) && w.released_by_leave);
+    }
+    {   // M5: held after an allowed end until every other PC reported; a failure reported there refuses
+        const Policy rk = policy(Kind::Ranked, true), fr = policy(Kind::Friendly, true), ng = policy(Kind::Ranked, true, false);
+        for (EndKind k : {EndKind::Confirmed, EndKind::ResultConfirmed}) { CHECK(watch_after(rk, k) && !watch_after(fr, k) && !watch_after(ng, k) && !watch_after(Policy(), k)); }
+        for (EndKind k : {EndKind::OpponentQuit, EndKind::PeerLossWait, EndKind::LocalQuit, EndKind::Unconfirmed, EndKind::NotTakenOver}) CHECK(!watch_after(rk, k));
+        CHECK(report_of(EndKind::Unconfirmed) == Report::Failed);
+        for (EndKind k : {EndKind::Confirmed, EndKind::ResultConfirmed, EndKind::OpponentQuit, EndKind::PeerLossWait, EndKind::LocalQuit, EndKind::NotTakenOver}) CHECK(report_of(k) == Report::Clean);
+        const uint64_t until = 1000 + kWatchMs;
+        CHECK(watch_step(0x02, 0, 0, 1000, until) == Watch::Wait);
+        CHECK(watch_step(0x02, 0x02, 0, 1100, until) == Watch::Allow);
+        CHECK(watch_step(0x02, 0, 0x02, 1100, until) == Watch::Refuse);
+        CHECK(watch_step(0x02, 0x02, 0x02, 1100, until) == Watch::Refuse);           // a failure wins
+        CHECK(watch_step(0x02, 0, 0, until, until) == Watch::AllowTimeout);           // no report: no failure arrived before the sessions ended
+        CHECK(watch_step(0x02, 0, 0x02, until + 5, until) == Watch::Refuse);
+        CHECK(watch_step(0, 0, 0, 1000, until) == Watch::Allow);                      // nobody left to report (the other PC gone)
+        CHECK(watch_step(0x0E, 0x06, 0, 1100, until) == Watch::Wait && watch_step(0x0E, 0x0E, 0, 1100, until) == Watch::Allow);   // 2v2: every remote
+        CHECK(watch_step(0x0E, 0x0E, 0x10, 1100, until) == Watch::Allow);            // a peer not expected (gone) does not count
+        CHECK(kWatchMs > kTailMs);                                                   // covers the slower PC's tail
+        // the wire
+        uint8_t b[kReportLen]; encode_report('R', 0x1122334455667788ull, 0xA1B2C3D4u, Report::Failed, b);
+        uint64_t s = 0; uint32_t m = 0; Report r = Report::None;
+        CHECK(decode_report('R', b, sizeof b, &s, &m, &r) && s == 0x1122334455667788ull && m == 0xA1B2C3D4u && r == Report::Failed);
+        CHECK(!decode_report('R', b, sizeof b - 1, &s, &m, &r) && !decode_report('P', b, sizeof b, &s, &m, &r));
+        b[13] = 0; CHECK(!decode_report('R', b, sizeof b, &s, &m, &r)); b[13] = 3; CHECK(!decode_report('R', b, sizeof b, &s, &m, &r));
+        encode_report('R', 7, 1, Report::Clean, b); CHECK(decode_report('R', b, sizeof b, &s, &m, &r) && s == 7 && m == 1 && r == Report::Clean);
+        // the received reports: per match, per peer; a report of another match starts over
+        Reports rp; CHECK(rp.clean_of(0) == 0 && rp.failed_of(0) == 0);
+        rp.got(0, 1, Report::Clean); rp.got(0, 1, Report::Clean); CHECK(rp.clean_of(0) == 0x02 && rp.failed_of(0) == 0 && rp.clean_of(1) == 0);
+        rp.got(0, 2, Report::Failed); CHECK(rp.failed_of(0) == 0x04 && rp.clean_of(0) == 0x02);
+        rp.got(1, 3, Report::Clean); CHECK(rp.clean_of(1) == 0x08 && rp.clean_of(0) == 0 && rp.failed_of(0) == 0);
+        rp.got(1, 9, Report::Failed); CHECK(rp.failed_of(1) == 0);                    // no such peer
+        // the review's case: A drains and ends Confirmed; B finds the desync around the KO a moment later and ends Unconfirmed: A is refused
+        {
+            const EndKind a = end_kind(end_cause("Match over: red wins"), true, true, false, true);
+            const EndKind bk = end_kind(end_cause("Desync detected: match ended"), false, true, false, true);
+            CHECK(a == EndKind::Confirmed && watch_after(rk, a) && refuse_after(rk, bk));
+            Reports at_a; at_a.got(0, 1, report_of(bk));
+            CHECK(watch_step(0x02, at_a.clean_of(0), at_a.failed_of(0), 2000, 1000 + kWatchMs) == Watch::Refuse);
+            AfterRefusal ra; ra.start(62, 2000); CHECK(ra.poll(62, 2000 + 600000, 2));   // and that refusal lasts while A is in the room
+        }
+    }
+    {   // L3 / L6: the texts
+        CHECK(std::strstr(off_text(), "JSP_ROLLBACK_RANKED=1 turns it on") && !std::strstr(off_text(), "DETECT"));
+        CHECK(size_unknown(0) && size_unknown(-1) && !size_unknown(2) && !size_unknown(4));
     }
     std::printf("net_ranked_test: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

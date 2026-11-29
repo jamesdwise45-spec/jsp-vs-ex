@@ -65,6 +65,9 @@ enum : uint8_t { kTagGekko = 'G', kTagMessage = 'M', kTagSettings = 'S', kTagHea
 // ENHANCEMENT (post-game / pick, jsp_net_pick_flow.h): the first byte of a message on the rollback link's settings channel ('S'), not a UdpMux tag;
 // the handshake's messages start with 'J' ("JSH1"), so these never collide. jsp_net_game.cpp routes them before the handshake objects.
 enum : uint8_t { kLinkTagPostgame = 'P', kLinkTagPick = 'C' };
+// ENHANCEMENT (test15, ranked on rollback, jsp_net_ranked.h end report): a ranked PC's end of a match (clean / failed), so a PC that already ended clean
+// learns of a desync or failure found on another PC after it (review M5). Same channel, own first byte.
+enum : uint8_t { kLinkTagRanked = 'R' };
 
 uint64_t now_ms();   // monotonic milliseconds (steady clock); timers only, never simulation
 
