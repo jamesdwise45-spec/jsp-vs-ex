@@ -115,6 +115,8 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "ANISO", "video: presentation only" }, { "SHARPEN", "video: presentation only" },
     { "DOWNSAMPLE", "video: presentation only (toolkit 8001, present-time filter)" },
     { "MODEL_PREVIEW", "video: presentation only (off in a rollback run)" },
+    { "FX_SOFT", "video: presentation only (toolkit 8021, soft effect edges; off until its before/after sheet is approved)" },
+    { "SHADOW_PCF", "video: presentation only (toolkit 8022, filtered shadow edges; off until its before/after sheet is approved)" },
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
     { "BOOST_OFF_ON_EXIT", "machine power plan" }, { "CPU_BOOST", "machine power plan" },
     { "(disc, EBOOT)", "install" }, { "(Online tab)", "network identity: never copied from the host" },

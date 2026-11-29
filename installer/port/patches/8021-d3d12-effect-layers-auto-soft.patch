@@ -1,0 +1,249 @@
+Patch 8021 (after 8011): effect layers. FX_FULL=auto (full-size effect layers from RES_SCALE 2 up), FX_SOFT=1 (soft
+effect edges against the scene depth) and FXSH_LOG=1 (diagnostic for the effects and shadows lane). All off by default.
+
+FX_FULL=auto: patch 2512's full-size effect layers, on when RES_SCALE is 2 or more and off below (decided once at
+backend init, after RES_SCALE is read). FX_FULL=1 / unset behave as before.
+
+FX_SOFT=1 (needs FX_FULL, so the effect layer and the scene depth share one pixel grid): a blended, depth-tested
+draw into an effect layer (FX_FULL_TARGETS) that writes no depth and leaves unit 15 free gets the scene depth on
+unit 15 (the depth surface the game's own depth copy into the layer's depth read this frame; null view otherwise)
+and fades out where it nears the scene, instead of the hard line where a smoke card cuts into a body or the
+ground. With z = a - b/w and a far plane well beyond the scene, the scene's w at a pixel is w * (1 - z) /
+(1 - z_scene), so no projection constants are needed. The fade width is FX_SOFT_RANGE (default 0.03) of the
+effect's own view distance. How it fades follows the blend: alpha only (SRC_ALPHA / INV_SRC_ALPHA or ONE),
+all channels (ONE / ONE or INV_SRC_ALPHA) or towards white (multiplied); other blends are left alone. The mode
+rides in the unit-15 byte of the pipeline key (0xF0 | mode).
+
+FXSH_LOG=1 (FXSH_DIR=<folder> for its files): "[FXSH] fx" once per program / target / depth for effect-layer draws
+(blend, depth-stencil key, sampled surfaces); "[FXSH] cast/recv" for shadow-map casters and receivers with the
+vertex constants their programs read every 15th frame; every vertex program of those draws as vs_<hash>.hlsl and
+every fragment program as fp_<addr>_<n>[_sh].hlsl. Read-only.
+
+Display-only: nothing the guest reads changes; only our own shaders, views and logs.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index d01fe22..4d0e80b 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -220,6 +220,11 @@ typedef struct {
+  * the shadow map refitted to the camera each frame they showed as grey stair-step lines that moved whenever the camera
+  * or the character moved. Receivers sample with normalised coordinates and the comparison helper takes the size from
+  * the bound texture, so only the surface, its colour copy and the passes' viewports change. */
++static int fxsh_on(void);                                    /* 8021 */
++static void fxsh_log(const D3D12DrawRecord* dr, const rsx_state* st, int vs_idx);   /* 8021 */
++static int fx_soft_mode(const D3D12DrawRecord* dr, u32 units);   /* 8021 */
++static int fx_soft_ds = -1;                                      /* 8021: the scene depth surface of this frame, -1 none */
++static void fxsh_path(char* out, size_t n, const char* name);  /* 8021 */
+ static int shadow_scale(void)
+ {
+     static int k = -1;
+@@ -4249,6 +4254,9 @@ static void vp_shadow_pack(const D3D12DrawRecord* dr, u32 off, u8 sh[16], u32 un
+         sh[u] = (u8)((d.enabled & 3) | (d.func << 2) | (d.linear << 5) | (d.unnormalized << 6));
+         { const int sds = off_ds_find(dr->tex[u].raw); if (sds >= 0) s_d3d.off_ds[sds].shadow = 1; }
+     }
++    /* 8021 FX_SOFT: an effect-layer draw gets the scene depth on unit 15 and fades near it (vp_fp_compile_blob);
++     * 0xF0 | mode in the unit-15 byte of the key (a real shadow unit never has all four high bits) */
++    { const int m = fx_soft_mode(dr, units); if (m && !sh[15]) sh[15] = (u8)(0xF0u | (u32)m); }
+ }
+ 
+ static __thread char** t_fp_defer;   /* 2057: set = return the finished HLSL (malloc'd) here instead of compiling */
+@@ -4273,6 +4281,8 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
+     static int ctrl_auto = -1;
+     if (ctrl_auto < 0) ctrl_auto = getenv("RSX_FP_CTRL_AUTO") ? 1 : 0;
+     u32 fp_ctrl = ctrl_auto ? RSX_FP_CTRL_AUTO : ctrl;
++    u8 sh_l[16]; int fxsoft = 0;   /* 8021: the FX_SOFT mode rides in the unit-15 key byte; strip it before the shadow units */
++    if (sh) { memcpy(sh_l, sh, 16); if ((sh_l[15] & 0xF0u) == 0xF0u) { fxsoft = sh_l[15] & 0x0F; sh_l[15] = 0; } sh = sh_l; }
+     rsx_fp_shadow_desc shd[16]; int any_sh = 0;
+     for (int u = 0; u < 16; u++) {
+         memset(&shd[u], 0, sizeof shd[u]);
+@@ -4654,6 +4664,37 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
+         char* rp = strstr(hlsl, "return r[0];");
+         if (rp) memcpy(rp, "return float4(1,0,1,1)", 23);
+     }
++    /* 8021 FX_SOFT (effect-layer draws only, see fx_soft_mode): the scene depth on unit 15 (null = no fade). With a
++     * perspective depth z = a - b/w and a far plane well beyond the scene, 1 - z is close to n/w, so the scene's w at
++     * this pixel is w * (1 - z) / (1 - z_scene) with no projection constants needed. The effect fades out over
++     * FX_SOFT_RANGE (default 0.03) of its own view distance in front of the scene: alpha only (mode 1, alpha-blended),
++     * all four channels (2, additive / premultiplied) or towards white (3, multiplied). */
++    if (fxsoft) {
++        static float rng = -1.0f;
++        if (rng < 0.0f) { const char* e = getenv("FX_SOFT_RANGE"); rng = e ? (float)atof(e) : 0.03f; if (!(rng > 0.0f)) rng = 0.03f; }
++        char* ret = NULL; int single = 0;
++        for (char* q = strstr(hlsl, "    return _out;"); q; q = strstr(q + 1, "    return _out;")) ret = q;
++        if (!ret) { for (char* q = strstr(hlsl, "    return (_o == _o)"); q; q = strstr(q + 1, "    return (_o == _o)")) ret = q; single = ret != NULL; }
++        const char* tx = strstr(hlsl, "Texture2D    rsx_tex[16]") ? "rsx_tex[15]" : strstr(hlsl, "Texture2D   rsx_tex15") ? "rsx_tex15" : NULL;
++        const char* o = single ? "_o" : "_out.t0";
++        char fade[160];
++        if (fxsoft == 1) snprintf(fade, sizeof fade, "%s.a *= _sf;", o);
++        else if (fxsoft == 2) snprintf(fade, sizeof fade, "%s *= _sf;", o);
++        else snprintf(fade, sizeof fade, "%s = lerp(float4(1.0, 1.0, 1.0, 1.0), %s, _sf);", o, o);
++        char code[768];
++        snprintf(code, sizeof code,
++            "    { float _sd = %s.Load(int3(input.position.xy, 0)).r;\n"
++            "      if (_sd > 0.0 && _sd < 1.0 && input.position.z < 1.0) {\n"
++            "        float _wf = input.position.w, _ws = _wf * (1.0 - input.position.z) / max(1.0 - _sd, 1e-7);\n"
++            "        float _sf = saturate((_ws - _wf) / (%.5f * _wf)); %s } }\n", tx ? tx : "", rng, fade);
++        const size_t used = strlen(hlsl), cl = strlen(code);
++        if (ret && tx && used + cl + 1 < sizeof hlsl) { memmove(ret + cl, ret, used - (size_t)(ret - hlsl) + 1); memcpy(ret, code, cl);
++            static int _n = 0; if (PS3_LOG_FIRST(_n, 8)) fprintf(stderr, "[FX_SOFT] fp=0x%08X mode %d%c", fp_addr, fxsoft, 10); }
++    }
++    if (fxsh_on()) {   /* 8021 FXSH_LOG: every program's text, *_sh = compares a shadow map */
++        static volatile long nfp = 0; const long k = InterlockedIncrement(&nfp);
++        if (k <= 2000) { char nm[64], path[512]; snprintf(nm, sizeof nm, "fp_%08X_%ld%s.hlsl", fp_addr, k, any_sh ? "_sh" : "");
++            fxsh_path(path, sizeof path, nm); FILE* f = fopen(path, "w"); if (f) { fputs(hlsl, f); fclose(f); } } }
+     /* FX_NOBLUR=1 (on with FX_FULL, patch 2512): J-Stars blurs the half-size effect layer's alpha over 8 samples
+      * (code hash 0xF01DA36B) before compositing it, which leaves a rim around whatever stands in front of smoke
+      * (in RPCS3 too). All 8 samples then read the centre (tc8). */
+@@ -6285,6 +6326,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+     if (!s_d3d.vp_cb_mapped || !st || slot >= MAX_DRAWS) return;
+     fxk_log(dr, st);   /* 8002 FXK_LOG (diagnostic) */
+     cel_log(dr, st, vs_idx);   /* 8011 CEL_LOG (diagnostic) */
++    fxsh_log(dr, st, vs_idx);   /* 8021 FXSH_LOG (diagnostic) */
+     /* FP texcoord scale (b1): 1/size for UNnormalized textures (fmt bit
+      * 0x40 -- wave samples everything in texel space), 1.0 otherwise. */
+     if (s_d3d.vp_fpcb_mapped) {
+@@ -8395,6 +8437,101 @@ static void rtread_finish(void)
+  * target and its zeta must match, or the draw is clipped to the smaller), a
+  * new depth-only surface 1 unless it is display-sized (shadow maps stay at
+  * guest size), otherwise s_rs, 1 for a target under 32 pixels on a side. */
++static int fx_layer(u32 off);
++/* 8021 FXSH_LOG=1 (diagnostic, off by default; FXSH_DIR=<folder> for the files, default the current folder): what the
++ * effects-and-shadows lane needs to know about J-Stars' passes. Lines "[FXSH] fx ..." once per (program, target, depth)
++ * for draws into the effect layers (FX_FULL_TARGETS) with blend / depth-stencil keys and the sampled surfaces;
++ * "[FXSH] cast/recv ..." for shadow-map caster draws and draws that compare a shadow map: the vertex program (written
++ * once to vs_<hash>.hlsl) and, every 15th frame, the vertex constants it reads. Read-only: guest state is only read. */
++/* 8021 FX_SOFT=1 (off by default; needs FX_FULL so the layer and the scene depth share one pixel grid): soft effects.
++ * A blended, depth-tested draw into an effect layer whose program leaves unit 15 free gets the scene's depth there
++ * and fades out where it nears the scene, instead of the hard line where a smoke card cuts into a body or the ground.
++ * Returns the fade mode its blend allows (1 alpha, 2 all channels, 3 towards white), 0 = none. */
++static int fx_soft_mode(const D3D12DrawRecord* dr, u32 units)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("FX_SOFT"); on = e && *e && *e != '0'; }
++    if (!on || !dr || !fx_full() || !dr->blend || !dr->blend_key || !fx_layer(dr->rt_off) || dr->no_color) return 0;
++    if (!(dr->zs_key & 1u) || (dr->zs_key & 2u)) return 0;   /* depth-tested, no depth write */
++    if (units & 0x8000u) return 0;
++    if (((dr->blend_key >> 21) & 7u) != D3D12_BLEND_OP_ADD) return 0;
++    const u32 s = (dr->blend_key >> 1) & 31u, d = (dr->blend_key >> 6) & 31u;
++    if (s == D3D12_BLEND_SRC_ALPHA && (d == D3D12_BLEND_INV_SRC_ALPHA || d == D3D12_BLEND_ONE)) return 1;
++    if (s == D3D12_BLEND_ONE && (d == D3D12_BLEND_ONE || d == D3D12_BLEND_INV_SRC_ALPHA)) return 2;
++    if ((s == D3D12_BLEND_ZERO && d == D3D12_BLEND_SRC_COLOR) || (s == D3D12_BLEND_DEST_COLOR && d == D3D12_BLEND_ZERO)) return 3;
++    return 0;
++}
++static int fxsh_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("FXSH_LOG"); on = (e && *e && *e != '0') ? 1 : 0; }
++    return on;
++}
++static void fxsh_path(char* out, size_t n, const char* name)
++{
++    const char* d = getenv("FXSH_DIR");
++    snprintf(out, n, "%s%s%s", d ? d : "", d ? "\\" : "", name);
++}
++static void fxsh_log(const D3D12DrawRecord* dr, const rsx_state* st, int vs_idx)
++{
++    if (!fxsh_on() || !dr || !st || !dr->is_vp) return;
++    static int lines = 0;
++    if (lines > 3000) return;
++    const int zi = dr->zeta_off ? off_ds_find(dr->zeta_off) : -1;
++    const int cast = dr->no_color && zi >= 0 && s_d3d.off_ds[zi].shadow;
++    int recv = 0;
++    for (int u = 0; u < 16; u++) if (dr->tex[u].set) { const int ds = off_ds_find(dr->tex[u].raw);
++        if (ds >= 0 && s_d3d.off_ds[ds].shadow) recv |= 1 << u; }
++    const int fx = fx_layer(dr->rt_off) || fx_layer(dr->zeta_off);
++    if (!cast && !recv && !fx) return;
++    const u32 vh = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? s_d3d.vp_vs[vs_idx].hash : 0;
++    /* the vertex program text and the constants it reads, once per program */
++    static struct { u32 h; int n; u16 r[24]; } vc[48]; static int nvc = 0;
++    int vi = -1;
++    for (int i = 0; i < nvc; i++) if (vc[i].h == vh) vi = i;
++    if (vi < 0 && nvc < 48 && vh && (cast || recv)) {
++        extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
++        static char hl[262144];
++        u32 vs0 = st->transform_program_start * 16u; if (vs0 >= st->vp_ucode_bytes) vs0 = 0;
++        if (rsx_vp_decompile(st->vp_ucode + vs0, st->vp_ucode_bytes - vs0, hl, sizeof hl) > 0) {
++            char nm[64], path[512]; snprintf(nm, sizeof nm, "vs_%08X.hlsl", vh); fxsh_path(path, sizeof path, nm);
++            FILE* f = fopen(path, "w"); if (f) { fputs(hl, f); fclose(f); }
++            vi = nvc++; vc[vi].h = vh; vc[vi].n = 0;
++            for (const char* q = strstr(hl, "vp_c["); q && vc[vi].n < 24; q = strstr(q + 1, "vp_c[")) {
++                const int r = atoi(q + 5); int dup = 0;
++                for (int k = 0; k < vc[vi].n; k++) if (vc[vi].r[k] == r) dup = 1;
++                if (!dup && r >= 0 && r < RSX_MAX_VERTEX_CONSTANTS) vc[vi].r[vc[vi].n++] = (u16)r;
++            }
++        }
++    }
++    if (fx) {
++        static u32 seen[256][3]; static int ns = 0; int k = 0;
++        for (; k < ns; k++) if (seen[k][0] == dr->fp_addr && seen[k][1] == dr->rt_off && seen[k][2] == dr->zeta_off) break;
++        if (k == ns && ns < 256) {
++            seen[ns][0] = dr->fp_addr; seen[ns][1] = dr->rt_off; seen[ns][2] = dr->zeta_off; ns++; lines++;
++            fprintf(stderr, "[FXSH] fx f=%llu fp=0x%08X vs=%08X rt=0x%08X %ux%u z=0x%08X nc=%d blend=%d bk=0x%08X zs=0x%016llX cm=0x%X verts=%u tex:",
++                    (unsigned long long)s_d3d.frame_count, dr->fp_addr, vh, dr->rt_off, dr->rt_w, dr->rt_h, dr->zeta_off, dr->no_color,
++                    dr->blend, dr->blend_key, (unsigned long long)dr->zs_key, dr->cmask, dr->indexed ? dr->index_count : dr->vertex_count);
++            for (int u = 0; u < 16; u++) if (dr->tex[u].set)
++                fprintf(stderr, " t%d=0x%08X %ux%u f%02X ds%d rt%d", u, dr->tex[u].raw, dr->tex[u].w, dr->tex[u].h, dr->tex[u].fmt & 0xFF,
++                        off_ds_find(dr->tex[u].raw), off_rt_find(dr->tex[u].raw));
++            fputc(10, stderr);
++        }
++    }
++    if ((cast || recv) && vi >= 0 && (s_d3d.frame_count % 15u) == 0) {
++        static u64 lf = ~0ull; static int nthis = 0;
++        if (lf != s_d3d.frame_count) { lf = s_d3d.frame_count; nthis = 0; }
++        if (nthis++ >= 12) return;
++        lines++;
++        fprintf(stderr, "[FXSH] %s f=%llu vs=%08X fp=0x%08X z=0x%08X %ux%u vp=%u,%u %ux%u units=0x%X",
++                cast ? "cast" : "recv", (unsigned long long)s_d3d.frame_count, vh, dr->fp_addr, dr->zeta_off, dr->rt_w, dr->rt_h,
++                dr->vp_x, dr->vp_y, dr->vp_w, dr->vp_h, recv);
++        for (int k = 0; k < vc[vi].n; k++) { const int r = vc[vi].r[k];
++            fprintf(stderr, " c%d=(%.6g %.6g %.6g %.6g)", r, st->vertex_constants[r][0], st->vertex_constants[r][1],
++                    st->vertex_constants[r][2], st->vertex_constants[r][3]); }
++        fputc(10, stderr);
++    }
++}
+ /* FX_FULL=1 (patch 2512, from the v0.15 backend): a title's half-size effect layers get twice the scale of
+  * everything else, so they match the scene; their alpha blur goes too (FX_NOBLUR) and sampled depth is copied at
+  * full size (ZCOPY_FULL), or a rim stays around things in front of smoke. FX_FULL_TARGETS=<hex,hex,...> lists the
+@@ -8403,7 +8540,10 @@ static void rtread_finish(void)
+ static int fx_full(void)
+ {
+     static int on = -1;
+-    if (on < 0) { const char* e = getenv("FX_FULL"); on = e && *e && *e != '0'; }
++    /* 8021: FX_FULL=auto = on from RES_SCALE 2 up (first asked at backend init, after RES_SCALE is read) */
++    if (on < 0) { const char* e = getenv("FX_FULL");
++                  on = (e && !strcmp(e, "auto")) ? s_rs >= 2.0f : (e && *e && *e != '0');
++                  if (e && !strcmp(e, "auto")) fprintf(stderr, "[FX_FULL] auto: %s at RES_SCALE %g%c", on ? "on" : "off", s_rs, 10); }
+     return on;
+ }
+ static int fx_layer(u32 off)
+@@ -9709,6 +9849,30 @@ static void render_frame_prepare(RfFrame* f)
+         for (int _u = 0; _u < DRAW_SRV_STRIDE; _u++) {
+             u32 wslot = draw_srv_win_p(f->parity, _d) + (u32)_u;   /* patch 2907: parity half */
+             dr->tex_rt[_u] = -1;
++            /* 8021 FX_SOFT: unit 15 of a soft effect draw = the scene depth (the surface the game's depth copy into the
++             * effect layer's depth read this frame), when it has the layer's pixel grid; else the null view (no fade) */
++            if (_u == 15 && dr->fp_addr && fx_soft_mode(dr, _fmask)) {
++                const int zl = dr->zeta_off ? off_ds_find(dr->zeta_off) : -1;
++                const int rl = off_rt_find(dr->rt_off);
++                const int sd = fx_soft_ds;
++                if (sd >= 0 && sd != zl && rl >= 0 && s_d3d.off_ds[sd].res &&
++                    RSZ(s_d3d.off_ds[sd].w, s_d3d.off_ds[sd].sc) == RSZ(s_d3d.off_rt[rl].w, s_d3d.off_rt[rl].sc) &&
++                    RSZ(s_d3d.off_ds[sd].h, s_d3d.off_ds[sd].sc) == RSZ(s_d3d.off_rt[rl].h, s_d3d.off_rt[rl].sc)) {
++                    dr->tex_ds[_u] = -2 - sd;
++                    srv_write(wslot, s_d3d.off_ds[sd].res, DXGI_FORMAT_R24_UNORM_X8_TYPELESS, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
++                } else srv_write(wslot, NULL, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
++                continue;
++            }
++            /* 8021: the game's depth copy into an effect layer's depth surface names this frame's scene depth */
++            if (_u == 0 && dr->zeta_off && fx_layer(dr->zeta_off)) for (int _k = 0; _k < 16; _k++) {
++                const int cd = dr->tex[_k].set ? off_ds_find(dr->tex[_k].raw) : -1;
++                if (cd >= 0 && !s_d3d.off_ds[cd].shadow && cd != off_ds_find(dr->zeta_off)) {
++                    if (fx_soft_ds != cd) { static int _n = 0; if (PS3_LOG_FIRST(_n, 4))
++                        fprintf(stderr, "[FX_SOFT] scene depth 0x%08X (%ux%u x%g) via fp=0x%08X into z 0x%08X%c", s_d3d.off_ds[cd].off,
++                                s_d3d.off_ds[cd].w, s_d3d.off_ds[cd].h, s_d3d.off_ds[cd].sc, dr->fp_addr, dr->zeta_off, 10); }
++                    fx_soft_ds = cd;
++                }
++            }
+             if (!(_fmask & (1u << _u))) {   /* not sampled: the null view, nothing resolved */
+                 srv_write(wslot, NULL, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
+                 continue;
