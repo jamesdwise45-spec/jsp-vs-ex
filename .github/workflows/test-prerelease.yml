@@ -74,7 +74,13 @@ jobs:
           cat > notes.md <<EOF
           Online test build $VERSION of draft PR Tsamiuy/jsp-vs-ex#248 (rollback for Online Battle). Not an official release of the project.
 
-          ## New in test14
+          ## New in test15
+
+          - **Uninstall test14 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test15 on every PC. **Everyone in the room needs test15.**
+          - **1 vs 1 starts as 1 vs 1.** In test14 a host who pressed "Go to battle" quickly could start before the other PC confirmed 1 vs 1, so the fight came out 2 vs 2 or rollback was refused. The host's start now waits for the confirmation (a few seconds at most; after 15 s the room carries on as 2 vs 2).
+          - **"Unlock everything" now says so.** Online fights need Unlock everything and the Training cheats off. In test14 every fight was refused with a vague message. Now both PCs say which option is on and on whose PC: close the game, untick it in the launcher and start again.
+
+          ## From test14
 
           - **Uninstall test13 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test14 on every PC. **Everyone in the room needs test14**: a test13 PC gets the version message instead of a broken fight.
           - **New online menus.** Battle Modes > Online Battle now opens a new hub drawn with the game's own art: Play (Quick Play, Ranked Match, Join with Code, Direct Connection), Rooms (a room list with 1 vs 1 and 2 vs 2 filters) and Settings (Connection, Netcode, Discord, About). Settings are saved when you leave. JSP_ONLINE_MENU_B=0 in play_settings.txt brings back the game's own menus. 3 vs 3 online and Watch are greyed out for now.
