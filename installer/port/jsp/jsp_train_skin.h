@@ -99,9 +99,11 @@ struct Extra {
     Image star_row;           // com_star_emp_000: the row of five empty stars
     std::vector<float> slot;  // the centres of star_row's five stars
     Image arrow_r, arrow_l, arrow_up, arrow_dn;   // window_yazirushi_000 and its mirror / turns
+    Image btn_select, btn_triangle, btn_square, btn_r1;   // pad_texture.srd glyphs the in-fight key line needs (Cross / Circle are Art.pad)
+    bool keys_ok() const { return btn_select.ok() && btn_triangle.ok() && btn_square.ok() && btn_r1.ok(); }
     bool stars_ok() const { return star_on.ok() && star_row.ok() && slot.size() == 5; }
     bool arrows_ok() const { return arrow_r.ok() && arrow_l.ok() && arrow_up.ok() && arrow_dn.ok(); }
-    std::string summary() const { return std::string("COM stars ") + (stars_ok() ? "yes" : "no") + ", value arrow " + (arrows_ok() ? "yes" : "no"); }
+    std::string summary() const { return std::string("COM stars ") + (stars_ok() ? "yes" : "no") + ", value arrow " + (arrows_ok() ? "yes" : "no") + ", key glyphs " + (keys_ok() ? "yes" : "no"); }
 };
 inline void extra_from(Extra& e, const Image& star_on, const Image& star_row, const Image& arrow)
 {
@@ -128,6 +130,14 @@ inline Extra load_extra(jmods::Io& io, std::vector<std::string>& log)
         arrow = srd_image16(s, sv, "window_yazirushi_000.png");
     else log.push_back("characterselect_window_1_US: not found");
     extra_from(e, on, row, arrow);
+    // the key line's button glyphs: the same pad_texture.srd jsp_pick_art.h reads Cross / Circle from
+    const jmods::Archive g = jmods::load_archive(io, "partition_op_game_ps3.cpk");
+    Bytes am, av;
+    if (!g.rows.empty() && jpart::cpk_get(io, g, "game/resident/game_resident_ALL_m.pak", am) && jpart::cpk_get(io, g, "game/resident/game_resident_ALL_v.pak", av) &&
+        jpart::stpk_get(am, "pad_texture.srd", s) && jpart::stpk_get(av, "pad_texture.srdv", sv)) {
+        e.btn_select = srd_image16(s, sv, "00_sys_select.png"); e.btn_triangle = srd_image16(s, sv, "04_sys_triangle.png");
+        e.btn_square = srd_image16(s, sv, "03_sys_square.png"); e.btn_r1 = srd_image16(s, sv, "09_sys_r1.png");
+    } else log.push_back("pad_texture (key glyphs): not found");
     return e;
 }
 // The game's strings the menu shows, beyond the ones jsp_pick_art.h reads (V_Pause and I_Button, US). Same message tables as load_art.
@@ -428,6 +438,65 @@ inline Pic paint_guide(const Set& S, const View& v)
     return finish(c, int((kLX + kRX + kRW) * 0.5f - w * 0.5f), kGuideY);
 }
 
+// ---- the in-fight pieces of Training (they share the one overlay layer with the menu; 1280 x 720 layout space) ---------------------------
+// Every one needs its pieces (fight_ok / keys_ok); the caller draws nothing without them (never a drawn stand-in).
+inline bool fight_ok(const Set& S) { return S.art && S.art->font.ok() && S.art->panel_ok() && S.art->note[0].ok() && S.art->note[1].ok() && S.art->note[2].ok(); }
+inline bool keys_ok(const Set& S) { return S.art && S.art->font.ok() && S.art->guide_ok() && S.art->pad[jpart::PG_CROSS].ok() && S.art->pad[jpart::PG_CIRCLE].ok() && S.extra.keys_ok(); }
+constexpr int kKeyH = 39, kKeyY = 720 - kKeyH - 4;   // the key line: the game's guide strip at the foot of the screen
+constexpr float kKeyGlyph = 26, kKeySc = 0.75f;
+// The position keys (feat_training_opts.cpp): SELECT + [Cross] Start spots [Circle] Close together [Triangle] CPU to me [R1] Save spot
+// [Square] Saved spot, on the game's guide strip with its own button glyphs and the words in SpFt (dark, as the game's guide text).
+inline Pic paint_keyline(const Set& S)
+{
+    const jpart::Art& a = *S.art; const Extra& e = S.extra; const jpskin::Painter P(S.art, nullptr);
+    struct K { const Image* g; std::string s; };
+    const std::vector<K> ks = { { &a.pad[jpart::PG_CROSS], "Start spots" }, { &a.pad[jpart::PG_CIRCLE], "Close together" }, { &e.btn_triangle, "CPU to me" },
+                                { &e.btn_r1, "Save spot" }, { &e.btn_square, "Saved spot" } };
+    const float sel_w = kKeyGlyph * float(e.btn_select.w) / float(std::max(1, e.btn_select.h));
+    float w = 36 + sel_w + 6 + P.tw("+", kKeySc) + 18;
+    for (const K& k : ks) w += kKeyGlyph + 6 + P.tw(k.s, kKeySc) + 24;
+    w += 12;
+    Canvas c; c.make(int(w), kKeyH);
+    const float lw = 32, rw = 32;
+    c.image(a.guide[0], 0, 0, lw, kKeyH, 1.0f); c.image(a.guide[1], lw, 0, w - lw - rw, kKeyH, 1.0f); c.image(a.guide[2], w - rw, 0, rw, kKeyH, 1.0f);
+    const float gy = (kKeyH - kKeyGlyph) / 2, base = 28;
+    float x = 36;
+    c.image(e.btn_select, x, gy, sel_w, kKeyGlyph, 1.0f); x += sel_w + 6;
+    c.text(a.font, x, base, "+", kKeySc, 24, 24, 24, 1.0f); x += P.tw("+", kKeySc) + 18;
+    for (const K& k : ks) {
+        c.image(*k.g, x, gy, kKeyGlyph, kKeyGlyph, 1.0f); x += kKeyGlyph + 6;
+        c.text(a.font, x, base, k.s, kKeySc, 24, 24, 24, 1.0f); x += P.tw(k.s, kKeySc) + 24;
+    }
+    return finish(c, int(640 - w / 2), kKeyY);
+}
+// A short message ("Positions saved", "No saved positions"): the game's notice window (its save / load box) with the words in SpFt, centred
+// near the top where the former one was.
+inline Pic paint_toast(const Set& S, const std::string& text)
+{
+    const jpart::Art& a = *S.art; const jpskin::Painter P(S.art, nullptr);
+    const float sc = 0.8f; const int H = 64, W = std::min(1220, int(P.tw(text, sc)) + 64);
+    Canvas c; c.make(W, H);
+    const float k = H / 228.0f, cw = 64 * k;
+    c.image(a.note[0], 0, 0, cw, float(H), 1.0f); c.image(a.note[1], cw, 0, W - 2 * cw, float(H), 1.0f); c.image(a.note[2], W - cw, 0, cw, float(H), 1.0f);
+    c.text(a.font, (W - P.tw(text, sc)) / 2, H / 2.0f + 9, text, sc, 255, 255, 255, 1.0f);
+    return finish(c, (1280 - W) / 2, 104);
+}
+// The Training readout (jsp_train_readout.h: damage / combo, and both sides' health and stamina): two lines right-aligned in a small pause
+// panel at the top right, in SpFt.
+constexpr int kReadRight = 1274, kReadY = 3, kReadH = 46;
+constexpr float kReadSc = 0.5f;
+inline Pic paint_readout(const Set& S, const std::string& l1, const std::string& l2)
+{
+    const jpart::Art& a = *S.art; const jpskin::Painter P(S.art, nullptr);
+    const float w1 = P.tw(l1, kReadSc), w2 = P.tw(l2, kReadSc);
+    const int W = int(std::max(w1, w2)) + 28;
+    Canvas c; c.make(W, kReadH);
+    panel(c, a, 0, 0, float(W), float(kReadH), 18, 1.0f);
+    c.text(a.font, W - 14 - w1, 20, l1, kReadSc, 255, 255, 255, 1.0f);
+    c.text(a.font, W - 14 - w2, 38, l2, kReadSc, 255, 255, 255, 1.0f);
+    return finish(c, kReadRight - W, kReadY);
+}
+
 // ---- the "Training Mode" row label of the Battle Modes page (300 x 43 DXT5, a light and a dark one, as the game's row labels) ----------------
 // UTF-8 text folded to ASCII (SpFt and the reader are ASCII): the Latin-1 letters of the menu languages lose their accent; anything else '?'
 inline std::string ascii_fold(const std::string& s)
@@ -443,30 +512,49 @@ inline std::string ascii_fold(const std::string& s)
     }
     return o;
 }
-constexpr int kLabW = 300, kLabH = 43;
-// The label in SpFt, styled like the game's row labels (measured on its 300 x 43 pictures, no pixel of them kept): letters leaning right by
-// the labels' slant, a little heavier, base line at y 30, left edge x 13; light: white-to-grey letters in a ~2.5 px black rim; dark: black
-// letters in a ~3 px soft white glow. Straight RGBA, rows top to bottom.
-inline std::vector<uint8_t> label_rgba(const jpart::Font& f, const std::string& text, bool dark)
+constexpr int kLabW = 300, kLabH = 43;      // a Battle Modes / top page row label (300 x 43 DXT5)
+constexpr int kTitleW = 512, kTitleH = 64;  // the page-1 title ("Battle Modes", 512 x 64 DXT5)
+constexpr int kMarkW = 1024, kMarkH = 128;  // the help bar's watermark (1024 x 128 DXT5)
+// The menu pictures the port adds to the game's main menu, drawn in SpFt and styled like the game's own pictures of the same kind (measured on
+// the port's former pictures, which were made to match the game's; no pixel of the game's is kept): letters leaning right, heavier, narrowed.
+//   LIGHT  a row label, not selected: white-to-grey letters in a ~2.6 px black rim (cap ~25 px, base line y 30, left x 13);
+//   DARK   a row label, selected: black letters in a ~3 px soft white glow;
+//   TITLE  the page title: gold-to-orange letters in a dark brown rim (cap ~30 px, base line y 42, left x 6);
+//   MARK   the help bar's watermark: flat grey (156, 158, 156) at alpha 26, cap ~56 px, right edge x 1003, base line y 83.
+enum Style { LIGHT, DARK, TITLE, MARK };
+struct StyleSpec { int W, H; float left, base, cap, cond, weight, rim; bool right; };
+inline StyleSpec style_spec(int st)
 {
-    const int W = kLabW, H = kLabH;
+    switch (st) {
+    case TITLE: return { kTitleW, kTitleH, 6, 42, 30, 0.88f, 2.0f, 3.0f, false };
+    case MARK: return { kMarkW, kMarkH, 0, 83, 56, 0.88f, 3.0f, 0.0f, true };
+    case DARK: return { kLabW, kLabH, 13, 30, 25, 0.88f, 2.0f, 3.0f, false };
+    default: return { kLabW, kLabH, 13, 30, 25, 0.88f, 2.0f, 2.6f, false };
+    }
+}
+// Straight RGBA (W x H of the style), rows top to bottom; empty (all zero) when the font is missing.
+inline std::vector<uint8_t> styled_rgba(const jpart::Font& f, const std::string& text, int st)
+{
+    const StyleSpec S = style_spec(st);
+    const int W = S.W, H = S.H;
     std::vector<uint8_t> out(size_t(W) * H * 4, 0);
-    if (!f.ok()) return out;
+    if (!f.ok() || f.cap <= 0) return out;
     const std::string t = ascii_fold(text);
-    // the letters' coverage, sheared: x' = x + k (base - y)
-    float sc = 1.0f;
-    const float maxw = W - 13 - 20;   // room for the slant (~5 px at the top) and the rim
-    const float cond = 0.88f;   // the game's label letters are narrower than SpFt's: condensed across
-    if (f.width(t, sc) * cond > maxw) sc = maxw / (f.width(t, 1.0f) * cond);
-    const float base = 30, k = 0.2f;
-    // draw upright into a wider canvas, then condense and shear by rows
-    Canvas up; up.make(int(W / cond) + 32, H);
-    up.text(f, 13, base, t, sc, 255, 255, 255, 1.0f);
+    const float k = 0.2f;                                        // the slant (tan)
+    const float pad = S.weight + S.rim + k * S.cap + 10.0f;      // room for the slant, the weight and the rim, and a margin
+    float sc = S.cap / float(f.cap);
+    const float maxw = W - S.left - pad - (S.right ? 21.0f : 0.0f);
+    if (f.width(t, sc) * S.cond > maxw) sc = maxw / (f.width(t, 1.0f) * S.cond);
+    const float tw = f.width(t, sc) * S.cond;
+    const float left = S.right ? 1003.0f - tw - k * S.cap : S.left;   // MARK: right-aligned as the former watermark
+    // draw upright into a wider canvas, then condense and shear by rows: x' = left + (x - left) * cond + k (base - y)
+    Canvas up; up.make(int(W / S.cond) + 64, H);
+    up.text(f, left, S.base, t, sc, 255, 255, 255, 1.0f);
     std::vector<float> cov(size_t(W) * H, 0.0f);
     for (int y = 0; y < H; y++) {
-        const float sh = k * (base - y - 0.5f);
+        const float sh = k * (S.base - y - 0.5f);
         for (int x = 0; x < W; x++) {
-            const float sx = 13.0f + (x - sh - 13.0f) / cond, fx = sx - std::floor(sx); const int ix = int(std::floor(sx));
+            const float sx = left + (x - sh - left) / S.cond, fx = sx - std::floor(sx); const int ix = int(std::floor(sx));
             auto at = [&](int xx) { return (xx < 0 || xx >= up.w) ? 0.0f : up.c[(size_t(y) * up.w + xx) * 4 + 3]; };
             cov[size_t(y) * W + x] = at(ix) * (1 - fx) + at(ix + 1) * fx;
         }
@@ -475,40 +563,40 @@ inline std::vector<uint8_t> label_rgba(const jpart::Font& f, const std::string& 
         std::vector<float> o(s.size(), 0.0f); const int R = int(std::ceil(r));
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
             float best = 0;
-            for (int dy = -R; dy <= R; dy++) for (int dx = -R; dx <= R; dx++) {
+            for (int dy = -R; dy <= R && best < 1.0f; dy++) for (int dx = -R; dx <= R; dx++) {
                 const int xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+                const float v = s[size_t(yy) * W + xx]; if (v <= best) continue;
                 const float d = std::sqrt(float(dx * dx + dy * dy)), wgt = std::clamp(r + 0.5f - d, 0.0f, 1.0f);
-                best = std::max(best, s[size_t(yy) * W + xx] * wgt);
+                best = std::max(best, v * wgt);
             }
             o[size_t(y) * W + x] = best;
         }
         return o;
     };
-    const std::vector<float> body = dilate(cov, 1.7f);   // heavier, as the game's labels
-    if (!dark) {
-        const std::vector<float> rim = dilate(body, 2.6f);
-        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
-            const float b = body[size_t(y) * W + x], r = rim[size_t(y) * W + x];
-            const float g = std::clamp(1.0f - (y - 6.0f) / 31.0f, 0.0f, 1.0f), lum = 189.0f + (251.0f - 189.0f) * g;   // white at the top, grey below
-            const float a = std::max(b, r);
-            uint8_t* o = &out[(size_t(y) * W + x) * 4];
-            if (a <= 0) continue;
-            const float l = lum * b / a;   // letters over black rim
-            o[0] = o[1] = o[2] = uint8_t(std::clamp(l, 0.0f, 255.0f) + 0.5f); o[3] = uint8_t(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
-        }
-    } else {
-        const std::vector<float> glow = dilate(body, 3.0f);
-        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
-            const float b = body[size_t(y) * W + x], gl = glow[size_t(y) * W + x] * 0.85f;
-            const float a = std::max(b, gl);
-            uint8_t* o = &out[(size_t(y) * W + x) * 4];
-            if (a <= 0) continue;
-            const float l = 255.0f * (gl * (1 - b)) / a;   // black letters over the white glow
-            o[0] = o[1] = o[2] = uint8_t(std::clamp(l, 0.0f, 255.0f) + 0.5f); o[3] = uint8_t(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
-        }
+    const std::vector<float> body = dilate(cov, S.weight);
+    const std::vector<float> rim = S.rim > 0 ? dilate(body, S.rim) : std::vector<float>();
+    const float top = S.base - S.cap, span = S.cap;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        const size_t i = size_t(y) * W + x;
+        const float b = body[i], r = rim.empty() ? 0.0f : rim[i];
+        const float g = std::clamp((y - top) / span, 0.0f, 1.0f);   // 0 at the top of the capitals, 1 at the base line
+        float R = 0, G = 0, B = 0, a = 0;
+        if (st == LIGHT) { a = std::max(b, r); const float l = (251.0f + (189.0f - 251.0f) * g) * (a > 0 ? b / a : 0); R = G = B = l; }
+        else if (st == DARK) { const float gl = r * 0.85f; a = std::max(b, gl); const float l = a > 0 ? 255.0f * (gl * (1 - b)) / a : 0; R = G = B = l; }
+        else if (st == TITLE) {
+            a = std::max(b, r); const float m = a > 0 ? b / a : 0;
+            const float lr = 240 + (195 - 240) * g, lg = 196 + (110 - 196) * g, lb = 40 + (6 - 40) * g;   // gold at the top, orange at the base
+            R = lr * m + 90 * (1 - m); G = lg * m + 36 * (1 - m); B = lb * m + 8 * (1 - m);                // the dark brown rim
+        } else { a = b * (26.0f / 255.0f); R = 156; G = 158; B = 156; }
+        if (a <= 0) continue;
+        uint8_t* o = &out[i * 4];
+        o[0] = uint8_t(std::clamp(R, 0.0f, 255.0f) + 0.5f); o[1] = uint8_t(std::clamp(G, 0.0f, 255.0f) + 0.5f); o[2] = uint8_t(std::clamp(B, 0.0f, 255.0f) + 0.5f);
+        o[3] = uint8_t(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
     }
     return out;
 }
+// A row label: light (not selected) or dark (selected).
+inline std::vector<uint8_t> label_rgba(const jpart::Font& f, const std::string& text, bool dark) { return styled_rgba(f, text, dark ? DARK : LIGHT); }
 // DXT5 (BC3) encoder for the label: per 4 x 4 block, alpha by its min / max (8 levels), colour by the min / max luminance of the visible pixels
 // (4 levels). The label is grey only, so the end points on the grey axis lose nothing that matters. Output: bw * bh * 16 bytes, blocks in rows.
 inline uint16_t to565(int r, int g, int b) { return uint16_t((std::clamp(r, 0, 255) >> 3) << 11 | (std::clamp(g, 0, 255) >> 2) << 5 | (std::clamp(b, 0, 255) >> 3)); }

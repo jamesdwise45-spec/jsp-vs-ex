@@ -3081,19 +3081,14 @@ void training_tick()
     }
 }
 
-/* The readout's box and its two lines, inside a drawing that is open; s scales the 1280 x 720 layout (1 = that size). */
+/* The readout's box and its two lines, inside a drawing that is open in the 1280 x 720 layout space (s is 1 there). IN-GAME ART ONLY (the
+ * owner 2026-11-29): a small pause panel of the game's with the lines in its font SpFt (feat_training_menu.cpp jsp_train_readout_blit, from
+ * the art read from the player's disc copy); until that art is there nothing is drawn (no Fira text, no drawn box). */
+extern "C" __attribute__((weak)) int jsp_train_readout_blit(const char* l1, const char* l2);
 void readout_box(const std::string& l1, const std::string& l2, float s)
 {
-    const float sc = jptr::kScale * s;
-    const float w1 = jsp_overlay_text_width(l1.c_str(), sc), w2 = jsp_overlay_text_width(l2.c_str(), sc);
-    float w = w1 > w2 ? w1 : w2;
-    if (w <= 0) w = (float)(l1.size() > l2.size() ? l1.size() : l2.size()) * jptr::kGlyphMax * sc;   /* no atlas: the widest estimate */
-    const int right = (int)((float)jptr::kRight * s), pad = (int)((float)jptr::kBoxPad * s);
-    const int bx = right - (int)w - 2 * pad;
-    jsp_overlay_fill_rect(bx, (int)((float)jptr::kBoxY * s), right - bx, (int)((float)jptr::kBoxH * s), JSP_RGBA(0, 0, 0, 160));
-    const uint32_t white = JSP_RGBA(255, 255, 255, 255);
-    jsp_overlay_text_style((float)(right - pad) - (w1 > 0 ? w1 : w), jptr::kY1 * s, l1.c_str(), sc, white, 0);
-    jsp_overlay_text_style((float)(right - pad) - (w2 > 0 ? w2 : w), jptr::kY2 * s, l2.c_str(), sc, white, 0);
+    (void)s;
+    if (jsp_train_readout_blit) jsp_train_readout_blit(l1.c_str(), l2.c_str());
 }
 
 /* ENHANCEMENT: draws the Training readout (jsp_train_readout.h) on the port overlay, in the game's menu font with its black rim on a

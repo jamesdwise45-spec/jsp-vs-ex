@@ -51,6 +51,7 @@ static jpart::Art art()
     a.rule = solid(256, 8, 255, 255, 255, 200); a.band = solid(256, 64, 255, 255, 255, 60);
     for (auto& g : a.guide) g = solid(32, 39, 196, 196, 196, 255);
     for (auto& p : a.pad) p = solid(64, 64, 80, 80, 255, 255);
+    for (auto& n : a.note) n = solid(64, 228, 30, 30, 30, 230);
     a.font = font();
     a.words["BUT_000"] = "Confirm";
     return a;
@@ -67,6 +68,8 @@ static jptskin::Set set(const jpart::Art& a)
     Image arrow = solid(18, 21, 255, 230, 0, 255);
     arrow.px[3] = 0;   // one marked corner (top left transparent) to follow the mirror / turns
     jptskin::extra_from(S.extra, solid(32, 32, 255, 200, 0, 255), star_row(), arrow);
+    S.extra.btn_select = solid(128, 64, 200, 200, 200, 255); S.extra.btn_triangle = solid(64, 64, 0, 200, 0, 255);
+    S.extra.btn_square = solid(64, 64, 200, 0, 200, 255); S.extra.btn_r1 = solid(64, 64, 100, 100, 100, 255);
     S.words["PAU_003"] = "Skill table"; S.words["PAU_009"] = "Re-select character(s)"; S.words["PAU_010"] = "Return to main menu";
     return S;
 }
@@ -220,6 +223,32 @@ static void test_wrap()
     CHECK(jptskin::wrap(P, "", 50.0f, 1.0f, 2).empty());
     CHECK(jptskin::wrap(P, "ab cd", 500.0f, 1.0f, 2).size() == 1);
 }
+static void test_fight()
+{
+    jpart::Art a = art(); jptskin::Set S = set(a);
+    CHECK(jptskin::fight_ok(S) && jptskin::keys_ok(S));
+    { jptskin::Set T = set(a); T.extra.btn_r1 = Image(); CHECK(!jptskin::keys_ok(T)); }
+    { jpart::Art b = art(); b.note[1] = Image(); jptskin::Set T = set(b); CHECK(!jptskin::fight_ok(T)); }
+    const jptskin::Pic k = jptskin::paint_keyline(S), t = jptskin::paint_toast(S, "Positions saved"), r = jptskin::paint_readout(S, "Damage 120 | Combo 3", "P1 HP 4000/4000");
+    CHECK(inside(k) && inside(t) && inside(r));
+    CHECK(k.y + k.h <= 720 && std::abs((k.x + k.w / 2) - 640) <= 1);   // centred at the foot
+    CHECK(r.x + r.w == jptskin::kReadRight && r.y == jptskin::kReadY);  // the readout keeps its place at the top right
+    CHECK(opaque(r, 0, 0, r.w, r.h) == r.w * r.h);                      // inside the game panel
+    const jptskin::Pic r2 = jptskin::paint_readout(S, "Damage 120 | Combo 3 | a much longer line", "x");
+    CHECK(r2.w > r.w && r2.x + r2.w == jptskin::kReadRight);            // grows to the left
+}
+static void test_styles()
+{
+    const jpart::Font f = font();
+    using jptskin::styled_rgba;
+    const std::vector<uint8_t> ti = styled_rgba(f, "Battle Modes", jptskin::TITLE), mk = styled_rgba(f, "Battle Modes", jptskin::MARK);
+    CHECK(ti.size() == size_t(512) * 64 * 4 && mk.size() == size_t(1024) * 128 * 4);
+    int orange = 0, rimdark = 0; for (size_t i = 0; i < ti.size(); i += 4) if (ti[i + 3] > 200) { if (ti[i] > 180 && ti[i + 2] < 60) orange++; if (ti[i] < 110 && ti[i + 1] < 60) rimdark++; }
+    CHECK(orange > 300 && rimdark > 100);
+    int amax = 0, xmax = 0, xmin = 1024; for (int y = 0; y < 128; y++) for (int x = 0; x < 1024; x++) { const int al = mk[(size_t(y) * 1024 + x) * 4 + 3]; if (al) { amax = std::max(amax, al); xmax = std::max(xmax, x); xmin = std::min(xmin, x); } }
+    CHECK(amax > 20 && amax <= 27 && xmax <= 1006 && xmax >= 990 && xmin > 400);   // faint, right-aligned at x ~1003
+    CHECK(jptskin::dxt5_encode(ti, 512, 64).size() == 32768u && jptskin::dxt5_encode(mk, 1024, 128).size() == 131072u);   // the former pictures' sizes
+}
 static void test_label()
 {
     CHECK(jptskin::ascii_fold("Mode entra\xC3\xAEnement") == "Mode entrainement");
@@ -316,6 +345,18 @@ static int desk(const char* data, const char* dir, const char* bgp)
         jptskin::Pic q = p; q.x = 400; q.px = back.px;
         ppm(d0 + "label_" + (dark ? "dark" : "light") + ".ppm", { &p, &q }, std::vector<uint8_t>(), 0, 0);
     }
+    {   // every row label the port adds, light and dark; the title and the watermark
+        std::vector<jptskin::Pic> ps; const char* const names[4] = { "Battle Modes", "Training Mode", "Impossible Mode", "Port Settings" };
+        for (int i = 0; i < 4; i++) for (int dark = 0; dark < 2; dark++) { jptskin::Pic p; p.x = 20 + 320 * dark; p.y = 20 + 50 * i; p.w = 300; p.h = 43; p.px = jptskin::label_rgba(a.font, names[i], dark != 0); ps.push_back(p); }
+        jptskin::Pic t; t.x = 20; t.y = 240; t.w = 512; t.h = 64; t.px = jptskin::styled_rgba(a.font, "Battle Modes", jptskin::TITLE); ps.push_back(t);
+        jptskin::Pic m; m.x = 0; m.y = 320; m.w = 1024; m.h = 128; m.px = jptskin::styled_rgba(a.font, "Battle Modes", jptskin::MARK); ps.push_back(m);
+        std::vector<const jptskin::Pic*> pp; for (auto& p : ps) pp.push_back(&p);
+        ppm(d0 + "menu_pictures.ppm", pp, std::vector<uint8_t>(), 0, 0);
+    }
+    if (jptskin::fight_ok(S) && jptskin::keys_ok(S)) {   // the in-fight pieces over the fight
+        const jptskin::Pic k = jptskin::paint_keyline(S), t = jptskin::paint_toast(S, "Positions saved"), r = jptskin::paint_readout(S, "Damage 1240 | Combo 7", "P1 HP 3712/4000 ST 82000/100000 | P2 HP 2760/4000 ST 100000/100000");
+        ppm(d0 + "fight_pieces.ppm", { &k, &t, &r }, bg, bw, bh);
+    } else std::printf("fight pieces: not every piece (fight %d keys %d)\n", int(jptskin::fight_ok(S)), int(jptskin::keys_ok(S)));
     return 0;
 }
 
@@ -328,7 +369,7 @@ int main(int argc, char** argv)
         else if (!std::strcmp(argv[i], "--bg")) bg = argv[i + 1];
     }
     if (data) return desk(data, dir, bg);
-    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label();
+    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles();
     std::printf(fails ? "train_skin_test: %d FAILED\n" : "train_skin_test: all passed\n", fails);
     return fails ? 1 : 0;
 }

@@ -404,8 +404,15 @@ def cpu_decisions(rec, k, mm, dic, stats):
         if c == NEUTRAL:
             n = seg
             u = t
-            while n > 0:   # waits: a decision every 15 ticks of standing
-                q = min(15, n); out.append((u, chunk_norm([(0, 0, 0, q)]))); u += q; n -= q
+            # the "neutral" action also walks (run p1_check1: 0.085 units a tick in act 0, the CPU closing in): a piece of up to 30 ticks
+            # that went somewhere (1.5 units or more) is a walk toward that direction; one that stayed is a wait
+            while n > 0:
+                q = min(30, n); e = min(u + q - 1, rec.n - 1)
+                vx, vz = F["x"][e] - F["x"][u], F["z"][e] - F["z"][u]
+                j2 = rec.opponent(k, u); tv2 = unit_to(rec.obs(k, u), rec.obs(j2, u)) if j2 >= 0 else None
+                d = rel_dir(vx, vz, tv2) if math.hypot(vx, vz) >= 1.5 else 0
+                out.append((u, chunk_norm([(0, d, 1 if d else 0, quant_ticks(q))]))); stats["walk" if d else "wait"] = stats.get("walk" if d else "wait", 0) + 1
+                u += q; n -= q
             continue
         best = ((press.get(str(a)) or {}).get("0") or (press.get(str(a)) or {}).get("1") or [[None]])[0][0]
         dash = bool(best) and bool(best[-1][0] & (R2 | L2))

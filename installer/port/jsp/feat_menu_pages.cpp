@@ -245,7 +245,7 @@ static void mp_register_sets()   /* tells jsp_menu_lang.h which languages have a
 {
     for (int i = 0; i < 5; i++) if (mp_set(jml::k_langs[i]).lab) jml::label_sets() |= 1u << i;
 }
-static const MpSet& mp_cur_set() { static const MpSet m = mp_set(mp_lang()); return m; }
+[[maybe_unused]] static const MpSet& mp_cur_set() { static const MpSet m = mp_set(mp_lang()); return m; }
 /* US only for now (jsp_region.h): the pages rewrite guest memory at US 1.00 addresses and their lift hooks are in the US lift only, so an EU
  * build keeps the game's own one-page menu (mp_on() false: the pad filter, the texture patch and the row count leave the menu alone). */
 bool mp_on()
@@ -302,19 +302,21 @@ static void mp_put(MpTex& t, const uint8_t* src)
     std::memcpy(vm_base + t.addr, src, t.bytes); t.fwrote = mp_fnv(src, t.prefix);
     { static const bool lg = std::getenv("MP_LOG") != nullptr; static int n = 0; if (lg && n < 400) { n++; std::printf("[mpput] %08X <- fnv %08X\n", t.addr, t.fwrote); std::fflush(stdout); } }
 }
-/* The "Training Mode" row label (the owner 2026-11-29: the Training menu in game art and the game's font, no Fira): drawn by feat_training_menu.cpp
- * in the game's system font SpFt, read from the player's disc copy (jsp_train_skin.h label_rgba + dxt5_encode), in the row labels' light / dark
- * styles. Until that art is read (a background thread the first mp_pad starts) the row shows no label (blank blocks); mp_pad writes the page
- * again once it is there. Never the port's Fira picture of mp_pic_<lang>.inc. */
-extern "C" __attribute__((weak)) const uint8_t* jsp_train_label_dxt5(const char* text_utf8, int dark);   /* 13200 bytes, or null until ready */
+/* The pictures the port adds to the main menu (the owner 2026-11-29: "Redo all in game art", no Fira): the row labels Battle Modes, Training Mode,
+ * Impossible Mode and Port Settings (light and dark), the Battle Modes page title and the help bar's watermark. feat_training_menu.cpp draws them
+ * in the game's system font SpFt, read from the player's disc copy, in the styles of the game's own pictures of that kind (jsp_train_skin.h
+ * styled_rgba + dxt5_encode). Until that font is read (a background thread the first mp_pad starts; ~30 ms) they are blank (alpha 0) and
+ * mp_pad writes the page again once they are there. The Fira pictures of mp_pic_<lang>.inc are no longer drawn (they still gate the language). */
+extern "C" __attribute__((weak)) const uint8_t* jsp_train_menu_pic(int kind, const char* text_utf8);   /* 0 / 1 label light / dark, 2 title, 3 watermark; null until ready */
 extern "C" __attribute__((weak)) void jsp_train_art_start(void);
-static const uint8_t* mp_training_label(int st)
+static const jml::Id k_mp_new_text[4] = { jml::MENU_BATTLE_MODES, jml::MENU_TRAINING_MODE, jml::MENU_IMPOSSIBLE_MODE, jml::MENU_PORT_SETTINGS };
+static const uint8_t* mp_pic(int kind, jml::Id id)
 {
-    static const std::vector<uint8_t> blank(kMpLabBytes, 0);
-    const uint8_t* p = jsp_train_label_dxt5 ? jsp_train_label_dxt5(jml::text(jml::MENU_TRAINING_MODE, mp_lang()).c_str(), st) : nullptr;
+    static const std::vector<uint8_t> blank(131072u, 0);   /* the largest picture (the watermark), DXT5 blocks of alpha 0 */
+    const uint8_t* p = jsp_train_menu_pic ? jsp_train_menu_pic(kind, jml::text(id, mp_lang()).c_str()) : nullptr;
     return p ? p : blank.data();
 }
-static bool mp_training_label_ready() { return jsp_train_label_dxt5 && jsp_train_label_dxt5(jml::text(jml::MENU_TRAINING_MODE, mp_lang()).c_str(), 0) != nullptr; }
+static bool mp_pics_ready() { return jsp_train_menu_pic && jsp_train_menu_pic(0, jml::text(jml::MENU_TRAINING_MODE, mp_lang()).c_str()) != nullptr; }
 /* the pictures of one page into the row textures (call with the lock held) */
 static void mp_write_page(int page)
 {
@@ -322,12 +324,11 @@ static void mp_write_page(int page)
     for (int r = 0; r < 9; r++) {
         const int want = mp_lab_of(page, r), slot = k_mp_row_lab[r];
         for (int st = 0; st < 2; st++) {
-            const uint8_t* src = want < 0 ? blank.data() : want >= 100 ? mp_cur_set().lab[want - 100][st] : (g_mp_lab[want][st].orig.size() == kMpLabBytes ? g_mp_lab[want][st].orig.data() : nullptr);
-            if (want == 101) src = mp_training_label(st);   /* the Training Mode row: the game's font (above), never the Fira picture */
+            const uint8_t* src = want < 0 ? blank.data() : want >= 100 ? mp_pic(st, k_mp_new_text[want - 100]) : (g_mp_lab[want][st].orig.size() == kMpLabBytes ? g_mp_lab[want][st].orig.data() : nullptr);   /* our rows: the game's font (above) */
             mp_put(g_mp_lab[slot][st], src); }
     }
-    mp_put(g_mp_title, page == 1 ? mp_cur_set().title : (g_mp_title.orig.empty() ? nullptr : g_mp_title.orig.data()));
-    mp_put(g_mp_mark, page == 1 ? mp_cur_set().mark : (g_mp_mark.orig.empty() ? nullptr : g_mp_mark.orig.data()));
+    mp_put(g_mp_title, page == 1 ? mp_pic(2, jml::MENU_BATTLE_MODES) : (g_mp_title.orig.empty() ? nullptr : g_mp_title.orig.data()));
+    mp_put(g_mp_mark, page == 1 ? mp_pic(3, jml::MENU_BATTLE_MODES) : (g_mp_mark.orig.empty() ? nullptr : g_mp_mark.orig.data()));
     g_mp_applied = page;
 }
 /* g_tex_patch_hook: register the row textures by their bytes when the game uploads them as loaded (each main menu
@@ -438,9 +439,9 @@ void mp_pad(uint32_t port, uint16_t* b)
      * 2026-11-19_0043: the Cross on Battle Modes also opened J-Adventure; jsp_main_list_open() is not true on every poll) */
     static bool eat[2] = { false, false };
     if (eat[port]) { if (cur & (CROSS | START | CIRCLE)) { *b = (uint16_t)(*b & ~(CROSS | START | CIRCLE)); return; } eat[port] = false; }
-    if (jsp_train_art_start) jsp_train_art_start();   /* the game's art for the Training Mode label (and the Training menu), once */
-    { static bool lab_in = false;   /* the Training Mode label's picture arrived after the page was written: write it again */
-      if (!lab_in && mp_training_label_ready()) { lab_in = true; std::lock_guard<std::mutex> lk(g_mp_tex_mx); mp_write_page(g_mp_page); } }
+    if (jsp_train_art_start) jsp_train_art_start();   /* the game's art for our menu pictures (and the Training menu), once */
+    { static bool lab_in = false;   /* our pictures arrived after the page was written: write it again */
+      if (!lab_in && mp_pics_ready()) { lab_in = true; std::lock_guard<std::mutex> lk(g_mp_tex_mx); mp_write_page(g_mp_page); } }
     if (g_mp_applied != g_mp_page) { std::lock_guard<std::mutex> lk(g_mp_tex_mx); mp_write_page(g_mp_page); }
     if (g_ps_wait == 1) {   /* the list is sliding out for the settings screen */
         *b = 0;
