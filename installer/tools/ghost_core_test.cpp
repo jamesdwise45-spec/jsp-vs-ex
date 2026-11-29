@@ -179,6 +179,21 @@ int main(int argc, char** argv)
     CHECK(mode_allowed(kModeFreeBattle, parse_modes(nullptr)) && !mode_allowed(kModeTraining, parse_modes(nullptr)));
     CHECK(mode_allowed(kModeTraining, parse_modes("fb,training")) && !mode_allowed(kModeTurnBased, parse_modes("fb,training")) && !mode_allowed(kModeNone, ~0u));
     CHECK(!mode_allowed(kModeFreeBattle, parse_modes("training")));
+    // Phase 2: a pad as the pad driver's action word (the CPU slot's input). Bits: 4 and 13 Square, 7 Cross, 8 R1 (guard), 14 R1+Square,
+    // 18 stick up + Circle, 0-3 the left stick's directions, 25-28 the d-pad; Start is bit 21 (never sent: not a fight button).
+    { CHECK(device_word(0x8000, 128, 128) == 0x80 && device_word(0x4000, 128, 128) == 0x40 && device_word(0x0800, 128, 128) == 0x200);
+      CHECK(device_word(0x0400, 128, 128) == 0x100 && device_word(0x0100, 128, 128) == 0x400 && device_word(0x0200, 128, 128) == 0x800);
+      CHECK(device_word(0x0010, 128, 128) == 0x1 && device_word(0x0080, 128, 128) == 0x4 && device_word(0, 128, 0) == 0x1000 && device_word(0, 255, 128) == 0x8000);
+      CHECK(action_word(device_word(0x8000, 128, 128)) == ((1u << 4) | (1u << 13)));
+      CHECK(action_word(device_word(0x4000, 128, 128)) == (1u << 7) && action_word(device_word(0x0800, 128, 128)) == (1u << 8));
+      CHECK(action_word(device_word(0x8800, 128, 128)) == ((1u << 4) | (1u << 13) | (1u << 8) | (1u << 14)));
+      CHECK(action_word(device_word(0x2000, 128, 1)) == ((1u << 0) | (1u << 6) | (1u << 17) | (1u << 18)));
+      CHECK(action_word(device_word(0x0020, 128, 128)) == (1u << 28) && action_word(device_word(0, 128, 128)) == 0);
+      CHECK(action_word(device_word(0x0008, 128, 128)) == (1u << 21) && (kFightButtons & 0x0009) == 0);
+      DriverOut o = driver_out(0, 128, 128); CHECK(o.word == 0 && o.lx == 127 && o.ly == 127 && o.rx == 127 && o.ry == 127);
+      o = driver_out(0, 128, 1); CHECK(o.ly >= 0xFC && o.lx == 127 && o.word == 1u);   // stick up: the driver's y is up = high
+      o = driver_out(0, 255, 128); CHECK(o.lx >= 0xFC && o.ly == 127 && o.word == (1u << 3));
+      o = driver_out(0, 135, 122); CHECK(o.lx == 127 && o.ly == 127 && o.word == 0); }   // inside the dead zone
     // ids are fixed texts (a change is a format change: ghost_build.py must change with it)
     CHECK(kGameplayId == fnv("J-Stars Victory VS+ BLUS31519 1.00 | ghost state map 1 (STATE_MAP.md 2026-11-29)"));
     std::printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);

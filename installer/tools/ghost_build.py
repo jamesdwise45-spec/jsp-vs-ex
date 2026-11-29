@@ -40,6 +40,10 @@ MASK_ALL = 0x1FF & ~(1 << fL)
 FIGHT_BUTTONS = 0xFF00 | 0x0002 | 0x0004
 SQ, TRI, CIR, X, R1, R2, L1, L2 = 0x8000, 0x1000, 0x2000, 0x4000, 0x0800, 0x0200, 0x0400, 0x0100
 MAX_STEPS, MAX_TICKS = 16, 45
+# Phase 2 strings (build --strings, the default): presses of attack classes that follow each other closely are one chunk, so the ghost
+# plays a string the way its source did instead of re-deciding between hits (P1 landed 0.6 hits a minute against the CPU's 4.4).
+STRING_GAP, STRING_TICKS = 24, 90   # the next press within this many ticks joins the string; a string chunk is at most this long
+WALK_PIECE = 30                     # ticks per walk piece of the neutral action (build --walk-piece)
 
 BAND = dict(dist=[2.5, 5.0, 9.0, 15.0, 25.0], h_lo=-1.5, h_hi=1.5, a_front=60.0, a_side=120.0, hp_low=300, hp_gap=150, vg=[2500, 7500],
             air_y=100.0, min_count=[6, 4, 3, 2])   # air_y 100: off (stage floors are not at y = 0; AIR comes from the action class)
@@ -366,8 +370,8 @@ def quant_ticks(n):
         if n <= q: return q
     return 45
 
-def chunk_norm(steps):
-    """clip to 16 steps / 45 ticks, merge equal neighbours, buttons masked; -> tuple of (buttons, dir, mag, ticks)"""
+def chunk_norm(steps, cap=MAX_TICKS):
+    """clip to 16 steps / cap ticks (45, a string 90; a step is at most 45), merge equal neighbours, buttons masked; -> tuple of (buttons, dir, mag, ticks)"""
     out = []
     for b, d, m, n in steps:
         b &= FIGHT_BUTTONS
@@ -378,9 +382,35 @@ def chunk_norm(steps):
         else: out.append((b, d, m, n))
     tot, res = 0, []
     for s in out[:MAX_STEPS]:
-        if tot >= MAX_TICKS: break
-        n = min(s[3], MAX_TICKS - tot); res.append((s[0], s[1], s[2], n)); tot += n
+        if tot >= cap: break
+        n = min(s[3], cap - tot); res.append((s[0], s[1], s[2], n)); tot += n
     return tuple(res)
+
+def strings(dec, gap=STRING_GAP, cap=STRING_TICKS, stats=None):
+    """[(t, chunk)] -> the same with each run of attack chunks (light / heavy / special) whose presses follow within gap ticks joined into
+    one chunk (the first chunk cut to the gap, then the next, ...; at most 16 steps and cap ticks). Other chunks pass unchanged."""
+    out = []; i = 0
+    while i < len(dec):
+        t, c = dec[i]
+        if chunk_class(c) not in (LIGHT, HEAVY, SPECIAL):
+            out.append((t, c)); i += 1; continue
+        steps = list(c); j = i + 1; joined = 1
+        while j < len(dec):
+            t2, c2 = dec[j]; tp = dec[j - 1][0]
+            if chunk_class(c2) not in (LIGHT, HEAVY, SPECIAL) or t2 - tp > gap: break
+            # cut the string so far at the next press: keep its first (t2 - t) ticks
+            keep, tot = [], 0
+            for st in steps:
+                if tot >= t2 - t: break
+                n = min(st[3], t2 - t - tot); keep.append((st[0], st[1], st[2], n)); tot += n
+            if tot < t2 - t: keep.append((0, 0, 0, t2 - t - tot))
+            cand = chunk_norm(keep + list(c2), cap)
+            if len(cand) >= MAX_STEPS or sum(x[3] for x in cand) >= cap: break
+            steps = list(cand); j += 1; joined += 1
+        out.append((t, chunk_norm(steps, cap) if joined > 1 else c))
+        if stats is not None and joined > 1: stats["strings"] = stats.get("strings", 0) + 1; stats["string_presses"] = stats.get("string_presses", 0) + joined
+        i = j
+    return out
 
 def chunk_class(steps):
     for b, d, m, n in steps:
@@ -407,7 +437,7 @@ def cpu_decisions(rec, k, mm, dic, stats):
             # the "neutral" action also walks (run p1_check1: 0.085 units a tick in act 0, the CPU closing in): a piece of up to 30 ticks
             # that went somewhere (1.5 units or more) is a walk toward that direction; one that stayed is a wait
             while n > 0:
-                q = min(30, n); e = min(u + q - 1, rec.n - 1)
+                q = min(WALK_PIECE, n); e = min(u + q - 1, rec.n - 1)
                 vx, vz = F["x"][e] - F["x"][u], F["z"][e] - F["z"][u]
                 j2 = rec.opponent(k, u); tv2 = unit_to(rec.obs(k, u), rec.obs(j2, u)) if j2 >= 0 else None
                 d = rel_dir(vx, vz, tv2) if math.hypot(vx, vz) >= 1.5 else 0
@@ -485,6 +515,8 @@ def reaction_samples(rec, k, mm, dec_ticks):
 
 # ---------------------------------------------------------------- build
 def build(a):
+    global WALK_PIECE
+    WALK_PIECE = getattr(a, "walk_piece", WALK_PIECE)
     recs = load_recs(a.recs)
     if not recs: raise SystemExit("no recordings")
     dic = json.load(open(a.dict)) if a.dict else {}
@@ -507,6 +539,7 @@ def build(a):
             if not padsrc and nact * 1000 < 8 * nok:   # a "CPU" slot that hardly acts (a ghost or a dummy held it): not the CPU's play
                 stats.setdefault("idle_fighters", []).append(f"{os.path.basename(rec.path)}:{k}"); continue
             dec = pad_decisions(rec, k, dic) if padsrc else cpu_decisions(rec, k, mm, dic, stats)
+            if getattr(a, "strings", True): dec = strings(dec, stats=stats)
             ticks += sum(rec.f[k]["ok"])
             rows += [(ri, k, t, c) for t, c in dec]
             reac += reaction_samples(rec, k, mm, [t for t, c in dec])
@@ -772,6 +805,8 @@ def main(argv=None):
     b.add_argument("--source", choices=["auto", "cpu", "pad"], default="auto"); b.add_argument("--slots", type=int, nargs="*")
     b.add_argument("--movemap"); b.add_argument("--level", type=int, default=4); b.add_argument("--no-eval", dest="eval", action="store_false")
     b.add_argument("--report"); b.add_argument("--style", help="JSON {source, class_mult[8], band_mult[6]}: the optional STYL block")
+    b.add_argument("--no-strings", dest="strings", action="store_false", help="P1 chunks: no attack strings joined")
+    b.add_argument("--walk-piece", type=int, default=30, help="ticks per walk piece of the neutral action (P1: 30)")
     b.add_argument("recs", nargs="+")
     d = sp.add_parser("dict"); d.add_argument("--out", required=True); d.add_argument("recs", nargs="+")
     u = sp.add_parser("dump"); u.add_argument("file"); u.add_argument("--top", type=int, default=25)

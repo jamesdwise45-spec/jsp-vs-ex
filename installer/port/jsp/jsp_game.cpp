@@ -122,9 +122,8 @@ extern "C" volatile int g_ghost_rec_on;
 extern "C" __attribute__((weak)) void jsp_ghost_rec_install(void);
 extern "C" __attribute__((weak)) void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr);
 extern "C" __attribute__((weak)) void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint16_t rx, uint16_t ry);
-/* jsp_ghost.cpp (ENHANCEMENT, opt-in JSP_GHOST_PLAY=<file>: a ghost plays a CPU slot through port 1, offline fights only); weak: absent = none */
+/* jsp_ghost.cpp (ENHANCEMENT, opt-in JSP_GHOST_PLAY=<file>: a ghost plays a CPU slot through its AI driver, offline fights only) */
 extern "C" volatile int g_ghost_play_on;
-extern "C" __attribute__((weak)) int jsp_ghost_play_pad1(uint16_t* b, uint16_t* lx, uint16_t* ly);
 /* feat_3v3.cpp (3v3 Free Battle; weak: absent = no 3v3) */
 __attribute__((weak)) void six_pad_lock(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void six_pad_watch(uint32_t port, uint16_t* b);
@@ -3976,6 +3975,8 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
                 vm_write32(setup_field(2, 0x08), 0); vm_write32(setup_field(2, 0x0C), (uint32_t)force_opp);
                 if (pa >= 0) { vm_write32(setup_field(1, 0x08), 0); vm_write32(setup_field(1, 0x0C), (uint32_t)pa); }
                 if (pb >= 0) { vm_write32(setup_field(3, 0x08), 0); vm_write32(setup_field(3, 0x0C), (uint32_t)pb); }
+                /* AUTO_FB="none none" (test only, ghost P2): a 1 vs 1 Free Battle (with the supports): the partner slots take no part */
+                if (std::strncmp(fb, "none", 4) == 0) { vm_write32(setup_field(1, 0x08), 2); vm_write32(setup_field(3, 0x08), 2); }
                 if (force_sup >= 0) { vm_write32(setup_field(4, 0x08), 0); vm_write32(setup_field(4, 0x0C), (uint32_t)force_sup); }
                 /* Player 1 is a CPU too, so all four fight (AUTO_FB_P1=1 keeps Player 1 on the pad) */
                 { const char* p1 = std::getenv("AUTO_FB_P1"); if (!(p1 && p1[0] == '1')) vm_write32(setup_field(0, 0x00), 2); }
@@ -4301,7 +4302,6 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
      * viewer's list must see (and keep from the hidden grid) those presses too */
     if (model_preview_pad) model_preview_pad(port, b, lx, ly);   /* feat_model_preview.cpp */
     if (port == 1 && g_tb_running && !pause_up()) { *b = g_tb_buttons[1]; *lx = g_tb_lx[1]; *ly = g_tb_ly[1]; }
-    else if (port == 1 && g_ghost_play_on && !g_two_players && jsp_ghost_play_pad1 && !pause_up() && jsp_ghost_play_pad1(b, lx, ly)) {}   /* the ghost's pad (jsp_ghost.cpp; 0 = off, the default) */
     else if (port == 1 && !g_two_players) {
         static const bool always = [] { const char* e = std::getenv("PAD_P2_ALWAYS"); return e && *e == '1'; }();
         if (!always) { *b = 0; *lx = 128; *ly = 128; return; }

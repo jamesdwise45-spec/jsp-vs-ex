@@ -930,8 +930,12 @@ extern "C" void jsp_six_padblk_enter(ppu_context* ctx)
           std::printf("\n"); std::fflush(stdout); } }
     if (now - last >= 5000) { last = now; std::printf("[sixp] calls:"); for (int j = 0; j < n; j++) std::printf(" %08X=%u", blk[j], cnt[j]); std::printf("\n"); std::fflush(stdout); }
 }
+extern "C" volatile int g_ghost_play_on;                       /* jsp_ghost.cpp: 0 unless JSP_GHOST_PLAY is set */
+extern "C" void jsp_ghost_aipad_enter(ppu_context* ctx);       /* jsp_ghost.cpp: the ghost's CPU slot (func_000BDD48 enter / leave) */
+extern "C" void jsp_ghost_aipad_leave(ppu_context* ctx);
 extern "C" void jsp_six_aipad_enter(ppu_context* ctx)
 {
+    if (g_ghost_play_on) jsp_ghost_aipad_enter(ctx);
     static const bool on = std::getenv("SIX_PADS") != nullptr;
     if (!on) return;
     static unsigned c[8]; static unsigned long long last = 0;
@@ -4007,6 +4011,8 @@ void six_icall(uint32_t target, uint64_t* gpr)
 /* the HUD-scale draw hook (jsp_game.cpp ui_scale) asks this first: the 3v3 Character Select layout */
 float six_ui_scale(uint32_t rt_off, const float* box, float* ax, float* ay) { return six_cslay(rt_off, box, ax, ay); }
 
-extern "C" void jsp_six_noop(ppu_context*) {}   /* the other side of hooks that only need one */
+/* the other side of hooks that only need one; also the leave of func_000BDD48, the AI driver, where the ghost (jsp_ghost.cpp, off unless
+ * JSP_GHOST_PLAY is set) puts its pad into its CPU slot's driver output (it matches the call by its stack pointer) */
+extern "C" void jsp_six_noop(ppu_context* ctx) { if (g_ghost_play_on) jsp_ghost_aipad_leave(ctx); }
 
 #endif  // JSP_US_CODE
