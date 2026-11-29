@@ -61,10 +61,12 @@
 #include "jsp_version_line.h"   // the version line (text and value choice, host-tested: installer/tools/version_line_test.cpp)
 #include "jsp_net_online.h"      // ENHANCEMENT (in-game netcode option): the Netcode choice Off / Delay / Rollback (host-tested: installer/tools/net_online_test.cpp)
 #include "jsp_settings.h"        // the launcher's settings as data and the settings file model (host-tested: installer/tools/settings_test.cpp)
+#include "jsp_safemode.h"        // ENHANCEMENT (display only): safe mode for an automatic resolution (host-tested: installer/tools/safemode_test.cpp)
 
 #ifndef JSP_PORT_MENU_TEST
 #include <atomic>
 #include <mutex>
+#include <thread>
 #ifdef _WIN32
 extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void*, char*, unsigned long);   // no <windows.h>: its macros clash with the recomp headers
 #endif
@@ -112,6 +114,7 @@ __declspec(dllimport) unsigned long __stdcall GetWindowThreadProcessId(void* hwn
 __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId(void);
 }
 #endif
+bool fight_hud_up();   // jsp_game.cpp: the fight HUD drew within the last 500 ms
 namespace {
 
 typedef void (*fn_t)(ppu_context*);
@@ -382,7 +385,15 @@ bool g_note_vis = false;
 uint64_t g_note_since = 0;              // ms: the top list last came up, or the notice text last changed while it was up
 unsigned g_note_gen = 0;                // jsp_net_notice_gen() at the last read
 uint64_t mono_ms() { return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-bool top_items() { return g_ver.any() || g_net_watch; }
+// ENHANCEMENT (display only, jsp_safemode.h): safe mode for an automatic resolution. Armed at install when the start's RES_SCALE_AUTO=1 and
+// RES_SCALE can go down; the pad tick feeds the watch (flip count, fight HUD); on the 10th low second in a row the settings file gets the
+// lower step (a worker thread, once) and the top-list notice shows the note. Reads only the flip count and the HUD clock: no guest write.
+bool g_safe_armed = false;
+jpsm::Watch g_safe;
+std::string g_safe_cur, g_safe_next;
+std::string g_safe_l1, g_safe_l2;       // the note, set when the watch fired (g_mu)
+unsigned g_safe_gen = 0;                // bumped when the note appears (folded into the notice generation)
+bool top_items() { return g_ver.any() || g_net_watch || g_safe_armed; }
 
 void draw_page();
 
@@ -412,13 +423,14 @@ void ver_refresh()
             l_alive = (int)alive; l_state = g_ver_state; l_fs = fs; l_mode = mode;
         }
     }
-    if (g_net_watch) {   // the notice: re-read and re-armed each time the top list comes up, dropped after jpno::kNoticeMs
+    if (g_net_watch || g_safe_armed) {   // the notice: re-read and re-armed each time the top list comes up, dropped after jpno::kNoticeMs
         const uint64_t t = mono_ms();
-        const unsigned gen = jsp_net_notice_gen();
+        const unsigned gen = jsp_net_notice_gen() + g_safe_gen;
         bool text_changed = false;
         if (vis && (!g_ver_vis || gen != g_note_gen)) {   // the top list came up, or the rendezvous text changed while it is up (re-armed for kNoticeMs)
             char l1[200] = "", l2[200] = "";
-            const jpno::Notice n = jsp_net_notice(l1, sizeof l1, l2, sizeof l2) ? jpno::Notice{ l1, l2 } : jpno::Notice{};
+            const jpno::Notice n = jsp_net_notice(l1, sizeof l1, l2, sizeof l2) ? jpno::Notice{ l1, l2 }
+                                 : !g_safe_l1.empty() ? jpno::Notice{ g_safe_l1, g_safe_l2 } : jpno::Notice{};   // the online notice first, else the safe-mode note
             text_changed = n.line1 != g_note.line1 || n.line2 != g_note.line2;
             g_note = n; g_note_since = t; g_note_gen = gen;
         }
@@ -549,11 +561,29 @@ void draw_page()
 // those carry the same state as the last fresh one, so no edge is lost or invented. Port 0 only.
 void (*g_prev_filter)(uint32_t, uint16_t*, uint16_t*, uint16_t*) = nullptr;
 
+// Safe mode fired (g_mu held): the note, and the settings file written once on a worker thread (no file I/O on the game's thread).
+void safe_fire()
+{
+    std::fprintf(stderr, "[safemode] %d fight seconds in a row under %.0f FPS (last %.1f): RES_SCALE %s -> %s from the next start\n",
+                 jpsm::kLowSeconds, jpsm::kFpsFloor, g_safe.last_fps, g_safe_cur.c_str(), g_safe_next.c_str());
+    jpsm::notice(g_safe_cur, g_safe_next, g_safe_l1, g_safe_l2);
+    g_safe_gen++;
+    const std::string cur = g_safe_cur, next = g_safe_next;
+    std::thread([cur, next]() {
+        std::string text, note, why, err;
+        if (!jps::io_load(text, note)) { std::fprintf(stderr, "[safemode] settings file not read (%s): nothing saved\n", note.c_str()); return; }
+        if (!jpsm::apply(text, cur, next, why)) { std::fprintf(stderr, "[safemode] settings file left alone: %s\n", why.c_str()); return; }
+        if (!jps::io_save(text, err)) { std::fprintf(stderr, "[safemode] %s\n", err.c_str()); return; }
+        std::fprintf(stderr, "[safemode] saved RES_SCALE=%s (RES_SCALE_SAFE_FROM=%s) to %s\n", next.c_str(), cur.c_str(), jps::display_path(jps::io_path()).c_str());
+    }).detach();
+}
+
 void pad_filter(uint32_t port, uint16_t* buttons, uint16_t* lx, uint16_t* ly)
 {
     if (g_prev_filter) g_prev_filter(port, buttons, lx, ly);
     if (port != 0) return;
     std::lock_guard<std::mutex> lk(g_mu);
+    if (g_safe_armed && !g_safe.fired && g_safe.feed(mono_ms(), (uint32_t)cellGcm_flip_request_count(), fight_hud_up())) safe_fire();
     ver_refresh();   // also hides the line once the scene has stopped updating the panel
     if (!port_menu_env()) return;
     int panel, open, row;
@@ -697,6 +727,12 @@ void load_version_line()
     if (!g_ver.any()) std::fprintf(stderr, "[version] no version line (no release.txt, no JSP_PORT_VERSION, JSP_VERSION_LINE=%s)\n", in.switch_env ? in.switch_env : "unset");
     // the net notice may exist: rollback was asked for (it can still stop in jsp_net_game_install, after this) or refused before main() (JSP_ROLLBACK is 0 then)
     g_net_watch = jpno::flag_on(std::getenv(jpno::kKeyOn)) || jpno::flag_on(std::getenv(jpno::kKeyRefused));
+    g_safe_armed = jpsm::armed(std::getenv(jpsm::kKeyAuto), std::getenv("RES_SCALE"));
+    if (g_safe_armed) {
+        g_safe_cur = std::getenv("RES_SCALE"); g_safe_next = jpsm::step_down(g_safe_cur);
+        std::fprintf(stderr, "[safemode] armed: automatic RES_SCALE %s; under %.0f FPS for %d fight seconds -> %s from the next start\n",
+                     g_safe_cur.c_str(), jpsm::kFpsFloor, jpsm::kLowSeconds, g_safe_next.c_str());
+    }
 }
 
 bool install(uint32_t addr, fn_t wrapper, fn_t* orig)

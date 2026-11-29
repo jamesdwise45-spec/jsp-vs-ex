@@ -438,6 +438,7 @@ namespace JStarsLauncher
         bool refreshingPad;
         readonly List<string> otherLines = new List<string>();   // lines of play_settings.txt we do not own
         bool loading;
+        string autoResNote;   // set by LoadSettings when it picked RES_SCALE for this screen (AutoRes, first launch)
 
         // ---- controls ----
         ComboBox resBox, winBox, modeBox, aaBox;
@@ -552,6 +553,8 @@ namespace JStarsLauncher
             LoadSettings();
             LoadOnline();
             loading = false;
+            if (autoResNote == null) autoResNote = AutoRes.SafeNote(otherLines);   // the last start stepped an automatic resolution down
+            if (autoResNote != null) Status(autoResNote);
             RefreshKeyBoxes();
             RefreshPadBoxes();
             CheckGameReadsKeys();
@@ -715,7 +718,7 @@ namespace JStarsLauncher
             y += 22;
             resBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = P(16, y), Width = S(360), Font = new Font("Consolas", 9.5F) };
             resBox.Items.AddRange(ResNames);
-            resBox.SelectedIndexChanged += delegate { SaveIfReady(); };
+            resBox.SelectedIndexChanged += delegate { if (!loading) AutoRes.PlayerChose(otherLines); SaveIfReady(); };   // the player chose: no safe mode
             p.Controls.Add(resBox);
             y += 28;
             p.Controls.Add(new Label {
@@ -2102,7 +2105,9 @@ namespace JStarsLauncher
                 }
             }
             int scale; string s;
-            if (!cur.TryGetValue("RES_SCALE", out s) || !int.TryParse(s, out scale)) scale = 1;
+            // First launch (no RES_SCALE line: the player never chose): the scale for this screen (AutoRes); a saved choice is kept.
+            if (!cur.ContainsKey("RES_SCALE")) { scale = AutoRes.Pick(out autoResNote); AutoRes.MarkAuto(otherLines); }
+            else if (!cur.TryGetValue("RES_SCALE", out s) || !int.TryParse(s, out scale)) scale = 1;
             resBox.SelectedIndex = Math.Max(1, Math.Min(4, scale)) - 1;
             bool full = cur.TryGetValue("FULLSCREEN", out s) && s == "1";
             rbFull.Checked = full; rbWindow.Checked = !full;
@@ -2554,4 +2559,129 @@ namespace JStarsLauncher
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
     }
+
+    // ---- AutoRes: the first-launch internal resolution (graphics lane 2). The same text in JStarsLauncher.cs and JStarsLauncher19.cs
+    // (installer/tools/autores_test.py checks it, and that firstrun.py's AUTORES_* tables hold the same numbers).
+    // Used only when the settings file has no RES_SCALE line (a player who never chose): a chosen value is never replaced.
+    // RES_SCALE n renders at n x 1280x720 and the swap chain is stretched to the window (docs/notes/RESOLUTION.md), so a scale whose
+    // size is at or above the screen is real detail (1440p on a 1080p screen is 2x supersampling). Rule: the primary screen's current
+    // mode, as a 16:9 height (the shorter of the height and width x 9/16, so ultrawide and 16:10 count by their 16:9 part): at least
+    // 2000 -> 3 (4K and up), at least 1000 -> 2 (1080p to 1600p), else 1. Cap for weak GPUs: the largest dedicated video memory any
+    // display adapter reports (registry HardwareInformation.qwMemorySize / MemorySize): under 1536 MB -> 1 (integrated GPUs),
+    // under 3584 MB -> 2; not readable -> 2. 4 is never picked (heavy; a player can still choose it).
+    static class AutoRes
+    {
+        static readonly int[,] Steps = { { 2000, 3 }, { 1000, 2 } };        // (16:9 height at least, RES_SCALE), else 1
+        static readonly int[,] VramCaps = { { 1536, 1 }, { 3584, 2 } };     // (dedicated video memory under MB, highest RES_SCALE)
+        const int UnknownCap = 2;                                         // video memory not readable
+
+        public static int ForScreen(int w, int h, long vramMB)
+        {
+            if (w < h) { int t = w; w = h; h = t; }
+            int eff = Math.Min(h, w * 9 / 16), scale = 1;
+            for (int i = 0; i < Steps.GetLength(0); i++)
+                if (eff >= Steps[i, 0]) { scale = Steps[i, 1]; break; }
+            int cap = UnknownCap;
+            if (vramMB > 0)
+            {
+                cap = 4;
+                for (int i = 0; i < VramCaps.GetLength(0); i++)
+                    if (vramMB < VramCaps[i, 0]) { cap = VramCaps[i, 1]; break; }
+            }
+            return Math.Max(1, Math.Min(scale, cap));
+        }
+
+        // The largest dedicated video memory of the display adapters, in MB; 0 = not readable.
+        public static long DedicatedVramMB()
+        {
+            long best = 0;
+            try
+            {
+                using (var cls = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+                {
+                    if (cls == null) return 0;
+                    foreach (string sub in cls.GetSubKeyNames())
+                    {
+                        if (sub.Length != 4) continue;
+                        try
+                        {
+                            using (var k = cls.OpenSubKey(sub))
+                            {
+                                if (k == null) continue;
+                                long bytes = 0;
+                                object q = k.GetValue("HardwareInformation.qwMemorySize"), d = k.GetValue("HardwareInformation.MemorySize");
+                                if (q is long) bytes = (long)q;
+                                else if (d is int) bytes = (uint)(int)d;
+                                else if (d is byte[] && ((byte[])d).Length >= 4) bytes = BitConverter.ToUInt32((byte[])d, 0);
+                                if ((bytes >> 20) > best) best = bytes >> 20;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return best;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DevMode
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+            public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+            public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels;
+            public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+            public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "EnumDisplaySettingsW")]
+        static extern bool EnumDisplaySettingsW(string device, int mode, ref DevMode dm);
+
+        // The primary screen's current mode in real pixels (ENUM_CURRENT_SETTINGS: not scaled by the Windows DPI setting).
+        public static Size PrimaryScreen()
+        {
+            var dm = new DevMode(); dm.dmSize = (short)Marshal.SizeOf(typeof(DevMode));
+            if (EnumDisplaySettingsW(null, -1, ref dm) && dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0) return new Size(dm.dmPelsWidth, dm.dmPelsHeight);
+            try { return Screen.PrimaryScreen.Bounds.Size; } catch { return new Size(1280, 720); }
+        }
+
+        // RES_SCALE_AUTO=1 beside an automatic RES_SCALE arms the game's safe mode (installer/port/jsp/jsp_safemode.h): under 27 FPS for
+        // 10 fight seconds, the next start is one step lower. A choice in this window drops both marks (PlayerChose).
+        public static void MarkAuto(List<string> other)
+        {
+            other.RemoveAll(l => l.StartsWith("RES_SCALE_AUTO=", StringComparison.OrdinalIgnoreCase));
+            other.Add("RES_SCALE_AUTO=1");
+        }
+        public static void PlayerChose(List<string> other)
+        {
+            other.RemoveAll(l => l.StartsWith("RES_SCALE_AUTO=", StringComparison.OrdinalIgnoreCase) || l.StartsWith("RES_SCALE_SAFE_FROM=", StringComparison.OrdinalIgnoreCase));
+        }
+        // The note after the game's safe mode stepped down (RES_SCALE_SAFE_FROM=<old> next to RES_SCALE_AUTO=1); null = none.
+        public static string SafeNote(List<string> other)
+        {
+            bool auto = false; string from = null;
+            foreach (string l in other)
+            {
+                if (l.Equals("RES_SCALE_AUTO=1", StringComparison.OrdinalIgnoreCase)) auto = true;
+                if (l.StartsWith("RES_SCALE_SAFE_FROM=", StringComparison.OrdinalIgnoreCase)) from = l.Substring(20).Trim();
+            }
+            if (!auto || string.IsNullOrEmpty(from)) return null;
+            return "Safe mode lowered the resolution (it was " + (from == "3" ? "4K" : from == "2" ? "1440p" : from) +
+                   ") after the game ran under 27 FPS for 10 seconds. Choose another on the Display tab.";
+        }
+
+        // The scale for this PC, and one line saying why (shown in the window's status line).
+        public static int Pick(out string why)
+        {
+            Size s = PrimaryScreen();
+            long vram = DedicatedVramMB();
+            int scale = ForScreen(s.Width, s.Height, vram);
+            why = "Resolution set for your screen (" + s.Width + " x " + s.Height + (vram > 0 ? ", " + vram + " MB video memory" : "") +
+                  "): " + (scale == 3 ? "4K" : scale == 2 ? "1440p" : "720p") + ". Change it on the Display tab.";
+            return scale;
+        }
+    }
+    // ---- end AutoRes
 }
