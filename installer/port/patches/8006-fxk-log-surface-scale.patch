@@ -1,0 +1,53 @@
+Patch 8006 (after 8005): FXK_LOG reports what a texel-step fix needs (diagnostic, off by default).
+
+8002's FXK_LOG filled its 800 lines with scene materials (a 1/1024 constant read as "1.25/1280") and printed "x1" for draws into
+the main colour buffer, which is at RES_SCALE. Now: only draws that sample a render surface (a texture backed by an offscreen
+colour or depth target) are logged; each texture shows its backing scale (WxH@xS; x0 = a plain texture), and a draw into the
+main colour buffer shows "main" with RES_SCALE. Read-only, stderr only; unset FXK_LOG: nothing runs.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index efdca98..d145e33 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -6285,12 +6285,20 @@ static void fxk_log(const D3D12DrawRecord* dr, const rsx_state* st)
+     if (!on || !dr || !st) return;
+     static int lines = 0;
+     if (lines >= 800) return;
+-    int any = 0;
+-    for (int u = 0; u < 4; u++) if (dr->tex[u].set && dr->tex[u].w && dr->tex[u].h) any = 1;
++    /* 8006: only passes that sample a render surface (a texture backed by an offscreen colour or depth target) are effect
++     * passes; scene materials (whose 1/1024-style constants filled the 800 lines) are skipped. Each texture's backing scale
++     * is printed, and a draw into the main colour buffer (no offscreen target) shows "main" at RES_SCALE. */
++    int any = 0; float tsc[4] = { 0, 0, 0, 0 };
++    for (int u = 0; u < 4; u++) {
++        if (!dr->tex[u].set || !dr->tex[u].w || !dr->tex[u].h) continue;
++        const int tr = off_rt_find(dr->tex[u].raw), td = tr < 0 ? off_ds_find(dr->tex[u].raw) : -1;
++        tsc[u] = tr >= 0 ? s_d3d.off_rt[tr].sc : td >= 0 ? s_d3d.off_ds[td].sc : 0.0f;
++        if (tsc[u] != 0.0f) any = 1;
++    }
+     if (!any) return;
+     u32 dims[24]; int nd = 0;
+     const int rt = off_rt_find(dr->rt_off);
+-    u32 rw = 0, rh = 0; float rsc = 1.0f;
++    u32 rw = 0, rh = 0; float rsc = s_rs > 0 ? (float)s_rs : 1.0f;   /* 8006: the main colour buffer is at RES_SCALE */
+     if (rt >= 0) { rw = s_d3d.off_rt[rt].w; rh = s_d3d.off_rt[rt].h; rsc = s_d3d.off_rt[rt].sc; dims[nd++] = rw; dims[nd++] = rh; }
+     for (int u = 0; u < 4; u++) if (dr->tex[u].set) { dims[nd++] = dr->tex[u].w; dims[nd++] = dr->tex[u].h; }
+     static const u32 fixed[] = { 1280, 720, 640, 360, 320, 180, 160, 90, 80, 45 };
+@@ -6324,11 +6332,13 @@ static void fxk_log(const D3D12DrawRecord* dr, const rsx_state* st)
+             if (dup) continue;
+             if (ns < 4096) seen[ns++] = key;
+             lines++;
+-            fprintf(stderr, "[FXK] fp=0x%08X fh=%08X %s[%d].%c = %.7g = %g/%u | rt 0x%08X %ux%u x%g | tex %ux%u %ux%u %ux%u %ux%u%c",
++            fprintf(stderr, "[FXK] fp=0x%08X fh=%08X %s[%d].%c = %.7g = %g/%u | rt 0x%08X %s%ux%u x%g | tex %ux%u@x%g %ux%u@x%g %ux%u@x%g %ux%u@x%g%c",
+                     dr->fp_addr, fh, bank ? "vc" : "fk", i >> 2, "xyzw"[i & 3], (double)v, (double)hitk, hitN,
+-                    dr->rt_off, rw, rh, (double)rsc,
+-                    dr->tex[0].set ? dr->tex[0].w : 0, dr->tex[0].set ? dr->tex[0].h : 0, dr->tex[1].set ? dr->tex[1].w : 0, dr->tex[1].set ? dr->tex[1].h : 0,
+-                    dr->tex[2].set ? dr->tex[2].w : 0, dr->tex[2].set ? dr->tex[2].h : 0, dr->tex[3].set ? dr->tex[3].w : 0, dr->tex[3].set ? dr->tex[3].h : 0, 10);
++                    dr->rt_off, rt >= 0 ? "" : "main ", rw, rh, (double)rsc,   /* 8006: tex @x<backing scale>, x0 = a plain texture */
++                    dr->tex[0].set ? dr->tex[0].w : 0, dr->tex[0].set ? dr->tex[0].h : 0, (double)tsc[0],
++                    dr->tex[1].set ? dr->tex[1].w : 0, dr->tex[1].set ? dr->tex[1].h : 0, (double)tsc[1],
++                    dr->tex[2].set ? dr->tex[2].w : 0, dr->tex[2].set ? dr->tex[2].h : 0, (double)tsc[2],
++                    dr->tex[3].set ? dr->tex[3].w : 0, dr->tex[3].set ? dr->tex[3].h : 0, (double)tsc[3], 10);
+         }
+     }
+ }
