@@ -496,6 +496,9 @@ def build(a):
             padsrc = ctl == 0 and k == rec.local
             if a.source == "cpu" and padsrc: continue
             if a.source == "pad" and not padsrc: continue
+            nact = len(act_changes(rec.f[k])); nok = max(1, sum(rec.f[k]["ok"]))
+            if not padsrc and nact * 1000 < 8 * nok:   # a "CPU" slot that hardly acts (a ghost or a dummy held it): not the CPU's play
+                stats.setdefault("idle_fighters", []).append(f"{os.path.basename(rec.path)}:{k}"); continue
             dec = pad_decisions(rec, k, dic) if padsrc else cpu_decisions(rec, k, mm, dic, stats)
             ticks += sum(rec.f[k]["ok"])
             rows += [(ri, k, t, c) for t, c in dec]
