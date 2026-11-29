@@ -324,6 +324,12 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
         std::fprintf(g.trace, "%u,%u,%u,%u,%u,%016llX,%d,%.3f,%s,%u,%u,%u,%d,%d\n", r.tick, tr.src, tr.level, tr.delay, tr.cls, (unsigned long long)tr.key, tr.action,
                      tr.weight, tr.why, b, lx, ly, (int)me.act, opp >= 0 ? (int)op.act : -1);
     if (decided && g.trace && (g.pol.stats().decisions % 8) == 0) std::fflush(g.trace);   // a killed copy keeps its trace
+    if (g.ticks % 900 == 0) {   // every 30 s: is the ghost playing?
+        const jgh::Stats& s = g.pol.stats();
+        std::printf("[ghost] fight %u: %u ticks, decisions %u, cpu ticks %u, port 1 served %u, pad %08X driver %u, my action %d\n", g.fight, g.ticks, s.decisions,
+                    s.cpu_ticks, g.served, g.pad, g.pad ? vm_read32(g.pad + 0x18) : 0u, (int)me.act);
+        std::fflush(stdout);
+    }
 #ifdef _WIN32
     QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf);
     const double us = (q1.QuadPart - q0.QuadPart) * 1e6 / (double)qf.QuadPart;
