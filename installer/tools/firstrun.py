@@ -1127,6 +1127,7 @@ def display_defaults(root, portable, env=None, screen=None, vram_mb=None):
     """FIX (first launch only): writes RES_SCALE for this PC's screen into the settings file jsp-launcher.exe reads, when that file has
     no RES_SCALE line (a player who never chose; most start through jsp-launcher.exe and never open the settings window). A file
     with a RES_SCALE line, whatever its value, is never changed. JSP_AUTORES=0 skips it. screen / vram_mb: for tests (None = detect).
+    RES_SCALE_AUTO=1 marks the value as automatic: the game's safe mode (jsp_safemode.h) may step it down; a choice drops the mark.
     Returns the log lines."""
     env = os.environ if env is None else env
     if env.get("JSP_AUTORES", "1") == "0":
@@ -1148,7 +1149,7 @@ def display_defaults(root, portable, env=None, screen=None, vram_mb=None):
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         with open(f, "a", encoding="utf-8", newline="\r\n") as h:
-            h.write(("\n" if text and not text.endswith("\n") else "") + note + "\n" + f"RES_SCALE={scale}\n")
+            h.write(("\n" if text and not text.endswith("\n") else "") + note + "\n" + f"RES_SCALE={scale}\nRES_SCALE_AUTO=1\n")
     except OSError as e:
         return [f"[display] first-launch resolution: could not write {f} ({e.strerror or type(e).__name__}); the game starts at 720p"]
     label = {1: "720p", 2: "1440p", 3: "4K"}[scale]

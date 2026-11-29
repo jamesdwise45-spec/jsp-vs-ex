@@ -52,6 +52,7 @@ posix   | installer/tools/sys_net_test.sh {toolkit} {scratch}
 # toolkit patch 7936 (np_psnr: a remapped P2P port learned from the punch, the relay only with GET_CAPS bit 5, room counters)
 posix   | installer/tools/np_nat_test.sh {toolkit} {scratch}
 posix   | installer/tools/version_line_test.sh
+posix   | installer/tools/safemode_test.sh
 posix   | installer/tools/net_badge_test.sh
 posix   | installer/tools/net_delay_rule_test.sh
 posix   | installer/tools/net_perf_test.sh
@@ -136,6 +137,7 @@ exclude | installer/tools/net_report_test.cpp | compiled and run by net_report_t
 exclude | installer/tools/net_repsn_test.cpp | compiled and run by net_repsn_test.sh
 exclude | installer/tools/net_repsn_client_test.cpp | compiled and run by net_repsn_test.sh
 exclude | installer/tools/version_line_test.cpp | compiled and run by version_line_test.sh
+exclude | installer/tools/safemode_test.cpp | compiled and run by safemode_test.sh
 exclude | installer/tools/net_badge_test.cpp | compiled and run by net_badge_test.sh
 exclude | installer/tools/net_delay_rule_test.cpp | compiled and run by net_delay_rule_test.sh
 exclude | installer/tools/net_perf_test.cpp | compiled and run by net_perf_test.sh

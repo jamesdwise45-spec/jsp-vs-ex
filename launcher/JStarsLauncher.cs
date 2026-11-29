@@ -553,6 +553,7 @@ namespace JStarsLauncher
             LoadSettings();
             LoadOnline();
             loading = false;
+            if (autoResNote == null) autoResNote = AutoRes.SafeNote(otherLines);   // the last start stepped an automatic resolution down
             if (autoResNote != null) Status(autoResNote);
             RefreshKeyBoxes();
             RefreshPadBoxes();
@@ -717,7 +718,7 @@ namespace JStarsLauncher
             y += 22;
             resBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = P(16, y), Width = S(360), Font = new Font("Consolas", 9.5F) };
             resBox.Items.AddRange(ResNames);
-            resBox.SelectedIndexChanged += delegate { SaveIfReady(); };
+            resBox.SelectedIndexChanged += delegate { if (!loading) AutoRes.PlayerChose(otherLines); SaveIfReady(); };   // the player chose: no safe mode
             p.Controls.Add(resBox);
             y += 28;
             p.Controls.Add(new Label {
@@ -2105,7 +2106,7 @@ namespace JStarsLauncher
             }
             int scale; string s;
             // First launch (no RES_SCALE line: the player never chose): the scale for this screen (AutoRes); a saved choice is kept.
-            if (!cur.ContainsKey("RES_SCALE")) scale = AutoRes.Pick(out autoResNote);
+            if (!cur.ContainsKey("RES_SCALE")) { scale = AutoRes.Pick(out autoResNote); AutoRes.MarkAuto(otherLines); }
             else if (!cur.TryGetValue("RES_SCALE", out s) || !int.TryParse(s, out scale)) scale = 1;
             resBox.SelectedIndex = Math.Max(1, Math.Min(4, scale)) - 1;
             bool full = cur.TryGetValue("FULLSCREEN", out s) && s == "1";
@@ -2644,6 +2645,31 @@ namespace JStarsLauncher
             var dm = new DevMode(); dm.dmSize = (short)Marshal.SizeOf(typeof(DevMode));
             if (EnumDisplaySettingsW(null, -1, ref dm) && dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0) return new Size(dm.dmPelsWidth, dm.dmPelsHeight);
             try { return Screen.PrimaryScreen.Bounds.Size; } catch { return new Size(1280, 720); }
+        }
+
+        // RES_SCALE_AUTO=1 beside an automatic RES_SCALE arms the game's safe mode (installer/port/jsp/jsp_safemode.h): under 27 FPS for
+        // 10 fight seconds, the next start is one step lower. A choice in this window drops both marks (PlayerChose).
+        public static void MarkAuto(List<string> other)
+        {
+            other.RemoveAll(l => l.StartsWith("RES_SCALE_AUTO=", StringComparison.OrdinalIgnoreCase));
+            other.Add("RES_SCALE_AUTO=1");
+        }
+        public static void PlayerChose(List<string> other)
+        {
+            other.RemoveAll(l => l.StartsWith("RES_SCALE_AUTO=", StringComparison.OrdinalIgnoreCase) || l.StartsWith("RES_SCALE_SAFE_FROM=", StringComparison.OrdinalIgnoreCase));
+        }
+        // The note after the game's safe mode stepped down (RES_SCALE_SAFE_FROM=<old> next to RES_SCALE_AUTO=1); null = none.
+        public static string SafeNote(List<string> other)
+        {
+            bool auto = false; string from = null;
+            foreach (string l in other)
+            {
+                if (l.Equals("RES_SCALE_AUTO=1", StringComparison.OrdinalIgnoreCase)) auto = true;
+                if (l.StartsWith("RES_SCALE_SAFE_FROM=", StringComparison.OrdinalIgnoreCase)) from = l.Substring(20).Trim();
+            }
+            if (!auto || string.IsNullOrEmpty(from)) return null;
+            return "Safe mode lowered the resolution (it was " + (from == "3" ? "4K" : from == "2" ? "1440p" : from) +
+                   ") after the game ran under 27 FPS for 10 seconds. Choose another on the Display tab.";
         }
 
         // The scale for this PC, and one line saying why (shown in the window's status line).
