@@ -17,6 +17,9 @@
 // ENHANCEMENT (test15, ranked on rollback): --tail 1 runs the ranked confirmed tail (jsp_net_ranked.h tail_step) after the "KO end": prediction window 0
 // (NetSession::hold_predictions), then the end once this copy's newest tick is confirmed and kTailTicks past the KO ("TAIL end: ..." line; loads=
 // counts the rollbacks after it, which must be 0: the state there is final).
+// FIX (test15 review L5): --tail-stop MS with --tail 1: as the game's drained PC, this copy stops at once at its "TAIL end" (no more updates, no more
+// local inputs: Phase Ended) and only polls (the session's keepalive), then leaves MS later (the game stops the session after kLingerMs = 2000)
+// ("TAIL stop" line); the other copy must still drain on the inputs this one sent (or end unconfirmed) within 5 s.
 // --gap-at TICK,MS: once, the loop sleeps MS between taking the events (with their final frame, one lock) and using that frame ("GAP ..." line).
 // ENHANCEMENT (slow-link start): --adapt 1 runs the game's adaptive input delay (jsp_net_delay_rule.h, rule 2 with its defaults) on this session's
 // stats once per loop while synced, as jsp_net_game.cpp adapt_delay does, and sets this copy's own delay ("ADAPT ..." line per change, "ADAPTED ..." at
@@ -104,6 +107,7 @@ int main(int argc, char** argv)
     const uint32_t ko_every = (uint32_t)std::max(1, atoi(arg(argc, argv, "--ko-every", "1")));
     const bool ko_scan_on = atoi(arg(argc, argv, "--ko-scan", "1")) != 0;
     const bool tail_on = atoi(arg(argc, argv, "--tail", "0")) != 0;   // ENHANCEMENT (test15)
+    const int tail_stop = atoi(arg(argc, argv, "--tail-stop", "-1"));   // FIX (test15 review L5)
     const int mute_at = atoi(arg(argc, argv, "--mute-at", "-1"));
     int gap_at = -1, gap_ms = 0; bool gap_done = false;   // --gap-at TICK,MS (see the event loop)
     if (const char* g = arg(argc, argv, "--gap-at", nullptr)) std::sscanf(g, "%d,%d", &gap_at, &gap_ms);
@@ -214,6 +218,7 @@ int main(int argc, char** argv)
     std::string evlog; uint64_t commits = 0;
     jkr::Ring kr; jkr::Watermark kw; bool ko_decided = false, muted = false;   // FIX (review of PR 248): the game's end rules (--ko-from)
     bool tail_run = false, tail_done = false; uint32_t tail_ko = 0; int tail_since = 0; uint64_t tail_loads = 0;   // ENHANCEMENT (test15): --tail 1
+    bool tail_stopped = false; int tail_stop_end = 0;   // FIX (test15 review L5): --tail-stop MS
     uint32_t progress_tick = 0; int progress_ms = 0;                             // when max_tick last grew (the DISCONNECT-EVENT line)
     auto ko_rec = [&](uint32_t tick) {   // as GameGlue::ko_record: every save, predicted or not
         if (ko_from < 0) return;
@@ -323,6 +328,12 @@ int main(int argc, char** argv)
     };
     while (true) {
         hub.pump();
+        if (tail_stopped) {   // FIX (test15 review L5): the drained PC: no update, no input; the keepalive's poll only, then the session goes
+            s.poll();
+            if (since() >= tail_stop_end) { std::printf("TAIL stop: the session leaves at %d ms (max tick %u)\n", since(), max_tick); std::fflush(stdout); break; }
+            sleep_ms(tick_ms);
+            continue;
+        }
         if (!s.failed()) one_iteration();
         adapt();
         bool lost_now = false;
@@ -386,6 +397,7 @@ int main(int argc, char** argv)
                 tail_done = true;
                 std::printf("TAIL end: result=%s ko=%u at=%u final_frame=%d ms=%d\n", t == jrk::Tail::EndConfirmed ? "confirmed" : "unconfirmed", tail_ko, done, events_ff, since() - tail_since);
                 std::fflush(stdout);
+                if (tail_stop >= 0) { tail_stopped = true; tail_stop_end = since() + tail_stop; }   // FIX (test15 review L5)
             }
         }
         if (mute_at >= 0 && !muted && (int)max_tick >= mute_at) { LinkModel m = lm; m.loss_permille = 1000; mux.set_link_model(m); muted = true; std::printf("MUTED at tick %u\n", max_tick); std::fflush(stdout); }
