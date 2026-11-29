@@ -640,6 +640,10 @@ std::atomic<int> g_one_block{0}, g_one_mode{0}, g_one_plan_block{0}, g_one_role{
 std::atomic<unsigned long long> g_one_cool{0}, g_one_until{0};
 uint64_t g_one_giveup_room = 0;
 jsp1::BlockTimer g_one_bt;
+// FIX (test14 field): g_one_in_room = this PC is in a native room (native_poll; the gate holds only there); g_one_pre_block = the host's start waits
+// before its 1 vs 1 link is planned (jsp1::pre_block, native_poll), g_one_pre_room its room (for the give-up)
+std::atomic<int> g_one_in_room{0}, g_one_pre_block{0};
+uint64_t g_one_pre_room = 0;
 // Pump mutex held (or the pump thread stopped): the mirrors from g_one now.
 void one_mirror(uint64_t t)
 {
@@ -2905,6 +2909,11 @@ bool conn_open(const Conn& c, std::string* why, jpno::Refusal* code)
     g_one_role = g_one_link ? (c.host ? 1 : 2) : g_one_role.load();
     g_one_offer_now = g_one_link && c.host ? (g_one_link_offer == jsp1::ONE ? 1 : 2) : -1;
     g_one_plan_block = g_one_link && c.host && g_one_link_offer == jsp1::ONE ? 1 : 0;   // FIX (review 1c): until the plan opens the agreement
+    if (c.pair && c.players == 2 && !g_one_link)   // FIX (test14 field): never silent (the other PC would wait for an answer that never comes)
+        std::fprintf(stderr, "[net] 1v1: not on this link (%s): this PC plays 2 vs 2 and answers no 1 vs 1 offer\n",
+                     g_rk.link ? "the room is a Ranked Match room" : "the last room scene seen was the Ranked Match one");
+    else if (g_one_link && c.host && g_one_link_offer != jsp1::ONE && c.pair == g_one_giveup_room)
+        std::fprintf(stderr, "[net] 1v1: this room gave 1 vs 1 up earlier: offering 2 vs 2\n");
     g.phase = Phase::Handshake;
     if (c.repsn) std::fprintf(stderr, "[net] re-psn: %s a room on %s:%u as %s (relay %s), local UDP port %u%s\n", g.host ? "creating" : "joining", rid.host.c_str(), (unsigned)rid.port, rid.name.c_str(), c.relay ? "allowed" : "not allowed", (unsigned)g.mux.local_port(),
                               c.pair ? (" (paired with the game's room " + std::to_string((unsigned long long)c.pair) + ", comm id " + rid.comm_id + ")").c_str() : "");
@@ -3040,15 +3049,20 @@ void one_poll(uint64_t now)
 {
     static uint64_t wait_since = 0, gave_until = 0;
     if (gave_until) { if (now < gave_until) return; gave_until = 0; if (g.shown == kOneGaveText) show(""); }
-    const bool wait = g_one_block.load() || g_one_plan_block.load();
+    const bool wait = g_one_block.load() || g_one_plan_block.load() || g_one_pre_block.load();   // FIX (test14 field): the pre-plan block too
     const bool cool = now_ms() < g_one_cool.load();   // FIX (review 2, 6): the cooldown's own clock (jspnet's); `now` is GetTickCount64, as the gate's held time
     if (!wait) wait_since = 0; else if (!wait_since) wait_since = now;
     const unsigned long long held = jsp_native_1v1_held_ms();
     const bool pressed = (wait || cool) && held && now - held < 10000 && (!wait || held >= wait_since);
-    if (g_one_bt.step(wait && held >= wait_since && wait_since, now) && g_nat.link) {
-        g_one_giveup_room = g_nat.room;
-        std::fprintf(stderr, "[net] 1v1: the start waited %llu s for the other PC: this room plays 2 vs 2 now\n", (unsigned long long)(jsp1::kGiveUpMs / 1000));
-        native_close("1 vs 1: no answer from the other PC");
+    if (g_one_bt.step(wait && held >= wait_since && wait_since, now)) {
+        if (g_nat.link) {
+            g_one_giveup_room = g_nat.room;
+            std::fprintf(stderr, "[net] 1v1: the start waited %llu s for the other PC: this room plays 2 vs 2 now\n", (unsigned long long)(jsp1::kGiveUpMs / 1000));
+            native_close("1 vs 1: no answer from the other PC");
+        } else if (g_one_pre_block.load()) {   // FIX (test14 field): no link was ever planned: the room plays 2 vs 2, the start is free
+            g_one_giveup_room = g_one_pre_room; g_one_pre_block = 0;
+            std::fprintf(stderr, "[net] 1v1: the start waited %llu s and no rollback link was planned: this room plays 2 vs 2 now\n", (unsigned long long)(jsp1::kGiveUpMs / 1000));
+        } else return;
         show(kOneGaveText); gave_until = now + 8000;
         return;
     }
@@ -3132,6 +3146,17 @@ void native_poll()
     const jrk::Kind rkind = jrk::effective(rk_see(st == 2 ? room : 0), g_rk.detect);
     const jrk::Policy rpol = jrk::policy(rkind, g_rk.on, g_rk.gate);
     g_rk.link_open = g_nat.link;
+    {   // FIX (test14 field): the gate holds only in a native room; a host that will offer 1 vs 1 holds its start from the second player on, not only
+        // once its link is planned (a Cross in that window started a 2 vs 2, or a 2 vs 2 / 1 vs 1 mismatch)
+        g_one_in_room = st == 2 && room ? 1 : 0;
+        jsp1::PreOpen po;
+        po.link_open = g_nat.link; po.phase_off = g.phase.load() == Phase::Off && !g.mux.is_open(); po.in_room = st == 2 && room != 0; po.owner = own != 0;
+        po.want = want; po.link_allowed = rpol.link; po.given_up = room == g_nat.given_up; po.one_given_up = room == g_one_giveup_room;
+        po.offer = po.in_room && po.owner && !po.link_open ? one_offer() : jsp1::TWO;
+        const int pb = jsp1::pre_block(po) ? 1 : 0;
+        if (pb && !g_one_pre_block.load()) std::fprintf(stderr, "[net] 1v1: native room %llu has its second player: the start waits until the rollback link has the other PC's answer\n", (unsigned long long)room);
+        g_one_pre_block = pb; g_one_pre_room = pb ? room : 0;
+    }
     if (g_nat.link && g.phase.load() == Phase::Off && !g.mux.is_open()) {   // closed by someone else (jsp_net_lobby_close): not reopened in this room
         log("native room", "the rollback link was closed by the lobby API: not reopened in this room");
         g_nat.given_up = g_nat.room; g_nat.link = false; g_nat.room = 0; g_nat.away_since = 0; g_nat.rearm_at = 0;
@@ -3868,10 +3893,17 @@ extern "C" int jsp_online_1v1_applied(void)
 }
 extern "C" int jsp_online_1v1_fight_mode(void) { return jsp_online_1v1_applied() ? 1 : 2; }
 // The host's start must wait (atomics only: the pad gate runs on every pad read).
-extern "C" int jsp_online_1v1_block_start(void) { return g_one_block.load() || g_one_plan_block.load() || now_ms() < g_one_cool.load() ? 1 : 0; }
+extern "C" int jsp_online_1v1_block_start(void)
+{
+    return jsp1::block_kind(g_one_in_room.load() != 0, g_one_plan_block.load() != 0, g_one_pre_block.load() != 0, now_ms() < g_one_cool.load(), g_one_block.load() != 0) ? 1 : 0;
+}
 // FIX (review 2, 1): which block. 2 (the cooldown, or a 1 vs 1 link still planning: no link could check the fight) holds every Cross; 1 (the open
 // link's own wait: both links are open and the start check refuses a mismatch on both PCs) lets the Leave-room box's Cross through.
-extern "C" int jsp_online_1v1_block_kind(void) { return g_one_plan_block.load() || now_ms() < g_one_cool.load() ? 2 : g_one_block.load() ? 1 : 0; }
+// FIX (test14 field): only in a native room, and the pre-plan block holds as a planning one does (jsp1::block_kind)
+extern "C" int jsp_online_1v1_block_kind(void)
+{
+    return jsp1::block_kind(g_one_in_room.load() != 0, g_one_plan_block.load() != 0, g_one_pre_block.load() != 0, now_ms() < g_one_cool.load(), g_one_block.load() != 0);
+}
 extern "C" int jsp_online_1v1_role(void) { return g_one_role.load(); }
 // FIX (review 5): what this PC offers as host: the open link's fixed offer, else JSP_ONLINE_1V1 / JSP_ONLINE_MODE now (no link yet). 1 = 1 vs 1, 2 = 2 vs 2.
 extern "C" int jsp_online_1v1_room_mode(void) { const int o = g_one_offer_now.load(); return o > 0 ? o : one_offer() == jsp1::ONE ? 1 : 2; }

@@ -420,8 +420,13 @@ int icall(uint32_t target, uint64_t* gpr)
     const unsigned long long t = now_ms();
     if (g_versus && (target == 0x002ECD30u || target == 0x00292090u)) versus_apply();   /* loading / room scene updates */
     if (g_1v1) {   /* ENHANCEMENT (test14, online 1 vs 1): the main room page (the start gate), the room scene's frames (the fight latch, the team restore) */
-        if (target == 0x00290FF4u) g_one_page_ms = t;
-        else if (target == 0x00292090u) {
+        /* FIX (test14 field): the gate's page is jsp1::gate_page (the room scene's update 0x00292090 too: 0x00290FF4 never ran in run t14-3a) */
+        if (jsp1::gate_page(target)) {
+            static bool said = false;
+            if (!said) { said = true; NLOG("[online] 1v1: the start gate sees the room page (%08X)\n", target); }
+            g_one_page_ms = t;
+        }
+        if (target == 0x00292090u) {
             const jsp1::Mode m = jsp_online_1v1_applied() ? jsp1::ONE : jsp1::TWO;   // lock-free mirror
             std::lock_guard<std::mutex> lk(g_one_mu);
             g_one_latch.room(m, t);
@@ -853,6 +858,8 @@ void one_gate_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     }
     if ((edges & 0x4000u) && jsp_online_1v1_role() == 1) {   // the host's Cross that passed: the latch of the fight it may start
         const jsp1::Mode m = jsp_online_1v1_applied() ? jsp1::ONE : jsp1::TWO;
+        if (m == jsp1::TWO && jsp_online_1v1_room_mode() == 1)   /* FIX (test14 field): never silent */
+            NLOG("[online] 1v1: the host's start passed before the other PC confirmed 1 vs 1 (block %d): this fight is 2 vs 2 here\n", kind);
         std::lock_guard<std::mutex> lk(g_one_mu);
         g_one_latch.cross(m, t);
     }

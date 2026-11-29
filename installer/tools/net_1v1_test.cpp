@@ -622,6 +622,77 @@ static void test_world_refusals()
     }
 }
 
+// ---- FIX (test14 field): the start gate's page, scope and pre-plan block; a human host's Cross at any moment after the joiner arrives ----
+static void test_field_gate()
+{
+    CHECK(gate_page(0x00292090u) && gate_page(0x00290FF4u) && !gate_page(0x002915C8u) && !gate_page(0) && !gate_page(0x002A95B8u));
+    CHECK(block_kind(false, true, true, true, true) == 0);                       // not in a room: never (the room scene runs on the Friendly menu)
+    CHECK(block_kind(true, false, false, false, false) == 0);
+    CHECK(block_kind(true, false, false, false, true) == 1);
+    CHECK(block_kind(true, true, false, false, true) == 2 && block_kind(true, false, true, false, false) == 2 && block_kind(true, false, false, true, false) == 2);
+    PreOpen po; po.in_room = true; po.owner = true; po.want = 2; po.offer = ONE;
+    CHECK(pre_block(po));
+    { PreOpen q = po; q.offer = TWO; CHECK(!pre_block(q)); }
+    { PreOpen q = po; q.owner = false; CHECK(!pre_block(q)); }                  // a joiner never holds its start
+    { PreOpen q = po; q.link_open = true; CHECK(!pre_block(q)); }               // the open link's own blocks take over
+    { PreOpen q = po; q.want = 3; CHECK(!pre_block(q)); }                        // 3-4 players: no 1 vs 1
+    { PreOpen q = po; q.want = 0; CHECK(!pre_block(q)); }
+    { PreOpen q = po; q.in_room = false; CHECK(!pre_block(q)); }
+    { PreOpen q = po; q.link_allowed = false; CHECK(!pre_block(q)); }           // ranked room, rollback off: no link will come
+    { PreOpen q = po; q.given_up = true; CHECK(!pre_block(q)); }
+    { PreOpen q = po; q.one_given_up = true; CHECK(!pre_block(q)); }            // this room plays 2 vs 2
+    { PreOpen q = po; q.phase_off = false; CHECK(!pre_block(q)); }
+
+    // The field race: the joiner enters at 0; the link opens at `to` (settle 0.5 s + up to 1 s), its plan at `tp` (public server: 1-8 s), messages
+    // take 20-200 ms one way with 10% loss; the host presses Cross at any time in 0..12 s and again every 700 ms while it is held. The fight's mode
+    // on each PC: the host's latch at its passing Cross, the joiner's at its last room frame (0.3-1.5 s after the start reaches it).
+    // Old gate (its page never ran): every Cross passes. New gate: held while block_kind != 0 (no Circle in this sim).
+    std::mt19937 rng(14);
+    int old_bad = 0, new_bad = 0, new_one = 0, runs = 0;
+    for (int it = 0; it < 4000; it++) {
+        const uint64_t to = 500 + rng() % 1000, tp = to + 1000 + rng() % 7000, tc = rng() % 12000;
+        const uint64_t d = 20 + rng() % 180, lastf = 300 + rng() % 1200;
+        for (int gate = 0; gate < 2; gate++) {
+            ModeLink H, J; bool hopen = false, jopen = false;
+            std::deque<std::pair<uint64_t, Msg>> toj, toh;
+            std::mt19937 loss(it * 2 + gate);
+            uint64_t pass = 0; uint64_t next_try = tc;
+            for (uint64_t t = 0; t < 30000 && !pass; t += 10) {
+                if (!hopen && t >= tp) { H.open(0x77, true, true, t); H.set_choice(ONE); hopen = true; }
+                if (!jopen && t >= tp) { J.open(0x77, false, true, t); jopen = true; }
+                Msg m;
+                if (hopen && H.take(t, &m) && loss() % 10) toj.push_back({ t + d, m });
+                if (jopen && J.take(t, &m) && loss() % 10) toh.push_back({ t + d, m });
+                while (!toj.empty() && toj.front().first <= t) { J.receive(toj.front().second, t); toj.pop_front(); }
+                while (!toh.empty() && toh.front().first <= t) { H.receive(toh.front().second, t); toh.pop_front(); }
+                if (t >= next_try) {
+                    const bool plan_block = t >= to && !hopen, pre = t < to;
+                    const int k = block_kind(true, plan_block, pre, false, hopen && H.link_block(t));
+                    if (gate == 0 || k == 0) pass = t; else next_try = t + 700;
+                }
+            }
+            if (!pass) continue;
+            const Mode hm = hopen ? H.applied(pass) : TWO;
+            const uint64_t jt = pass + d + lastf;
+            Mode jm = TWO;
+            // the joiner's view at its last room frame: replay the deliveries up to then (offers keep coming every kResendMs)
+            for (uint64_t t = pass; t <= jt; t += 10) {
+                Msg m;
+                if (hopen && H.take(t, &m)) toj.push_back({ t + d, m });
+                while (!toj.empty() && toj.front().first <= t) { J.receive(toj.front().second, t); toj.pop_front(); }
+                if (jopen) J.take(t, &m);
+            }
+            if (jopen) jm = J.applied(jt);
+            const bool bad = hm != jm || hm != ONE;
+            if (gate == 0) old_bad += bad; else { new_bad += hm != jm; new_one += hm == ONE && jm == ONE; runs++; }
+        }
+    }
+    std::printf("  field race: old gate %d of 4000 fights not 1 vs 1 on both PCs; new gate %d mismatches, %d of %d fights 1 vs 1 on both\n", old_bad, new_bad, new_one, runs);
+    CHECK(old_bad > 1000);          // the field symptom: most human starts came before the answer
+    CHECK(new_bad == 0);            // the new gate: the same mode on both PCs
+    CHECK(new_one == runs);         // and it is the offered 1 vs 1
+}
+
 int main()
 {
     test_settings();
@@ -631,6 +702,7 @@ int main()
     test_fight_sim();
     test_room_world();
     test_world_refusals();
+    test_field_gate();
     if (fails) { std::printf("net_1v1_test: %d FAILED\n", fails); return 1; }
     std::printf("net_1v1_test: all passed\n");
     return 0;

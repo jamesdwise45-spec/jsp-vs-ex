@@ -366,6 +366,41 @@ struct BlockTimer {
     }
 };
 
+// ---- FIX (test14 field, "1 vs 1 can't be done"): the start gate's page, its scope and the block before the link is planned ----
+// The gate held Cross only while 0x00290FF4 ran (UNPROVEN): in the in-game run t14-3a (JSP_NATIVE_TRACE=1, about 1,870 distinct indirect-call targets
+// logged per PC, three room visits) 0x00290FF4 never ran as an indirect call on either PC, so the gate never held anything: a host's "Go to battle"
+// before the other PC's answer started a 2 vs 2 (or a mismatch: host 2 vs 2, joiner 1 vs 1, refused by start_check). The run passed only because its
+// scripted Cross came 0.1 s after the answer. The gate now also takes the room scene's own update 0x00292090 (vtable 0x008808D0), seen every frame
+// in the room on both PCs in that run (0x00290FF4 is kept in case it runs in another flow). Cost: while a block holds, a Cross in the room's boxes
+// waits too (the Circle exemption still lets the Leave box through during the open link's own wait).
+inline constexpr uint32_t kGateRoomScene = 0x00292090u, kGateMainPage = 0x00290FF4u;
+inline bool gate_page(uint32_t target) { return target == kGateRoomScene || target == kGateMainPage; }
+// The room scene also runs on the Friendly Match menu (before any room): the gate holds only while this PC is in a native room.
+// 0 none, 1 the open link's own wait (the Circle exemption applies), 2 a hard block (a link still planning, the pre-plan block, the cooldown).
+inline int block_kind(bool in_room, bool plan_block, bool pre_block, bool cool, bool link_block)
+{
+    if (!in_room) return 0;
+    if (plan_block || pre_block || cool) return 2;
+    return link_block ? 1 : 0;
+}
+// The host's start before its link is planned (conn_open sets the plan block only once the room settled and the link opens; a Cross in between
+// passed): this PC owns a native room of 2 rollback players that will get a link, it is not given up, and it offers 1 vs 1.
+struct PreOpen {
+    bool link_open = false;     // a native link is open (its own blocks apply)
+    bool phase_off = true;      // no other (lobby API) link
+    bool in_room = false;       // in a native room now
+    bool owner = false;         // this PC owns it (hosts its link)
+    int want = 0;               // the rollback players the room makes (jsp4::link_players)
+    bool link_allowed = true;   // jrk::Policy::link (a ranked room with rollback off gets no link)
+    bool given_up = false;      // the native pairing gave this room up
+    bool one_given_up = false;  // the 1 vs 1 give-up of this room (it plays 2 vs 2)
+    Mode offer = TWO;           // what this PC offers now (JSP_ONLINE_1V1 / JSP_ONLINE_MODE)
+};
+inline bool pre_block(const PreOpen& p)
+{
+    return !p.link_open && p.phase_off && p.in_room && p.owner && p.want == 2 && p.link_allowed && !p.given_up && !p.one_given_up && p.offer == ONE;
+}
+
 // ---- the pick pair: 1 vs 1 is always VERSUS (the host's pick decides jspk::agreed_mode) ----
 inline void force_versus(jspk::Pick* by_player) { by_player[0].mode = jspk::VERSUS; by_player[0].room = false; }
 
