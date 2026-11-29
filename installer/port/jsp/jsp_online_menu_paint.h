@@ -418,7 +418,8 @@ public:
         std::vector<float> iw;
         for (const TabV& t : tabs) iw.push_back(ink(t.label, ts).second);
         RowOut o;
-        o.g = jomb::tab_row(iw, status.empty() ? -1.0f : body_w(status, kStatusCap));
+        const std::string st = fit(status, kStatusCap, kStatusTextMax);   // FIX (text review): never into R1
+        o.g = jomb::tab_row(iw, st.empty() ? -1.0f : body_w(st, kStatusCap));
         const TabRow& g = o.g;
         piece(jponl::PAD_L1, g.glyph_l_x, g.glyph_y, kGlyph, kGlyph);
         o.base = tab_base();
@@ -452,7 +453,7 @@ public:
             const Mask m = para_m(p);
             shadow_of(m, 4, 5, 5, 0.5f);
             fill(m, { 16, 16, 19 }, 0.9f);
-            body(status, kW - kM - 28, g.status_y + 33, kStatusCap, { 224, 224, 232 }, RIGHT_);
+            body(st, kW - kM - 28, g.status_y + 33, kStatusCap, { 224, 224, 232 }, RIGHT_);
         }
         return o;
     }
@@ -529,14 +530,15 @@ public:
             shadow_of(lm, 5, 6, 4, 0.55f);
             fill(jpui::poly_mask(jpui::inset(para_c(lp), -2 * f_.s), jpui::clip_of(c_)), { 8, 8, 8 }); fill(lm, { 252, 252, 250 });
             heavy(v.name, t.x + kTileNameX, t.y + kTileNameBase, kTileName, F_FLAT, { 10, 10, 12 });
-            body(v.sub, t.x + kTileSubX, t.y + kTileSubBase, kTileSubCap, { 34, 20, 2 });
+            body(fit(v.sub, kTileSubCap, kTileSubW), t.x + kTileSubX, t.y + kTileSubBase, kTileSubCap, { 34, 20, 2 });
             float cx2 = t.x + 32;
             for (const ChipV& ch : v.chips) cx2 += chip(ch.text, cx2, t.y + t.h - 28, ch.kind == 0 ? 1 : ch.kind) + 8;
         } else {
             plate(t, false);
             art_window(hero_piece(v.hero), v.box, aw, 0.4f, 0.55f);
-            heavy(v.name, t.x + kTileNameX, t.y + kTileNameBase, kTileName, F_OFFWHITE, kOff, true);
-            body(v.sub, t.x + kTileSubX, t.y + kTileSubBase, kTileSubCap, { 214, 214, 222 });
+            if (v.off) heavy(v.name, t.x + kTileNameX, t.y + kTileNameBase, kTileName, F_FLAT, { 122, 122, 130 });   // FIX (text review): "Coming later", greyed
+            else heavy(v.name, t.x + kTileNameX, t.y + kTileNameBase, kTileName, F_OFFWHITE, kOff, true);
+            body(fit(v.sub, kTileSubCap, kTileSubW), t.x + kTileSubX, t.y + kTileSubBase, kTileSubCap, v.off ? Rgba{ 150, 150, 158 } : Rgba{ 214, 214, 222 });
             float cx2 = t.x + 32;
             for (const ChipV& ch : v.chips) cx2 += chip(ch.text, cx2, t.y + t.h - 28, ch.kind) + 8;
         }
@@ -563,7 +565,7 @@ public:
     void list_head(const Para& L, float hy, const RoomCols& cols, float rule_w)
     {
         const float x = text_x(L, hy);
-        caps("ROOM", x, hy); caps("HOST", x + cols.host, hy); caps("MODE", x + cols.mode, hy); caps("PLAYERS", x + cols.players, hy); caps("PING", x + cols.ping, hy);
+        caps("ROOM", x, hy); caps("HOST", x + cols.host, hy); caps("MODE", x + cols.mode, hy); caps("PLAYERS", x + cols.players, hy); caps("SERVER", x + cols.ping, hy);
         rule(text_x(L, hy + 16) - 8, hy + 16, rule_w);
     }
     // a player icon (the game's online_room player_icon_000..003) in a slanted black frame with a thin gold rim; no icon art: the person mark
@@ -613,14 +615,14 @@ public:
         plate(R);
         heavy("Recent opponents", text_x(R, kTop + 56), kTop + 56, 36, F_GOLD, kOff, true);
         if (!v.recent_on || v.recent.empty()) {   // the calm empty state
-            body(v.recent_on ? "Invite one back to a private room." : "Off on this PC.", text_x(R, kTop + 92), kTop + 92, 19, { 188, 188, 198 });
-            const std::string t = v.recent_on ? "No one yet. The players you meet online show here, newest first."
-                                              : "Turn it on in Online Settings > Discord. The names of the players you meet stay on this PC only.";
+            body(v.recent_on ? "Players you met online." : "Off on this PC.", text_x(R, kTop + 92), kTop + 92, 19, { 188, 188, 198 });
+            const std::string t = v.recent_on ? "No one yet. After an online fight, your opponent shows here."
+                                              : "Turn it on in Online Settings > Discord. The names stay on this PC only.";
             float yy = kTop + 168;
             for (const std::string& ln : wrap(t, 20, R.w - 120)) { body(ln, text_x(R, yy), yy, 20, { 214, 214, 222 }); yy += 32; }
             return;
         }
-        body("Invite one back to a private room.", text_x(R, kTop + 92), kTop + 92, 19, { 188, 188, 198 });
+        body("Cross: make a room to play again.", text_x(R, kTop + 92), kTop + 92, 19, { 188, 188, 198 });
         for (size_t k = 0; k < v.recent.size(); k++) {
             const float y = kRecentY0 + float(k) * kRecentPitch, b = y + 34;
             const bool on = int(k) == v.recent_focus;
@@ -660,12 +662,12 @@ public:
             if (v.empty_focus == 0) sweep(Para{ 336, b1 - 42, 656, 56 }); else sweep(Para{ 352, b1 + 72 - 42, 560, 56 });
             if (v.empty_focus == 0) heavy("Create a Room", 392, b1, 40, F_FLAT, { 14, 12, 10 }); else heavy("Create a Room", 392, b1, 40, F_OFFWHITE, kOff, true);
             heavy(v.create_sub, 392 + heavy_w("Create a Room", 40) + 16, b1 - 2, 20, F_FLAT, v.empty_focus == 0 ? Rgba{ 70, 44, 6 } : Rgba{ 190, 190, 198 });
-            if (v.empty_focus == 1) heavy("Search again", 408, b1 + 72, 38, F_FLAT, { 14, 12, 10 }); else heavy("Search again", 408, b1 + 72, 38, F_OFFWHITE, kOff, true);
+            if (v.empty_focus == 1) heavy("Search Again", 408, b1 + 72, 38, F_FLAT, { 14, 12, 10 }); else heavy("Search Again", 408, b1 + 72, 38, F_OFFWHITE, kOff, true);
             body("Checks again every 5 s while this page is open.", cx, kBot - 32, 17, { 160, 160, 170 }, CENTER_);
             plate(R);
             heavy("Play with friends", text_x(R, kTop + 56), kTop + 56, 36, F_GOLD, kOff, true);
             float yy = kTop + 104;
-            for (const std::string& ln : wrap("Open a room, then press Triangle on the hub for a Discord invite. Friends on the same version join straight into it.", 20, 540)) {
+            for (const std::string& ln : wrap("Create a Room, then tell your friends your online name. They pick your room from this list. Everyone needs the same version.", 20, 540)) {
                 body(ln, text_x(R, yy), yy, 20, { 226, 226, 232 }); yy += 32;
             }
             if (const jpart::Image* ch = online(jponl::CHARA)) {
@@ -689,8 +691,8 @@ public:
         heavy(d.host, ex(kTop + 112) + 128, kTop + 112, 26, F_OFFWHITE, kOff, true);
         const float cy = kTop + 168;
         float x = ex(cy);
-        if (d.rb == int(jor::Rb::Yes)) { x += chip("ROLLBACK", x, cy, 0) + 8; x += chip("DELAY ALLOWED", x, cy, 0) + 8; }
-        else if (d.rb == int(jor::Rb::Maybe)) x += chip("ROLLBACK IF SAME BUILD", x, cy, 2) + 8;
+        if (d.rb == int(jor::Rb::Yes)) x += chip("ROLLBACK", x, cy, 0) + 8;
+        else if (d.rb == int(jor::Rb::Maybe)) x += chip("ROLLBACK IF SAME VERSION", x, cy, 2) + 8;
         else x += chip("GAME NETCODE", x, cy, 2) + 8;
         std::string mk = d.mode; for (char& ch : mk) ch = char(std::toupper((unsigned char)ch));
         chip(mk, x, cy, 1);
@@ -704,7 +706,7 @@ public:
         for (const std::string& ln : wrap(d.netcode, 17, R.w - 240)) { body(ln, ex(yy) + 160, yy, 17, { 204, 204, 212 }); yy += 26; }
         const float py = kBot - 40;
         ping(ex(py), py, d.ms, true);
-        body(fit(d.ms < 0 ? std::string("Not measured yet") : std::string(jor::ping_verdict(d.ms)), 19, right_x(R, py) - ex(py) - 240), ex(py) + 200, py - 2, 19, { 204, 204, 212 });
+        body(fit(d.ms < 0 ? std::string("Not measured yet") : std::string(jor::ping_verdict(d.ms)) + ": your ping to the server", 19, right_x(R, py) - ex(py) - 240), ex(py) + 200, py - 2, 19, { 204, 204, 212 });
     }
     void settings(const PageView& v)
     {
@@ -744,7 +746,7 @@ public:
         }
         if (v.rows.empty()) {
             const float b = kSetY0;
-            body("Nothing to change here: the facts on the right.", text_x(L, b), b, 22, { 214, 214, 222 });
+            body("Version and online status.", text_x(L, b), b, 22, { 214, 214, 222 });
         }
         plate(R);
         const auto ex = [&](float y) { return text_x(R, y); };

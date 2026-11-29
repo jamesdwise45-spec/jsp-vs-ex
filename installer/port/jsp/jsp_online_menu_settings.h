@@ -36,10 +36,10 @@ inline const Extra* extras()
 {
     static const Extra e[kExtras] = {
         { SR_PING, "JSP_ROLLBACK_PING", "Ping counter in fights", true },              // jsp_net_badge.h ping_key_on: only '0...' hides it
-        { SR_BADGE, "JSP_ROLLBACK_BADGE", "Netcode badge in fights", false },          // jsp_net_badge.h: on when set and not '0...'
-        { SR_DISCORD, "JSP_DISCORD", "Discord Rich Presence", true },                  // jsp_discord.cpp: "0" turns it off
-        { SR_AUTONAV, "JSP_DISCORD_AUTO_NAV", "Join from Discord moves the menus", true },   // jsp_net_native.cpp: '0...' turns it off
-        { SR_RECENT, "JSP_ONLINE_RECENT", "Recent opponents (this PC only)", false },   // jsp_online_recent.h enabled: exactly "1"
+        { SR_BADGE, "JSP_ROLLBACK_BADGE", "Rollback stats in fights", false },          // jsp_net_badge.h: on when set and not '0...'
+        { SR_DISCORD, "JSP_DISCORD", "Discord status", true },                  // jsp_discord.cpp: "0" turns it off
+        { SR_AUTONAV, "JSP_DISCORD_AUTO_NAV", "Join from Discord", true },   // jsp_net_native.cpp: '0...' turns it off
+        { SR_RECENT, "JSP_ONLINE_RECENT", "Recent opponents", false },   // jsp_online_recent.h enabled: exactly "1"
         { SR_MODE, jsp1::kModeKey, "Room mode", false },                               // jsp_net_1v1.h mode_from: "1v1" / "1" = 1 vs 1
     };
     return e;
@@ -68,8 +68,9 @@ inline bool discord_row_on(const char* v, int app)
 }
 
 inline const char* extra_text(int i, bool on) { return extras()[i].row == SR_MODE ? (on ? "1v1" : "2v2") : on ? "1" : "0"; }
-inline constexpr const char* kOneNewText = "1 vs 1 is new: the other player's game confirms it first.";
-inline constexpr const char* kOneOffText = "1 vs 1 is off on this PC (JSP_ONLINE_1V1=0).";
+inline constexpr const char* kOneNewText = "In 1 vs 1 the joiner's game must agree, or the room plays 2 vs 2.";
+inline constexpr const char* kOneOffText = "1 vs 1 is switched off on this PC.";
+inline constexpr const char* kCodeLaterText = "Room codes are coming later.";   // FIX (text review): Join with Code is greyed until a code is shown somewhere
 // The host's room mode written as the Settings page saves it (the settings file, then live, so the next link offers it). 1 = 1 vs 1, 2 = 2 vs 2.
 inline bool write_room_mode(jpm::SettingsIO& io, int mode, std::string& err)
 {
@@ -86,7 +87,7 @@ inline bool write_room_mode(jpm::SettingsIO& io, int mode, std::string& err)
 // The four netcode choices as this page names them (the order is jpno's: the Netcode row cycles them as before).
 inline const char* netcode_value(int nc)
 {
-    return nc == jpno::NC_NATIVE ? "Online Battle + rollback" : nc == jpno::NC_ROLLBACK ? "Rollback, start-up link" : nc == jpno::NC_DELAY ? "Delay (the game's own)" : "Off";
+    return nc == jpno::NC_NATIVE ? "Rollback" : nc == jpno::NC_ROLLBACK ? "Rollback by IP" : nc == jpno::NC_DELAY ? "Delay (PS3 netcode)" : "Off";
 }
 
 class Settings {
@@ -113,7 +114,7 @@ public:
         m = jpm::Menu(); m.be = be; m.io = io;
         tab = tab0; sel = 0; top = 0; msg.clear(); msg_err = false; loaded = false;
         for (int i = 0; i < kExtras; i++) { ex[i] = ex0[i] = dflt(i); ex_line[i] = false; }
-        if (!be) { msg = "Read only (JSP_PORT_MENU_EDIT=0): the settings window changes these."; return; }
+        if (!be) { msg = "Read only: change these in the settings window."; return; }
         m.enter_online();
         msg = m.msg; msg_err = m.msg_err;
         if (io) {
@@ -202,7 +203,7 @@ public:
             return v.empty() ? std::string("(not set)") : v;
         }
         case jpno::R_NETCODE: return netcode_value(m.nc);
-        case jpno::R_CONN: return m.rb.repsn ? "re-psn room" : "Direct IP";
+        case jpno::R_CONN: return m.rb.repsn ? "Server room" : "Direct IP";
         case jpno::R_ROLE: return m.rb.repsn ? (m.rb.host ? "Host (create a room)" : "Join (oldest room)") : (m.rb.host ? "Host (others join you)" : "Join (a host's address)");
         case jpno::R_PORT: return m.rb.port;
         case jpno::R_JOIN: return m.rb.join.empty() ? std::string("(not set)") : m.rb.join;
@@ -282,8 +283,8 @@ public:
     static const char* restore_text(int t)
     {
         return t == ST_CONNECTION ? "Relay if direct fails goes Off. Your server, online name and netcode stay."
-             : t == ST_NETCODE ? "Ping counter On, netcode badge Off, the start-up link back to hosting. Room mode, the netcode choice, Direct IP address and port stay."
-             : t == ST_DISCORD ? "Discord Rich Presence as installed, Join from Discord On, Recent opponents Off."
+             : t == ST_NETCODE ? "Ping counter On, rollback stats Off. Your netcode and room mode stay."
+             : t == ST_DISCORD ? "Discord status as installed, Join from Discord On."
              : "Nothing to restore here.";
     }
     void restore(int t)

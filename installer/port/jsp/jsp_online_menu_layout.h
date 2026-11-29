@@ -119,6 +119,8 @@ inline Para tile(int k)
 // the art window: the right 42 % of the tile, fading in over its first 40 % (r3.py tile)
 inline Para tile_art(const Para& t) { return Para{ t.x + float(int(t.w * 0.58f)), t.y + 3, float(int(t.w * 0.42f)) - 4, t.h - 6 }; }
 inline constexpr float kTileNameX = 56, kTileNameBase = 72, kTileName = 44, kTileSubX = 48, kTileSubBase = 128, kTileSubCap = 22;
+inline constexpr float kTileSubW = 0.58f * kTileW - kTileSubX - 48;   // FIX (text review): the subtitle ends where the tile's art begins (about 22 characters)
+inline constexpr float kStatusTextMax = 500;                          // FIX (text review): the status plate's text, clear of R1 (hub 538, Rooms page 506)
 
 // ---- the hub's panels ----------------------------------------------------------------------------------------------------------------
 inline Para recent_plate() { return Para{ 1232, kTop, kW - kM - 1232, kBot - kTop }; }

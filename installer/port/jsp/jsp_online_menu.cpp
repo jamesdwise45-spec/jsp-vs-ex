@@ -55,6 +55,7 @@
 #include "jsp_online_menu_gate.h"
 #include "jsp_online_roomdata.h"
 #include "jsp_online_recent.h"
+#include "jsp_version_line.h"   // FIX (text review): jpv::parse_version_txt / valid_version, as the main menu's version line reads release.txt
 
 extern "C" const char* ppu_vfs_root;                       // ppu_fs.cpp: the folder holding PS3_GAME
 extern "C" int jsp_setting_get(const char* key, char* out, int n);   // jsp_settings.cpp
@@ -328,6 +329,24 @@ void start_worker()
 }
 
 // ---- data -------------------------------------------------------------------------------------------------------------------------
+// this game's version as the main menu's version line reads it: JSP_PORT_VERSION, then release.txt beside the exe or in its parent folder;
+// "" for a local build (jsp_port_menu.cpp load_version_line, jsp_net_game.cpp own_release)
+std::string own_release()
+{
+    const std::string e = setting("JSP_PORT_VERSION");
+    if (!e.empty() && jpv::valid_version(e)) return e;
+    std::string dir = exe_dir();
+    for (int i = 0; i < 2 && !dir.empty(); i++) {
+        std::string t;
+        if (FILE* f = std::fopen((dir + "\\release.txt").c_str(), "rb")) { char b[256]; t.assign(b, std::fread(b, 1, sizeof b, f)); std::fclose(f); }
+        const std::string v = jpv::parse_version_txt(t);
+        if (!v.empty()) return v;
+        const size_t sl = dir.find_last_of("\\/");
+        if (sl == std::string::npos) break;
+        dir.resize(sl);
+    }
+    return "";
+}
 // the Recent opponents file: beside play_settings.txt
 std::string recent_path()
 {
@@ -378,8 +397,8 @@ void read_base()
     s.one_ok = jsp1::switch_on(setting(jsp1::kSwitchKey).c_str()) && (!jsp_native_1v1_on || jsp_native_1v1_on());
     s.rollback = jpno::flag_on(std::getenv(jpno::kKeyOn));
     s.discord_app = jsp_discord_app_state ? jsp_discord_app_state() : 1;   // FIX (test14 logs): the Discord row as the presence sees it
-    s.version = setting("JSP_PORT_VERSION");
-    s.version = s.version.empty() ? std::string("J-Stars Victory VS+") : "J-Stars Victory VS+  " + s.version;
+    s.release = own_release();   // FIX (text review): the version the main menu shows; it was only JSP_PORT_VERSION, empty in the real game
+    s.version = s.release.empty() ? std::string("J-Stars Victory VS+") : "J-Stars Victory VS+  " + s.release;
     s.recent_on = jorc::enabled(setting("JSP_ONLINE_RECENT").c_str());
     if (s.recent_on) {   // the local file beside play_settings.txt (opt-in), read once per open
         jorc::RecentStore st;
@@ -435,6 +454,31 @@ void give_up_join(const char* why)
     S.gate.join_set(0);
     if (room && jsp_discord_join_done) { jsp_discord_join_done(0); OLOG("join target of room %llu given up: %s\n", (unsigned long long)room, why); }
 }
+// FIX (text review item 1; test14 tester logs: every hand-off was stopped by a press): before the hub closes for a hand-off it says for
+// kNoticeMs that the game's menus are opened for the player. Pad thread only. Circle meanwhile cancels it; other input is ignored.
+constexpr uint64_t kNoticeMs = 1200;
+struct Notice { bool on = false; jomb::Action a; uint64_t at = 0; uint16_t prev = 0xFFFF; };
+Notice g_notice;
+const char* notice_text(jomb::Go g)
+{
+    return g == jomb::Go::Ranked ? "Opening Rank Match for you. Please wait; Circle stops it."
+         : g == jomb::Go::JoinRoom ? "Joining the room for you. Please wait; Circle stops it."
+         : "Opening Friendly Match for you. Please wait; Circle stops it.";
+}
+void notice_start(const jomb::Action& a)
+{
+    g_notice.on = true; g_notice.a = a; g_notice.at = now_ms() + kNoticeMs; g_notice.prev = 0xFFFF;
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_flow.notice(notice_text(a.go));
+}
+// the notice was dropped (Circle, or the page closed for another reason): the join target of a Join goes too
+void notice_cancel(const char* why)
+{
+    if (!g_notice.on) return;
+    g_notice.on = false;
+    OLOG("hand-off %s cancelled: %s\n", jomb::go_text(g_notice.a.go), why);
+    if (g_notice.a.go == jomb::Go::JoinRoom) give_up_join(why);
+}
 void run(const jomb::Action& a)
 {
     using jomb::Go;
@@ -463,17 +507,22 @@ void run(const jomb::Action& a)
             else if (jomb::write_room_mode(g_io, a.mode, err)) OLOG("create: room mode %s saved\n", mt);
             else OLOG("create: room mode %s NOT saved: %s\n", mt, err.c_str());
         }
-        close_page("hand-off");
-        const char* sc = jomb::nav_script(a.go);
-        const int ok = sc && jsp_native_nav_start ? jsp_native_nav_start(sc) : 0;
-        OLOG("hand-off %s: %s (%s)\n", jomb::go_text(a.go), ok ? sc : "the menus are not driven (no autopilot in this build, one is running, or the menu watch is off): pick it by hand", a.why.c_str());
-        if (a.go == Go::JoinRoom) {
-            if (ok) S.gate.join_driving();
-            else give_up_join("the hand-off did not start");   // never leave the game's own search pointed at one room
-        }
+        // FIX (text review / test14 tester logs): first a short notice on the page that the game's menus will be driven, then the drive
+        notice_start(a);
         break;
     }
     default: break;
+    }
+}
+void finish_handoff(const jomb::Action& a)
+{
+    close_page("hand-off");
+    const char* sc = jomb::nav_script(a.go);
+    const int ok = sc && jsp_native_nav_start ? jsp_native_nav_start(sc) : 0;
+    OLOG("hand-off %s: %s (%s)\n", jomb::go_text(a.go), ok ? sc : "the menus are not driven (no autopilot in this build, one is running, or the menu watch is off): pick it by hand", a.why.c_str());
+    if (a.go == jomb::Go::JoinRoom) {
+        if (ok) S.gate.join_driving();
+        else give_up_join("the hand-off did not start");   // never leave the game's own search pointed at one room
     }
 }
 
@@ -519,6 +568,7 @@ void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     if (S.exiting.load(std::memory_order_acquire)) { if (g_prev_pad) g_prev_pad(port, b, lx, ly); return; }   // the process is ending
     const uint64_t now = now_ms();
     if (!S.open.load(std::memory_order_acquire)) {   // no page: no lock
+        if (port == 0 && g_notice.on) notice_cancel("the page closed");
         pad_closed(port, b, lx, ly, now);
         if (g_prev_pad) g_prev_pad(port, b, lx, ly);
         return;
@@ -531,6 +581,31 @@ void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         const bool nav = jsp_native_nav_busy && jsp_native_nav_busy();
         const bool list = jsp_main_list_open() != 0;
         g_stick = jomb::stick_buttons(sx, sy, g_stick);
+        if (g_notice.on) {   // FIX (text review): the hand-off notice is up: Circle cancels, the time runs out into the drive, nothing else counts
+            const uint16_t edge = uint16_t(raw & ~g_notice.prev);
+            g_notice.prev = raw;
+            if (edge & jomb::B_CIRCLE) {
+                notice_cancel("Circle on the notice");
+                std::lock_guard<std::mutex> lk(g_mu);
+                g_flow.notice("Stopped. Nothing was opened.");
+                g_flow.prev = 0xFFFF;   // the Circle that cancelled is no Back on the page
+            } else if (now >= g_notice.at) {
+                g_notice.on = false;
+                finish_handoff(g_notice.a);
+            } else if (!list) {
+                notice_cancel("the main menu went away under the hub");
+            }
+            if (g_notice.on || S.open.load()) {   // the notice (or the stopped line) on the page
+                std::lock_guard<std::mutex> lk(g_mu);
+                if (g_flow.open) {
+                    jomb::PageView v = g_flow.view(0, 0);
+                    std::string k = v.key();
+                    if (k != S.view_key) { S.view = std::move(v); S.view_key = std::move(k); kick(); }
+                }
+            }
+            if (g_prev_pad) g_prev_pad(port, b, lx, ly);
+            return;
+        }
         std::vector<jomb::Action> acts;
         {
             std::lock_guard<std::mutex> lk(g_mu);

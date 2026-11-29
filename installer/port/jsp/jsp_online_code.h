@@ -81,9 +81,9 @@ inline const char* kind_text(Kind k)
 {
     switch (k) {
     case Kind::Room: return "a room code";
-    case Kind::ServerInvite: return "a private room code of the server";
+    case Kind::ServerInvite: return "a server invite code";
     case Kind::Empty: return "type the code";
-    case Kind::BadChar: return "a code has only digits and letters (no U)";
+    case Kind::BadChar: return "Codes use letters and digits only.";
     case Kind::BadLength: return "a room code has 9 characters";
     case Kind::Typo: return "that code has a typo: check it with the host";
     case Kind::NewerFormat: return "that code is from a newer version of the game";

@@ -281,7 +281,7 @@ static bool has(const std::vector<Action>& a, Go g, uint64_t room = 0) { for (co
 static void test_flow_hub()
 {
     uint64_t now = 10000;
-    Flow f; FakeBackend be; FakeIO io; f.be = &be; f.io = &io;
+    Flow f; f.code_on = true; FakeBackend be; FakeIO io; f.be = &be; f.io = &io;
     f.update(snap_with(rooms_r3(), now));
     // a page that is not open ignores everything (the switch-off identity of the glue is checked in test_gate: nothing installs, and the
     // filter's closed path passes every report unchanged until a page was open)
@@ -343,7 +343,7 @@ static void test_flow_hub()
 static void test_flow_quick()
 {
     uint64_t now = 50000;
-    Flow f;
+    Flow f; f.code_on = true;
     // no data yet: Finding a room; then the server's error: Can't reach re-psn; Try again; Online Settings
     jor::RoomList L; L.requested(now);
     f.update(snap_with(L, now)); f.open_hub(now); f.feed(0, now);
@@ -355,7 +355,7 @@ static void test_flow_quick()
     CHECK(f.dlg == D_LOADING);
     s.now = now + kQuickErrorMs; f.update(s); now = s.now;
     CHECK(f.dlg == D_ERROR && f.dlg_btn == 0);
-    { const PageView v = f.view(1920, 1080); CHECK(v.dlg.buttons.size() == 2 && v.dlg.buttons[0] == "Try again" && v.dlg.line1.find("no answer") != std::string::npos); }
+    { const PageView v = f.view(1920, 1080); CHECK(v.dlg.buttons.size() == 2 && v.dlg.buttons[0] == "Try Again" && v.dlg.line1.find("No answer") != std::string::npos); }
     press(f, B_CROSS, now); CHECK(f.dlg == D_LOADING);   // Try again (the default): the old error is not believed before the new request
     s.list = L; s.now = now; f.update(s); CHECK(f.dlg == D_LOADING);
     s.now = now + kQuickErrorMs; f.update(s); CHECK(f.dlg == D_ERROR);
@@ -398,14 +398,25 @@ static void test_flow_quick()
         jor::RoomList E(c2); E.requested(0); E.failed("no answer from the server");
         CHECK(quick_play(snap_with(E, 0), 0, kQuickFallbackMs, &pick) == QP::Error);
     }
+    {   // FIX (text review): Join with Code greyed ("Coming later") by default; the hub's player text has no server jargon and no switch names
+        uint64_t t0 = 70000; Flow h; h.update(snap_with(rooms_r3(t0), t0)); h.open_hub(t0); h.feed(0, t0);
+        PageView v = h.view(1920, 1080);
+        CHECK(v.tiles.size() == 4 && v.tiles[2].off && v.tiles[2].sub == "Coming later." && v.tiles[1].name == "Rank Match" && !v.tiles[0].off);
+        for (const TileV& tv : v.tiles) CHECK(tv.sub.size() <= 22);
+        CHECK(v.status.find("re-psn") == std::string::npos && v.status.find("rooms open") != std::string::npos && v.badge == "Rollback On");
+        press(h, B_DOWN, t0); press(h, B_CROSS, t0); CHECK(h.screen == S_HUB && h.msg == "Room codes are coming later." && h.take().empty());
+        press(h, B_R1, t0); v = h.view(1920, 1080);
+        CHECK(v.tiles.size() == 2 && v.tiles[1].name == "All Rooms" && v.tiles[0].sub.size() <= 22 && v.tiles[1].sub.size() <= 22);
+        for (const char* p : { "re-psn", "JSP_" }) CHECK(v.help.find(p) == std::string::npos && v.state_line1.find(p) == std::string::npos);
+    }
 }
 
 static void test_flow_rooms()
 {
     uint64_t now = 90000;
-    Flow f; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
+    Flow f; f.code_on = true; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
     press(f, B_R1, now); CHECK(f.hub_tab == HT_ROOMS && f.zone == Z_MAIN);
-    { const PageView v = f.view(1920, 1080); CHECK(v.rooms.size() == 4 && v.room_sel == 0 && v.rooms[0].name == "Hokage Dojo" && v.rooms_foot == "2 more in All rooms" && v.tiles.size() == 2); }
+    { const PageView v = f.view(1920, 1080); CHECK(v.rooms.size() == 4 && v.room_sel == 0 && v.rooms[0].name == "Hokage Dojo" && v.rooms_foot == "2 more in All Rooms" && v.tiles.size() == 2); }
     press(f, B_DOWN, now); press(f, B_CROSS, now); CHECK(has(acts(f), Go::JoinRoom, 5));
     press(f, B_TRIANGLE, now); CHECK(has(acts(f), Go::Refresh));
     press(f, B_SQUARE, now); CHECK(has(acts(f), Go::Create));
@@ -429,7 +440,7 @@ static void test_flow_rooms()
     e.update(snap_with(L, now)); e.open_hub(now); e.feed(0, now);
     press(e, B_R1, now); CHECK(e.zone == Z_SIDE && e.side == 0);   // no room: the Create tile has the focus
     press(e, B_DOWN, now); press(e, B_CROSS, now); CHECK(e.screen == S_ROOMS);
-    { const PageView v = e.view(1920, 1080); CHECK(v.rooms.empty() && v.state_title == "No open rooms yet" && v.empty_focus == 0); }
+    { const PageView v = e.view(1920, 1080); CHECK(v.rooms.empty() && v.state_title == "No open rooms" && v.empty_focus == 0); }
     e.take();
     press(e, B_CROSS, now); CHECK(has(acts(e), Go::Create));
     press(e, B_DOWN, now); press(e, B_CROSS, now); CHECK(has(acts(e), Go::Refresh));
@@ -439,7 +450,7 @@ static void test_flow_code()
 {
     uint64_t now = 120000;
     const std::string server = "repsn.example.net";
-    Flow f; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
+    Flow f; f.code_on = true; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
     press(f, B_DOWN, now); press(f, B_CROSS, now); CHECK(f.screen == S_CODE && f.code.empty());
     const std::string code = jocode::encode(server, 4, "Kurosaki_88");
     CHECK(code.size() == 9);
@@ -454,7 +465,7 @@ static void test_flow_code()
     press(f, B_CROSS, now); CHECK(has(acts(f), Go::JoinRoom, 4));
     // a stale code: room 4 belongs to someone else now
     uint64_t room = 0; std::string why;
-    CHECK(code_decision(jocode::encode(server, 4, "someone_else"), server, rooms_r3(), &room, &why) == Go::None && why.find("someone else") != std::string::npos);
+    CHECK(code_decision(jocode::encode(server, 4, "someone_else"), server, rooms_r3(), &room, &why) == Go::None && why.find("out of date") != std::string::npos);
     CHECK(code_decision("ABCD-EFGH", server, rooms_r3(), &room, &why) == Go::None && why.find("invite") != std::string::npos);
     CHECK(code_decision(code.substr(0, 8), server, rooms_r3(), &room, &why) == Go::None && !why.empty());
     press(f, B_SQUARE, now); CHECK(f.code.size() == 8);
@@ -475,7 +486,7 @@ static void test_settings()
         FakeBackend b1, b2; FakeIO i1, i2;
         i1.text = i2.text = "RES_SCALE=2\nJSP_ROLLBACK=0\n";
         const std::string want = old_page(b1, i1, steps);
-        Flow f; f.be = &b2; f.io = &i2; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
+        Flow f; f.code_on = true; f.be = &b2; f.io = &i2; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
         press(f, B_L1, now); CHECK(f.screen == S_SETTINGS);
         press(f, B_R1, now); CHECK(f.set.tab == ST_NETCODE && f.set.row() == jpno::R_NETCODE);
         for (int i = 0; i < steps; i++) press(f, B_RIGHT, now);
@@ -486,7 +497,7 @@ static void test_settings()
     }
     // a working copy that cannot be saved: the page stays, the dialog offers Stay (default) or Leave without saving
     FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\nJSP_ROLLBACK_JOIN=1.2.3\n";
-    Flow f; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
+    Flow f; f.code_on = true; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
     press(f, B_L1, now); press(f, B_R1, now);
     CHECKF(f.set.m.nc == jpno::NC_ROLLBACK && !f.set.m.rb.host, "nc %d host %d net_on %d saved %d msg %s", f.set.m.nc, int(f.set.m.rb.host), int(f.set.m.net_on), f.set.m.nc_saved, f.set.m.msg.c_str());
     { const std::vector<int> r = f.set.rows(ST_NETCODE); CHECK(r.size() == 8 && r[0] == jpno::R_NETCODE && r[3] == jpno::R_JOIN && r[4] == SR_MODE && r[5] == SR_PING && r[7] == SR_RESTORE); }
@@ -500,7 +511,7 @@ static void test_settings()
     CHECK(f.screen == S_HUB && io.saves == 0 && be.begins == begins + 1);   // Leave without saving: nothing written, the backend read again
     // the switches: Ping (default on), Badge (default off); Restore asks first (Cancel is the default)
     FakeBackend b3; b3.m = 0; FakeIO i3; i3.text = "JSP_ROLLBACK=1\n";
-    Flow g; g.be = &b3; g.io = &i3; g.update(snap_with(rooms_r3(), now)); g.open_hub(now); g.feed(0, now);
+    Flow g; g.code_on = true; g.be = &b3; g.io = &i3; g.update(snap_with(rooms_r3(), now)); g.open_hub(now); g.feed(0, now);
     press(g, B_L1, now); press(g, B_R1, now);
     CHECK(g.set.m.nc == jpno::NC_ROLLBACK);
     while (g.set.row() != SR_BADGE) press(g, B_DOWN, now);
@@ -601,7 +612,7 @@ static void test_discord_row()
     uint64_t now = 300000;
     {   // PC b of the test14 logs: a kept repsn.ini, so no JSP_DISCORD_APP_ID; the build ships online-service.ini with an application
         FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\n";
-        Flow f; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 2; f.update(s); f.open_hub(now); f.feed(0, now);
+        Flow f; f.code_on = true; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 2; f.update(s); f.open_hub(now); f.feed(0, now);
         to_row(f, now);
         CHECK(f.set.value(SR_DISCORD) == "Off");   // was "On" while every start logged "Rich Presence off"
         press(f, B_CROSS, now); CHECK(f.set.value(SR_DISCORD) == "On");
@@ -614,13 +625,13 @@ static void test_discord_row()
     }
     {   // JSP_DISCORD_APP_ID set (a fresh install's "Use <service>" click): no line reads On, and leaving writes nothing (as before)
         FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\nJSP_DISCORD_APP_ID=1573573702514384977\n";
-        Flow f; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 1; f.update(s); f.open_hub(now); f.feed(0, now);
+        Flow f; f.code_on = true; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 1; f.update(s); f.open_hub(now); f.feed(0, now);
         to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "On");
         press(f, B_CIRCLE, now); CHECK(io.saves == 0 && io.text.find("JSP_DISCORD=") == std::string::npos);
     }
     {   // no application anywhere: Off even with JSP_DISCORD=1
         FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_DISCORD=1\n";
-        Flow f; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 0; f.update(s); f.open_hub(now); f.feed(0, now);
+        Flow f; f.code_on = true; f.be = &be; f.io = &io; Snap s = snap_with(rooms_r3(), now); s.discord_app = 0; f.update(s); f.open_hub(now); f.feed(0, now);
         to_row(f, now); CHECK(f.set.value(SR_DISCORD) == "Off");
         press(f, B_CIRCLE, now);
     }
@@ -630,20 +641,20 @@ static void test_room_mode()
     uint64_t now = 300000;
     // the chips follow the setting: offer 2 -> 2 VS 2 gold; offer 1 -> 1 VS 1 gold
     for (int offer = 1; offer <= 2; offer++) {
-        Flow f; FakeBackend be; FakeIO io; f.be = &be; f.io = &io;
+        Flow f; f.code_on = true; FakeBackend be; FakeIO io; f.be = &be; f.io = &io;
         Snap s = snap_with(rooms_r3(), now); s.offer_mode = offer; f.update(s); f.open_hub(now); f.feed(0, now);
         press(f, B_R1, now); press(f, B_LEFT, now); CHECK(f.zone == Z_SIDE && f.side == 0 && f.create_mode == offer);
         const PageView v = f.view(1920, 1080);
-        CHECK(chip_kind(v, "1 VS 1") == (offer == 1 ? 0 : 1) && chip_kind(v, "2 VS 2") == (offer == 1 ? 1 : 0) && chip_kind(v, "3 VS 3  LATER") == 2);
-        CHECKF(v.help.find("1 vs 1 is new: the other player's game confirms it first") != std::string::npos, "help: %s", v.help.c_str());
+        CHECK(chip_kind(v, "1 VS 1") == (offer == 1 ? 0 : 1) && chip_kind(v, "2 VS 2") == (offer == 1 ? 1 : 0));
+        CHECKF(v.help.find("the joiner's game must agree") != std::string::npos, "help: %s", v.help.c_str());
     }
     // Left / Right switches the chip, Cross creates with it; the glue's write: the key in the file and set live
     {
-        Flow f; FakeBackend be; FakeIO io; io.text = "RES_SCALE=2\n"; f.be = &be; f.io = &io;
+        Flow f; f.code_on = true; FakeBackend be; FakeIO io; io.text = "RES_SCALE=2\n"; f.be = &be; f.io = &io;
         f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
         press(f, B_R1, now); press(f, B_LEFT, now); CHECK(f.create_mode == 2);
         press(f, B_RIGHT, now); CHECK(f.create_mode == 1 && f.zone == Z_SIDE && f.side == 0);   // Right switches, it does not leave the tile
-        { const PageView v = f.view(1920, 1080); CHECK(chip_kind(v, "1 VS 1") == 0 && chip_kind(v, "2 VS 2") == 1 && v.help.find("1 vs 1 is new") != std::string::npos); }
+        { const PageView v = f.view(1920, 1080); CHECK(chip_kind(v, "1 VS 1") == 0 && chip_kind(v, "2 VS 2") == 1 && v.help.find("the joiner's game must agree") != std::string::npos); }
         f.take();
         press(f, B_CROSS, now);
         const auto a = acts(f); CHECK(a.size() == 1 && a[0].go == Go::Create && a[0].mode == 1);
@@ -657,8 +668,8 @@ static void test_room_mode()
         // the Netcode tab shows the same key, and the hub follows what it saves
         press(f, B_R1, now); CHECK(f.screen == S_SETTINGS); press(f, B_R1, now); CHECK(f.set.tab == ST_NETCODE);
         while (f.set.row() != SR_MODE) press(f, B_DOWN, now);
-        CHECK(f.set.value(SR_MODE) == "2 vs 2" && f.set.label(SR_MODE) == "Room mode"); { const PageView v = f.view(1920, 1080); CHECK(v.help.find("1 vs 1 is new") != std::string::npos); }
-        press(f, B_RIGHT, now); CHECK(f.set.value(SR_MODE) == "1 vs 1" && f.set.msg.find("1 vs 1 is new") != std::string::npos);
+        CHECK(f.set.value(SR_MODE) == "2 vs 2" && f.set.label(SR_MODE) == "Room mode"); { const PageView v = f.view(1920, 1080); CHECK(v.help.find("the joiner's game must agree") != std::string::npos); }
+        press(f, B_RIGHT, now); CHECK(f.set.value(SR_MODE) == "1 vs 1" && f.set.msg.find("the joiner's game must agree") != std::string::npos);
         press(f, B_CIRCLE, now);
         CHECKF(io.text == "RES_SCALE=2\nJSP_ONLINE_MODE=1v1\n", "%s", io.text.c_str());
         CHECK(io.lives.back() == "JSP_ONLINE_MODE=1v1" && f.screen == S_HUB && f.create_mode == 1);
@@ -667,24 +678,24 @@ static void test_room_mode()
     }
     // a file that says 1v1 opens the row at 1 vs 1 (the reader's rule: "1v1" or "1")
     {
-        Flow f; FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ONLINE_MODE=1\n"; f.be = &be; f.io = &io;
+        Flow f; f.code_on = true; FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ONLINE_MODE=1\n"; f.be = &be; f.io = &io;
         f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
         press(f, B_L1, now); press(f, B_R1, now); CHECK(f.set.value(SR_MODE) == "1 vs 1");
     }
     // JSP_ONLINE_1V1=0: 1 vs 1 greyed, Left / Right refused with the reason, Create stays 2 vs 2, the row cannot be switched
     {
-        Flow f; FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ONLINE_MODE=1v1\n"; f.be = &be; f.io = &io;
+        Flow f; f.code_on = true; FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ONLINE_MODE=1v1\n"; f.be = &be; f.io = &io;
         Snap s = snap_with(rooms_r3(), now); s.offer_mode = 1; s.one_ok = false; f.update(s); f.open_hub(now); f.feed(0, now);
         CHECK(f.create_mode == 2);
         press(f, B_R1, now); press(f, B_LEFT, now);
         { const PageView v = f.view(1920, 1080); CHECK(chip_kind(v, "1 VS 1") == 2 && chip_kind(v, "2 VS 2") == 0);
-          CHECKF(v.help.find("1 vs 1 is off on this PC") != std::string::npos, "help: %s", v.help.c_str()); }
-        press(f, B_RIGHT, now); CHECK(f.create_mode == 2 && f.msg.find("1 vs 1 is off on this PC") != std::string::npos);
+          CHECKF(v.help.find("1 vs 1 is switched off on this PC") != std::string::npos, "help: %s", v.help.c_str()); }
+        press(f, B_RIGHT, now); CHECK(f.create_mode == 2 && f.msg.find("1 vs 1 is switched off on this PC") != std::string::npos);
         f.take(); press(f, B_CROSS, now); { const auto a = acts(f); CHECK(a.size() == 1 && a[0].mode == 2); }
         press(f, B_R1, now); press(f, B_R1, now); CHECK(f.set.tab == ST_NETCODE);
         while (f.set.row() != SR_MODE) press(f, B_DOWN, now);
         CHECK(f.set.value(SR_MODE).find("1 vs 1 off") != std::string::npos);
-        press(f, B_RIGHT, now); CHECK(f.set.msg.find("1 vs 1 is off on this PC") != std::string::npos && !f.set.extras_edited());
+        press(f, B_RIGHT, now); CHECK(f.set.msg.find("1 vs 1 is switched off on this PC") != std::string::npos && !f.set.extras_edited());
         press(f, B_CIRCLE, now); CHECK(io.saves == 0 && io.lives.empty() && f.create_mode == 2);
     }
     // the reader rules match lane K's
@@ -823,23 +834,23 @@ static void test_review_flow()
     // Quick Play started at the pad's clock while the last snap is older (in-game run t14-menub-1): it waits, the no-room dialog does not
     // come at once from a wrapped-round difference
     {
-        Flow f; jor::RoomList L2; L2.requested(now); Snap s0 = snap_with(L2, now - 500); f.update(s0); f.open_hub(now); f.feed(0, now);
+        Flow f; f.code_on = true; jor::RoomList L2; L2.requested(now); Snap s0 = snap_with(L2, now - 500); f.update(s0); f.open_hub(now); f.feed(0, now);
         f.feed(B_CROSS, now);   // feed's clock is ahead of f.snap.now
         CHECK(f.dlg == D_LOADING && !has(acts(f), Go::Create));
         Snap s1 = f.snap; s1.now = now + kQuickWaitMs - 1; f.update(s1); CHECK(f.dlg == D_LOADING);
         s1.now = now + kQuickWaitMs; f.update(s1); CHECK(f.dlg == D_NOROOM);
         CHECK(ms_since(5, 10) == 0 && ms_since(10, 5) == 5);
-        Flow g; g.update(snap_with(rooms_r3(now), now - 2000)); g.open_hub(now); g.feed(0, now + 1000);   // input at a later clock than the snap
+        Flow g; g.code_on = true; g.update(snap_with(rooms_r3(now), now - 2000)); g.open_hub(now); g.feed(0, now + 1000);   // input at a later clock than the snap
         Snap s2 = g.snap; g.update(s2); CHECK(!has(acts(g), Go::Leave));                                       // no wrapped idle
     }
     // idle leave on every screen and dialog but Quick Play's own wait
     {
-        Flow f; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);
+        Flow f; f.code_on = true; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);
         press(f, B_DOWN, now); press(f, B_CROSS, now); CHECK(f.screen == S_CODE);
         Snap s = f.snap; s.now = now + kIdleLeaveMs; f.update(s); CHECK(has(acts(f), Go::Leave));
     }
     {
-        Flow f; jor::RoomList L2; L2.requested(now); f.update(snap_with(L2, now)); f.open_hub(now); f.feed(0, now);
+        Flow f; f.code_on = true; jor::RoomList L2; L2.requested(now); f.update(snap_with(L2, now)); f.open_hub(now); f.feed(0, now);
         press(f, B_CROSS, now); CHECK(f.dlg == D_LOADING);
         Snap s = f.snap; s.now = f.dlg_since + kQuickWaitMs - 1; f.update(s); CHECK(!has(acts(f), Go::Leave) && f.dlg == D_LOADING);
         s.now = f.dlg_since + kQuickWaitMs; f.update(s); CHECK(f.dlg == D_NOROOM);   // no input since: the no-room dialog
@@ -847,7 +858,7 @@ static void test_review_flow()
     }
     {   // Settings: saved as on Circle, then the hub closes; from Port Settings it goes back there
         FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\n";
-        Flow f; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);
+        Flow f; f.code_on = true; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);
         press(f, B_L1, now); press(f, B_R1, now);
         while (f.set.row() != SR_BADGE) press(f, B_DOWN, now);
         press(f, B_RIGHT, now); CHECK(io.saves == 0);
@@ -874,13 +885,13 @@ static void test_review_flow()
     // Restore defaults on Netcode keeps the Direct IP address and the port, and says so
     {
         FakeBackend be; be.m = 0; FakeIO io; io.text = "JSP_ROLLBACK=1\nJSP_ROLLBACK_JOIN=10.0.0.5:7000\nJSP_ROLLBACK_LISTEN=7100\n";
-        Flow f; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);
+        Flow f; f.code_on = true; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(now), now)); f.open_hub(now); f.feed(0, now);
         press(f, B_L1, now); press(f, B_R1, now);
         const std::string join = f.set.m.rb.join, port = f.set.m.rb.port;
         CHECK(join == "10.0.0.5:7000");
         f.set.restore(ST_NETCODE);
         CHECK(f.set.m.rb.join == join && f.set.m.rb.port == port);
-        CHECK(std::string(Settings::restore_text(ST_NETCODE)).find("Direct IP address and port stay") != std::string::npos);
+        CHECK(std::string(Settings::restore_text(ST_NETCODE)).find("Your netcode and room mode stay") != std::string::npos);
     }
     // Join with Code for a room that is not in the list: the server is asked, and its answer decides
     {
@@ -896,7 +907,7 @@ static void test_review_flow()
         auto typed = [&](Flow& f, const std::string& code) { f.screen = S_CODE; f.code = code; f.code_pos = int(code.size()) - 1; };
         const std::string code = jocode::encode(server, 99, "Friend_1");
         {   // listed after the refresh, right host: joined
-            Flow f; f.update(snap_with(list_with(now - 5000, false, ""), now)); f.open_hub(now); f.feed(0, now);
+            Flow f; f.code_on = true; f.update(snap_with(list_with(now - 5000, false, ""), now)); f.open_hub(now); f.feed(0, now);
             typed(f, code); press(f, B_CROSS, now);
             std::vector<Action> a = acts(f); CHECK(has(a, Go::Refresh) && !has(a, Go::JoinRoom) && f.code_check);
             const uint64_t asked = f.code_check;
@@ -906,24 +917,24 @@ static void test_review_flow()
             CHECK(has(acts(f), Go::JoinRoom, 99) && !f.code_check);
         }
         {   // the server's answer has another host in room 99: refused
-            Flow f; f.update(snap_with(list_with(now - 5000, false, ""), now)); f.open_hub(now); f.feed(0, now);
+            Flow f; f.code_on = true; f.update(snap_with(list_with(now - 5000, false, ""), now)); f.open_hub(now); f.feed(0, now);
             typed(f, code); press(f, B_CROSS, now); acts(f);
             f.update(snap_with(list_with(now + 1000, true, "Someone_2"), now + 1000));
-            CHECK(!has(acts(f), Go::JoinRoom) && f.msg.find("someone else") != std::string::npos);
+            CHECK(!has(acts(f), Go::JoinRoom) && f.msg.find("out of date") != std::string::npos);
         }
         {   // not in the answer: refused; no answer at all: says so after 12 s
-            Flow f; f.update(snap_with(list_with(now - 5000, false, ""), now)); f.open_hub(now); f.feed(0, now);
+            Flow f; f.code_on = true; f.update(snap_with(list_with(now - 5000, false, ""), now)); f.open_hub(now); f.feed(0, now);
             typed(f, code); press(f, B_CROSS, now); acts(f);
             f.update(snap_with(list_with(now + 1000, false, ""), now + 1000));
             CHECK(!has(acts(f), Go::JoinRoom) && f.msg.find("not open") != std::string::npos);
-            Flow g; g.update(snap_with(list_with(now - 5000, false, ""), now)); g.open_hub(now); g.feed(0, now);
+            Flow g; g.code_on = true; g.update(snap_with(list_with(now - 5000, false, ""), now)); g.open_hub(now); g.feed(0, now);
             typed(g, code); press(g, B_CROSS, now); acts(g); CHECK(g.code_check);
             Snap s = snap_with(list_with(now - 5000, false, ""), g.code_check + kCodeCheckMs - 1); g.update(s); CHECK(g.code_check);
             s.now = g.code_check + kCodeCheckMs; g.update(s);
             CHECK(!has(acts(g), Go::JoinRoom) && g.msg.find("did not answer") != std::string::npos && !g.code_check);
         }
         {   // a close during the wait (a drive, the main list gone) or a new visit to the Code screen forgets the question
-            Flow g; g.update(snap_with(list_with(now - 5000, false, ""), now)); g.open_hub(now); g.feed(0, now);
+            Flow g; g.code_on = true; g.update(snap_with(list_with(now - 5000, false, ""), now)); g.open_hub(now); g.feed(0, now);
             typed(g, code); press(g, B_CROSS, now); acts(g); CHECK(g.code_check);
             g.close("test"); CHECK(!g.code_check);
             g.open_hub(now); g.feed(0, now); typed(g, code); press(g, B_CROSS, now); acts(g); CHECK(g.code_check);
@@ -931,7 +942,7 @@ static void test_review_flow()
             CHECK(g.screen == S_CODE && !g.code_check && g.code.empty());
         }
         {   // no room list in this build: joined unchecked, as before (the J step gives up safely on a gone room)
-            Flow f; Snap s0 = snap_with(list_with(now - 5000, false, ""), now); s0.list_on = false; f.update(s0); f.open_hub(now); f.feed(0, now);
+            Flow f; f.code_on = true; Snap s0 = snap_with(list_with(now - 5000, false, ""), now); s0.list_on = false; f.update(s0); f.open_hub(now); f.feed(0, now);
             typed(f, code); press(f, B_CROSS, now); CHECK(has(acts(f), Go::JoinRoom, 99));
         }
     }
@@ -972,7 +983,7 @@ static std::vector<std::pair<std::string, PageView>> screens(int W, int H)
     uint64_t now = 300000;
     FakeBackend* be = new FakeBackend(); FakeIO* io = new FakeIO(); io->text = "JSP_ROLLBACK=1\n";
     io->env["JSP_ROLLBACK"] = "1"; io->env["PS3_NET_ONLINE"] = "1";
-    Flow f; f.be = be; f.io = io;
+    Flow f; f.code_on = true; f.be = be; f.io = io;
     Snap s = snap_with(rooms_r3(now - 3000), now); s.recent_on = true;
     s.recent = { { "Kurosaki_88", "1 vs 1", "2 min ago" }, { "nathost", "2 vs 2", "today" }, { "SaiyanSoul", "1 vs 1", "yesterday" }, { "gintoki_fan", "2 vs 2", "2 days ago" } };
     f.update(s); f.open_hub(now); f.feed(0, now);
