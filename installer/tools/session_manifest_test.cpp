@@ -343,6 +343,26 @@ int main(int argc, char** argv)
             CHECK(r.p[0].host->state() == State::Failed && r.p[0].host->reason() == want && all_clean(r));
         }
     }
+    {   // FIX (test14 field): the cheat refusal names the option and the PC on both sides
+        CHECK(cheat_text(Where::Here, Id::UnlockAll).find("Unlock everything is on on this PC") == 0);
+        CHECK(cheat_text(Where::Other, Id::TrainInfStamina).find("the other player's PC has the Training infinite stamina option on") == 0);
+        CHECK(cheat_text(Where::Host, Id::Rollback).find("the host's PC has Unlock everything") == 0);
+        CHECK(cheat_text(Where::Here, Id::Rollback).find("a cheat or training option is on on this PC") == 0);
+        CHECK(cheat_label(Id::TrainNormalGain) && !cheat_label(Id::Rollback) && !cheat_label(Id::KoTarget));
+        // the host has Unlock everything on (the field case): its own propose is refused naming the field, its slot is the culprit,
+        // and after its Cancel the client ends Cancelled (its "host's PC" wording), not Failed
+        Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[0].rd.startup[(size_t)Id::UnlockAll] = 1;
+        r.p[0].host->begin(77, 3, 1, 0); r.join_all();
+        CHECK(r.p[0].host->propose(rb_values(), 0) == Reason::CheatActive);
+        CHECK(r.p[0].host->bad_id() == Id::UnlockAll && r.p[0].host->bad_peer() == r.p[0].host->host_slot());
+        r.p[0].host->cancel(Reason::CheatActive); r.pump();
+        CHECK(r.p[1].cl->state() == State::Cancelled && r.p[1].cl->reason() == Reason::CheatActive && !r.p[1].cl->applied());
+        // the client has it on: its own end is Failed with the field, the host's culprit is the client
+        Room r2(0x03); r2.make_host(); r2.make_client(1, r2.caps); r2.p[1].rd.startup[(size_t)Id::UnlockAll] = 1;
+        r2.p[0].host->begin(77, 3, 1, 0); r2.join_all(); r2.p[0].host->propose(rb_values(), 0); r2.pump();
+        CHECK(r2.p[1].cl->state() == State::Failed && r2.p[1].cl->bad_id() == Id::UnlockAll);
+        CHECK(r2.p[0].host->reason() == Reason::CheatActive && r2.p[0].host->bad_id() == Id::UnlockAll && r2.p[0].host->bad_peer() != r2.p[0].host->host_slot());
+    }
     {   // read-back mismatch (the real reader did not take the value)
         Room r(0x03); r.make_host(); r.make_client(1, r.caps); r.p[1].rd.lie_id = (int)Id::InputDelay;
         r.p[0].host->begin(77, 3, 1, 0); r.join_all(); r.p[0].host->propose(rb_values(), 0); r.pump();

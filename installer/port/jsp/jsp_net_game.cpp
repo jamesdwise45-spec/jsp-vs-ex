@@ -1789,7 +1789,10 @@ void pump_tick(uint64_t t)
                 log("propose refused", std::string(jpsm::explain(r)) + " (field " + jpsm::rule(bad).name + ")");
                 if (r != jpsm::Reason::NotReady || g.propose_tries >= 20) {   // only NotReady can change by waiting; every other refusal is deterministic: no retry
                     g.mh->cancel(r);   // the client gets a handshake Cancel with this reason and ends at once with its text
-                    pump_fail(std::string("host settings refused: ") + jpsm::explain(r));
+                    // FIX (test14 field): a cheat refusal names the option and the PC (jpsm::cheat_text)
+                    pump_fail(r == jpsm::Reason::CheatActive
+                                  ? jpsm::cheat_text(g.mh->bad_peer() == g.mh->host_slot() ? jpsm::Where::Here : jpsm::Where::Other, bad)
+                                  : std::string("host settings refused: ") + jpsm::explain(r));
                 }
             }
         }
@@ -1804,7 +1807,9 @@ void pump_tick(uint64_t t)
             } else g.mh->start(0);
         }
         if (jpsm::terminal(st) && st != jpsm::State::Ended)
-            pump_fail(std::string("match cancelled: ") + (g.mh->reason() == jpsm::Reason::HostCancelled && g_close_peer_left.load() ? "the other player left" : jpsm::explain(g.mh->reason())));
+            pump_fail(g.mh->reason() == jpsm::Reason::CheatActive   // FIX (test14 field): a client's Reject names its option
+                          ? jpsm::cheat_text(g.mh->bad_peer() == g.mh->host_slot() ? jpsm::Where::Here : jpsm::Where::Other, g.mh->bad_id())
+                          : std::string("match cancelled: ") + (g.mh->reason() == jpsm::Reason::HostCancelled && g_close_peer_left.load() ? "the other player left" : jpsm::explain(g.mh->reason())));
         if (st == jpsm::State::Started) g.m2_started = true;
         // ENHANCEMENT (same-link rematch): a re-armed host waiting for its client's Hello says which match it is at, so a client that is still behind follows
         // (jsp_net_match.h; the first match on a link sends nothing new)
@@ -1817,7 +1822,13 @@ void pump_tick(uint64_t t)
         g.mc->set_ack_flags(g_fight_drawn.load() ? jpsm::kAckFightDrawn : 0);   // ENHANCEMENT (test14): every client reports it; only a ranked host acts on it
         g.mc->tick(t);
         const jpsm::State st = g.mc->state();
-        if (jpsm::terminal(st) && st != jpsm::State::Ended) pump_fail(std::string("match cancelled: ") + jpsm::explain(g.mc->reason()) + " (field " + jpsm::rule(g.mc->bad_id()).name + ")");
+        // FIX (test14 field): a cheat refusal says which PC. A Cancel (State::Cancelled) is the host's and carries no field; this PC's own Reject
+        // (State::Failed) knows its field. A Cancel no longer names a field (it always said JSP_ROLLBACK, the default).
+        if (jpsm::terminal(st) && st != jpsm::State::Ended) {
+            const bool cancel = st == jpsm::State::Cancelled;
+            if (g.mc->reason() == jpsm::Reason::CheatActive) pump_fail(jpsm::cheat_text(cancel ? jpsm::Where::Host : jpsm::Where::Here, g.mc->bad_id()));
+            else pump_fail(std::string("match cancelled: ") + jpsm::explain(g.mc->reason()) + (cancel ? std::string() : std::string(" (field ") + jpsm::rule(g.mc->bad_id()).name + ")"));
+        }
         if (st == jpsm::State::Started) g.m2_started = true;
     }
 }

@@ -392,6 +392,7 @@ public:
     // process ends, because the process state is then unknown and the only honest advice is "restart the game".
     bool restore_failed() const { return restore_failed_; }
     uint8_t bad_peer() const { return bad_peer_; }
+    uint8_t host_slot() const { return slot_; }
     Id bad_id() const { return bad_id_; }
     uint32_t revision() const { return revision_; }
     uint8_t acks() const { return acks_; }

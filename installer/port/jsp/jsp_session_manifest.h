@@ -7,6 +7,7 @@
 #include "jsp_session_registry.h"
 #include "jsp_session_digest.h"
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace jpsm {
@@ -60,6 +61,30 @@ inline const char* explain(Reason r)
     case Reason::ReaderError: return "the game could not apply the settings (reader error)";
     }
     return "unknown";
+}
+
+// FIX (test14 field, "1 vs 1 can't be done"): a cheat refusal says which option and on which PC. The old line ("a cheat or training option
+// is on") named no option, and the client named JSP_ROLLBACK, its default field, because a host's Cancel carries only the reason.
+// Where: Here = this PC's own option (field known), Host = the host's Cancel (field unknown), Other = a client's Reject at the host (field known).
+enum class Where : uint8_t { Here, Host, Other };
+inline const char* cheat_label(Id id)
+{
+    switch (id) {
+    case Id::UnlockAll: return "Unlock everything";
+    case Id::TrainInfStamina: return "the Training infinite stamina option";
+    case Id::TrainNormalGain: return "the Training normal gauge gain option";
+    default: return nullptr;
+    }
+}
+inline std::string cheat_text(Where w, Id id)
+{
+    const char* l = cheat_label(id);
+    const std::string what = l ? std::string(l) : std::string("a cheat or training option");
+    switch (w) {
+    case Where::Here: return what + " is on on this PC: online matches need it off (close the game, untick it in the launcher, start again)";
+    case Where::Other: return "the other player's PC has " + what + " on: online matches need it off (they close the game, untick it in the launcher, start again)";
+    default: return "the host's PC has Unlock everything or a training cheat on: online matches need it off (the host closes the game, unticks it in the launcher, starts again)";
+    }
 }
 
 struct Manifest {
