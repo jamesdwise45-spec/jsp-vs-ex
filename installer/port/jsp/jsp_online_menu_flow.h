@@ -656,6 +656,16 @@ inline RoomV room_view(const jor::RoomEntry& e, int rtt)
 // ENHANCEMENT (test15, Rank Match on rollback): the Rank Match tile says what it plays. With ranked rollback on (owner rule 2026-11-28) it carries the
 // ROLLBACK chip; off, it says it uses the game's own netcode and has no chip. Ranked has no 3 vs 3, so no 3 vs 3 text ever says ROLLBACK.
 // Subtitles: 22 characters or fewer; help: one line of the help band (about 105).
+// FIX (test15 release review L5): the Quick Play tile keeps ROLLBACK, and its help says when the game's own room search (the fallback) gets it
+inline constexpr const char* kQuickHelpText = "Joins an open room on your version, or opens the game's room search (rollback needs the same version).";
+// FIX (test15 release review L6): Circle on the hand-off notice. A Create with a 1 VS 1 / 2 VS 2 chip has already saved the room mode (mode_saved:
+// 1 or 2), so the line says so instead of "nothing was opened" alone. The notice line holds about 70 characters.
+inline const char* stopped_text(int mode_saved)
+{
+    return mode_saved == 1 ? "Stopped. Room mode 1 VS 1 was saved; nothing was opened."
+         : mode_saved == 2 ? "Stopped. Room mode 2 VS 2 was saved; nothing was opened."
+         : "Stopped. Nothing was opened.";
+}
 inline const char* rank_sub(bool rb) { return rb ? "1 vs 1 and 2 vs 2." : "The game's netcode."; }
 inline const char* rank_help(bool rb)
 {
@@ -685,7 +695,7 @@ inline PageView Flow::view(int w, int h) const
         }
         v.status = status;
         if (hub_tab == HT_PLAY) {
-            const char* const k_tile_help[4] = { "Joins an open room on your version, or opens the game's own room search.", rank_help(snap.ranked_rb),
+            const char* const k_tile_help[4] = { kQuickHelpText, rank_help(snap.ranked_rb),
                                                          kCodeLaterText, "Play one friend by IP address (restart needed)." };
             const char* tile_help = tile == T_CODE && code_on ? "Type the code a friend sent you." : k_tile_help[tile & 3];
             v.help = zone == Z_TABS && tab_focus == HT_WATCH ? "Watching matches is coming later." : zone == Z_MAIN ? tile_help

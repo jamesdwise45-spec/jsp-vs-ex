@@ -486,12 +486,12 @@ void give_up_join(const char* why)
 // FIX (text review item 1; test14 tester logs: every hand-off was stopped by a press): before the hub closes for a hand-off it says for
 // kNoticeMs that the game's menus are opened for the player. Pad thread only. Circle meanwhile cancels it; other input is ignored.
 constexpr uint64_t kNoticeMs = 1200;
-struct Notice { bool on = false; jomb::Action a; uint64_t at = 0; uint16_t prev = 0xFFFF; };
+struct Notice { bool on = false; jomb::Action a; uint64_t at = 0; uint16_t prev = 0xFFFF; int mode_saved = 0; };   // mode_saved: release review L6
 Notice g_notice;
 void notice_start(const jomb::Action& a)
 {
     // FIX (test15 review 9): a Recent row's "tell NAME" hint is the notice itself (it was replaced at once), and stays a little longer
-    g_notice.on = true; g_notice.a = a; g_notice.at = now_ms() + (a.hint.empty() ? kNoticeMs : jomb::kHintNoticeMs); g_notice.prev = 0xFFFF;
+    g_notice.on = true; g_notice.a = a; g_notice.mode_saved = 0; g_notice.at = now_ms() + (a.hint.empty() ? kNoticeMs : jomb::kHintNoticeMs); g_notice.prev = 0xFFFF;
     std::lock_guard<std::mutex> lk(g_mu);
     g_flow.notice(jomb::handoff_notice(a));
 }
@@ -524,15 +524,17 @@ void run(const jomb::Action& a)
         S.gate.join_set(a.room);
         [[fallthrough]];
     case Go::Ranked: case Go::Create: case Go::Search: {
+        int saved = 0;   // FIX (test15 release review L6): the room mode this Create saved (a Circle on the notice says so)
         if (a.go == Go::Create && a.mode) {   // the host's 1 VS 1 / 2 VS 2 chip, saved as the Settings page saves it, before the game's Create a Room
             std::string err;
             const char* mt = a.mode == 1 ? "1v1" : "2v2";
             if (!g_edit) OLOG("create: room mode %s not saved (read only: JSP_PORT_MENU_EDIT=0)\n", mt);
-            else if (jomb::write_room_mode(g_io, a.mode, err)) OLOG("create: room mode %s saved\n", mt);
+            else if (jomb::write_room_mode(g_io, a.mode, err)) { OLOG("create: room mode %s saved\n", mt); saved = a.mode == 1 ? 1 : 2; }
             else OLOG("create: room mode %s NOT saved: %s\n", mt, err.c_str());
         }
         // FIX (text review / test14 tester logs): first a short notice on the page that the game's menus will be driven, then the drive
         notice_start(a);
+        g_notice.mode_saved = saved;
         break;
     }
     default: break;
@@ -615,7 +617,7 @@ void pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
             if (edge & jomb::B_CIRCLE) {
                 notice_cancel("Circle on the notice");
                 std::lock_guard<std::mutex> lk(g_mu);
-                g_flow.notice("Stopped. Nothing was opened.");
+                g_flow.notice(jomb::stopped_text(g_notice.mode_saved));
                 g_flow.prev = 0xFFFF;   // the Circle that cancelled is no Back on the page
             } else if (now >= g_notice.at) {
                 g_notice.on = false;
