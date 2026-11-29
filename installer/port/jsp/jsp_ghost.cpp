@@ -35,6 +35,7 @@ extern "C" int jsp_setting_get(const char* key, char* out, int n);   // jsp_sett
 extern "C" int jsp_tr_two_players(void);                              // jsp_game.cpp: Free Battle > 2 Players (port 1 is a human)
 extern "C" int jsp_ghost_training(void);                              // jsp_game.cpp: 0 no Training, 1 Training, 2 Turn-based Training
 extern "C" uint32_t jsp_ghost_mode_vt(void);                          // jsp_ghost_rec.cpp: the battle mode object's class
+extern "C" int jsp_tr_paused(void);                                   // jsp_game.cpp: the game's pause menu is up
 
 extern "C" volatile int g_ghost_play_on = 0;
 
@@ -367,13 +368,25 @@ extern "C" int jsp_ghost_play_pad1(uint16_t* b, uint16_t* lx, uint16_t* ly)
 extern "C" int jsp_ghost_play_pad0(uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     if (!g.on || !g.flipped || g_slot != 0) return 0;
-    *b = g.b; *lx = g.lx; *ly = g.ly;
+    if (g_gt_armed && jsp_tr_paused()) return 0;   // GT0 test layout: the Training menu (and the game's pause list) keep the real pad
+    *b = (uint16_t)(g.b | (g_gt_armed ? (*b & 0x0009u) : 0u)); *lx = g.lx; *ly = g.ly;   // GT0: Start / Select stay the player's (the pause)
     g.served++;
     return 1;
 }
 
 // ---- GT0: Ghost Training (feat_ghost_training.cpp). All on the pad-read thread, like jsp_ghost_play_row. ----
 extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on);   // jsp_ghost_rec.cpp: 0 = not this disc (US 1.00 only)
+
+// THE DRIVER SEAM (GT0): the slot a Training ghost plays. The product layout is slot 2, the human's opponent; Phase 1's driver cannot
+// drive a CPU slot yet (P1_RESULTS.md section 4: the CPU slot's pad does not read port 1), so until feat/ghost-p2 lands the in-game dev
+// checks set JSP_GHOST_SLOT=0: the ghost plays Player 1's pad against the game's CPU. Only this function and the pad served below change
+// when ghost-p2 lands.
+extern "C" int jsp_ghost_gt_slot(void)
+{
+    char v[8] = {};
+    if (jsp_setting_get(jgh::kSlotKey, v, sizeof v) && v[0] == '0') return 0;
+    return 2;
+}
 
 // Load a ghost chosen in the Training menu and arm it for the next fight (the fight in play keeps its ghost). false + why on any failure.
 extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int level, std::string* why)
@@ -393,7 +406,7 @@ extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int leve
     std::fflush(stdout);
     if (g.on) { g_gt_next = std::move(x); g_gt_next_ready = true; }
     else { g_ghost = std::move(x); g_gt_next_ready = false; }
-    g_slot = 2; g_gt_armed = true; g_ghost_play_on = 1;
+    g_slot = jsp_ghost_gt_slot(); g_gt_armed = true; g_ghost_play_on = 1;
     return true;
 }
 // Ghost mode off: the slot goes back to the game's CPU at once.

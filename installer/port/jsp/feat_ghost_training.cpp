@@ -67,9 +67,10 @@ namespace jps { std::string io_path(); bool io_load(std::string& text, std::stri
 namespace {
 
 constexpr uint32_t kSetup = 0x009540E4u, kToc = 0x008D3888u, kOnlineVt = 0x00878A70u;
-constexpr int kSlot = 2;   // Training's opponent
+extern "C" int jsp_ghost_gt_slot(void);   // jsp_ghost.cpp: THE DRIVER SEAM, the slot the ghost plays (2; 0 in the Phase 1 test layout)
 bool plausible(uint32_t p) { return p >= 0x10000u && p < 0xF0000000u && !(p & 3u); }
-int opp_char() { return (int)vm_read32(kSetup + 0x2Cu * kSlot + 0x0C); }
+// the ghost's fighter: the opponent's (slot 2), or Player 1's in the Phase 1 test layout (JSP_GHOST_SLOT=0)
+int opp_char() { return (int)vm_read32(kSetup + 0x2Cu * (uint32_t)jsp_ghost_gt_slot() + 0x0C); }
 void say(const char* f, const char* a = "", const char* b = "") { std::printf("[ghostgt] "); std::printf(f, a, b); std::printf("\n"); std::fflush(stdout); }
 
 jgt::Gate gate_now()
