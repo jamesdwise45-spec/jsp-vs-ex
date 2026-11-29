@@ -421,6 +421,18 @@ static void test_flow_quick()
         e.mode = jor::Mode::M1v1; CHECK(!room_open(e));
         e.members = 1; CHECK(room_open(e));
         e.mode = jor::Mode::Unknown; e.members = 4; CHECK(!room_open(e));
+        // FIX (test15 review 5, open item): with 3-4 player rollback on, a tagged 1 vs 1 room of this build with 2 reads Rollback; Quick Play
+        // still never joins it (quick_pick uses the same rule), and with only such rooms it waits, then No open room
+        jor::Context c4 = c3; c4.max_players_setting = 4; jor::RoomList H(c4); jor::WirePage w4; w4.total = 1;
+        w4.rooms = { wroom(44, "Duo", 2, 4, "1v1", "x") };
+        H.requested(0); H.apply(w4, 0, 0);
+        Snap hs = snap_with(H, 0);
+        CHECK(hs.list.rooms(jor::Tab::All).size() == 1 && hs.list.rooms(jor::Tab::All)[0].rollback);
+        for (uint64_t t : { (uint64_t)0, kQuickFallbackMs, kQuickWaitMs - 1 }) CHECK(quick_play(hs, 0, t, &pick) == QP::Wait);
+        CHECK(quick_play(hs, 0, kQuickWaitMs, &pick) == QP::NoRoom);
+        w4.rooms.push_back(wroom(45, "Solo", 1, 4, "1v1", "y")); w4.total = 2;
+        jor::RoomList H2(c4); H2.requested(0); H2.apply(w4, 0, 0);
+        CHECK(quick_play(snap_with(H2, 0), 0, 0, &pick) == QP::Join && pick.id == 45);
     }
     {   // FIX (text review): Join with Code greyed ("Coming later") by default; the hub's player text has no server jargon and no switch names
         uint64_t t0 = 70000; Flow h; h.update(snap_with(rooms_r3(t0), t0)); h.open_hub(t0); h.feed(0, t0);
