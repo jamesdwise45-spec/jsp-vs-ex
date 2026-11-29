@@ -189,3 +189,8 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 7952 | experiment | Patch 7952 (J-Stars, experiment, PS3_LWCOND_WAKE=1, off by default): sys_lwcond_wait wakes on a signal instead of sleeping a fixed 1 ms (WaitOnAddress on patch 7950's counter, 1 ms timeout kept as the poll fallback). | ppu_sysprx.cpp, ps3_lwcond_track.h, test_lwcond_track.c | lwc_wake_on, ps3_lwcond_wake_on, lwc_signal, ps3_lwc_wait_signal, ps3_lwc_wake, ps3_lwc_wait_core ... | PS3_LWCOND_WAKE | J-Stars |
 | 7960 | experiment | Patch 7960 (port, online): a switch that refuses score uploads, so a rollback fight in Ranked Match can never report a result from a predicted frame. | sceNpScore.c | record |  | J-Stars |
 | 7980 | experiment | Patch 7980 (J-Stars, fix, PS3_FIBER_STALE_GUARD=0 turns it off): cellFiber never resumes a fiber after a host thread it ran on has ended. | cellFiber.c, cellFiber.h, test_fiber_stale_thread.c | host_slot, host_slot_end, stale_guard_on, ps3_fiber_stale_ended, cellFiberPpuRunFibers | PS3_FIBER_STALE_GUARD | J-Stars |
+| 7999 | anchor | end of the hdtex range 7990-7999: its rows go above this line |  |  |  | - |
+| 8009 | anchor | end of the gfx-renderer range 8001-8009: its rows go above this line |  |  |  | - |
+| 8019 | anchor | end of the gfx-cel range 8011-8019: its rows go above this line |  |  |  | - |
+| 8029 | anchor | end of the gfx-fx range 8021-8029: its rows go above this line |  |  |  | - |
+| 8039 | anchor | end of the gfx-pace range 8031-8039: its rows go above this line |  |  |  | - |

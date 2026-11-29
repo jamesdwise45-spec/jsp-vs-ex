@@ -114,6 +114,16 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "SHADOW_SCALE", "video: presentation only" }, { "UI_SCALE", "video: HUD size" }, { "AA_MODE", "video" },
     { "ANISO", "video: presentation only" }, { "SHARPEN", "video: presentation only" },
     { "MODEL_PREVIEW", "video: presentation only (off in a rollback run)" },
+    // int/test16 LANE ANCHORS (D:\jsp-audit\workflow\INT16.md): each lane adds its kLocalOnly lines ONLY directly under its own anchor,
+    // one line per setting, so parallel lanes never edit the same lines. gfx-renderer (toolkit 8001-8009) keeps DOWNSAMPLE after SHARPEN.
+    // anchor gfx-renderer 8001-8009
+    // anchor gfx-cel 8011-8019
+    // anchor gfx-fx 8021-8029
+    // anchor gfx-pace 8031-8039
+    // anchor gfx-autores (port/launcher settings)
+    // anchor hdtex 7990-7999
+    // anchor gt-native-ui
+    // end of lane anchors
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
     { "BOOST_OFF_ON_EXIT", "machine power plan" }, { "CPU_BOOST", "machine power plan" },
     { "(disc, EBOOT)", "install" }, { "(Online tab)", "network identity: never copied from the host" },
@@ -154,6 +164,13 @@ inline constexpr DebugSwitch kDebugSwitches[] = {
     { "TRAINING_TEST_LOW", Trigger::NonEmpty }, { "TRAINING_NODUMMY", Trigger::NonEmpty }, { "TRAINING_NOLOCK", Trigger::NonEmpty },
     { "TRAINING_DUMMY_TEST", Trigger::NonEmpty },
     { "TRAIN_CPU", Trigger::NonZero }, { "TRAIN_NOCOOL", Trigger::NonZero }, { "TRAIN_BURST", Trigger::NonZero },   // feat_training_opts.cpp: a Training state set from the start (the file itself does nothing in a session: jsp_tr_session)
+    // int/test16 LANE ANCHORS (debug switches; see INT16.md): add lines only directly under your own anchor. ghost-p1 keeps
+    // JSP_GHOST_PLAY / JSP_GHOST_FEED after TRAINING_DUMMY_TEST.
+    // anchor ghost-p1
+    // anchor gt-native-ui
+    // anchor hdtex 7990-7999
+    // anchor gfx lanes (8001-8039)
+    // end of lane anchors
     { "USLEEP_AFTER_US", Trigger::NonEmpty }, { "USLEEP_GAP_US", Trigger::NonEmpty }, { "USLEEP_REAL_US", Trigger::NonEmpty },
     { "USLEEP_SPIN", Trigger::StartsWithOne },
     { "LATE_FLIP", Trigger::StartsWithZero }, { "LATE_VBLANK_MS", Trigger::NonEmpty }, { "VBLANK_QPC", Trigger::StartsWithZero },
