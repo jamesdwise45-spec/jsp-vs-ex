@@ -255,10 +255,10 @@ index d2dcd42..5dd66b6 100644
                                                  : rsx_remap_to_d3d(dr->tex[_u].ctrl1, _bf),
 diff --git a/libs/video/rsx_texpack.h b/libs/video/rsx_texpack.h
 new file mode 100644
-index 0000000..260024d
+index 0000000..40ee79d
 --- /dev/null
 +++ b/libs/video/rsx_texpack.h
-@@ -0,0 +1,670 @@
+@@ -0,0 +1,686 @@
 +/*
 + * rsx_texpack.h - HD texture dump and replacement, phase P1 (toolkit patch 7995). Dev-only switches, all off by default.
 + *
@@ -657,7 +657,39 @@ index 0000000..260024d
 +    free(snap);
 +}
 +
-+static void hdt_atexit(void) { if (s_hdt_rows) hdt_csv_write(); }
++static void hdt_write_item(hdt_item* it)
++{
++    hdt_row* r = &s_hdt_rows[it->row];
++    int st;
++    if (r->loc >= 0 && s_hdt_loc && s_hdt_loc[r->loc].dyn) { st = 2; InterlockedIncrement(&s_hdt_dropdyn); }
++    else {
++        char nm[64]; hdtex_name(nm, sizeof nm, r->hash, r->w, r->h, r->fmt);
++        char pn[700]; snprintf(pn, sizeof pn, "%s\\%s.dds", s_hdt_ddir, nm);
++        FILE* f = fopen(pn, "wb"); st = 3;
++        if (f) {
++            uint8_t hdr[148]; const size_t hn = hdtex_dds_header(hdr, r->w, r->h, r->dxgi, it->row_bytes, (int)it->compressed);
++            const size_t nb = (size_t)it->row_bytes * it->rows;
++            if (fwrite(hdr, 1, hn, f) == hn && fwrite(it->data, 1, nb, f) == nb) st = 1;
++            fclose(f);
++        }
++        if (st == 1) InterlockedIncrement(&s_hdt_written); else InterlockedIncrement(&s_hdt_dropped);
++    }
++    AcquireSRWLockExclusive(&s_hdt_dlock); r->state = (uint8_t)st; ReleaseSRWLockExclusive(&s_hdt_dlock);
++    free(it->data); free(it);
++}
++
++static void hdt_atexit(void)
++{
++    /* the textures still queued at exit (the last loads before the game closed) are written now, without the 2 s hold */
++    if (!s_hdt_rows) return;
++    AcquireSRWLockExclusive(&s_hdt_dlock);
++    hdt_item* it = s_hdt_qhead; s_hdt_qhead = s_hdt_qtail = NULL; s_hdt_qbytes = 0;
++    ReleaseSRWLockExclusive(&s_hdt_dlock);
++    int n = 0;
++    while (it) { hdt_item* nx = it->next; hdt_write_item(it); it = nx; n++; }
++    hdt_csv_write();
++    if (n) fprintf(stderr, "[hdtex] dump: %d queued texture(s) written at exit%c", n, 10);
++}
 +
 +static DWORD WINAPI hdt_writer_main(LPVOID arg)
 +{
@@ -675,23 +707,7 @@ index 0000000..260024d
 +            } else it = NULL;
 +            ReleaseSRWLockExclusive(&s_hdt_dlock);
 +            if (!it) break;
-+            hdt_row* r = &s_hdt_rows[it->row];
-+            int st;
-+            if (r->loc >= 0 && s_hdt_loc && s_hdt_loc[r->loc].dyn) { st = 2; InterlockedIncrement(&s_hdt_dropdyn); }
-+            else {
-+                char nm[64]; hdtex_name(nm, sizeof nm, r->hash, r->w, r->h, r->fmt);
-+                char pn[700]; snprintf(pn, sizeof pn, "%s\\%s.dds", s_hdt_ddir, nm);
-+                FILE* f = fopen(pn, "wb"); st = 3;
-+                if (f) {
-+                    uint8_t hdr[148]; const size_t hn = hdtex_dds_header(hdr, r->w, r->h, r->dxgi, it->row_bytes, (int)it->compressed);
-+                    const size_t nb = (size_t)it->row_bytes * it->rows;
-+                    if (fwrite(hdr, 1, hn, f) == hn && fwrite(it->data, 1, nb, f) == nb) st = 1;
-+                    fclose(f);
-+                }
-+                if (st == 1) InterlockedIncrement(&s_hdt_written); else InterlockedIncrement(&s_hdt_dropped);
-+            }
-+            AcquireSRWLockExclusive(&s_hdt_dlock); r->state = (uint8_t)st; ReleaseSRWLockExclusive(&s_hdt_dlock);
-+            free(it->data); free(it);
++            hdt_write_item(it);
 +            InterlockedExchange(&s_hdt_dirty, 1);
 +        }
 +        const ULONGLONG now = GetTickCount64();
