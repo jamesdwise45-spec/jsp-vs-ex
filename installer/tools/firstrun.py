@@ -1051,6 +1051,111 @@ def build_settings_window(root):
     say(f"[place] settings window: {'jsp-settings.exe ' + ('rebuilt' if had else 'built') if done else ('kept the old jsp-settings.exe' if had else 'not built') + ' (csc exit ' + str(r.returncode) + ')'}")
 
 
+# First-launch resolution (graphics lane 2). The same numbers as AutoRes in launcher/JStarsLauncher.cs and JStarsLauncher19.cs
+# (autores_test.py checks both): RES_SCALE n renders n x 1280x720 and the image is stretched to the window, so the scale is picked
+# from the primary screen's current mode as a 16:9 height (the shorter of height and width x 9/16): at least 2000 -> 3, at least
+# 1000 -> 2, else 1; capped by the largest dedicated video memory of the display adapters: under 1536 MB -> 1, under 3584 MB -> 2,
+# not readable -> 2. 4 is never picked.
+AUTORES_STEPS = ((2000, 3), (1000, 2))       # (16:9 height at least, RES_SCALE), else 1
+AUTORES_VRAM_CAPS = ((1536, 1), (3584, 2))   # (dedicated video memory under MB, highest RES_SCALE)
+AUTORES_UNKNOWN_CAP = 2
+
+
+def autores_for(w, h, vram_mb):
+    """RES_SCALE for a w x h screen and vram_mb MB of dedicated video memory (0 or None = not readable)."""
+    if w < h:
+        w, h = h, w
+    eff = min(h, w * 9 // 16)
+    scale = next((s for least, s in AUTORES_STEPS if eff >= least), 1)
+    cap = AUTORES_UNKNOWN_CAP if not vram_mb else next((c for under, c in AUTORES_VRAM_CAPS if vram_mb < under), 4)
+    return max(1, min(scale, cap))
+
+
+def primary_screen():
+    """The primary screen's current mode in real pixels (EnumDisplaySettingsW, ENUM_CURRENT_SETTINGS); None when not on Windows."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    dm = ctypes.create_string_buffer(220)                 # DEVMODEW
+    struct.pack_into("<H", dm, 68, 220)                    # dmSize
+    try:
+        if not ctypes.windll.user32.EnumDisplaySettingsW(None, -1, dm):
+            return None
+    except (AttributeError, OSError):
+        return None
+    w, h = struct.unpack_from("<II", dm, 172)              # dmPelsWidth, dmPelsHeight
+    return (w, h) if w and h else None
+
+
+def dedicated_vram_mb():
+    """The largest dedicated video memory any display adapter reports in the registry, in MB; 0 = not readable."""
+    if os.name != "nt":
+        return 0
+    import winreg
+    best = 0
+    try:
+        cls = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")
+    except OSError:
+        return 0
+    with cls:
+        i = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(cls, i)
+            except OSError:
+                break
+            i += 1
+            if len(sub) != 4:
+                continue
+            try:
+                with winreg.OpenKey(cls, sub) as k:
+                    size = 0
+                    for name in ("HardwareInformation.qwMemorySize", "HardwareInformation.MemorySize"):
+                        try:
+                            v, _t = winreg.QueryValueEx(k, name)
+                        except OSError:
+                            continue
+                        size = int.from_bytes(v[:8], "little") if isinstance(v, bytes) else int(v)   # REG_QWORD / REG_DWORD, or REG_BINARY
+                        break
+                    best = max(best, size >> 20)
+            except OSError:
+                continue
+    return best
+
+
+def display_defaults(root, portable, env=None, screen=None, vram_mb=None):
+    """FIX (first launch only): writes RES_SCALE for this PC's screen into the settings file jsp-launcher.exe reads, when that file has
+    no RES_SCALE line (a player who never chose; most start through jsp-launcher.exe and never open the settings window). A file
+    with a RES_SCALE line, whatever its value, is never changed. JSP_AUTORES=0 skips it. screen / vram_mb: for tests (None = detect).
+    Returns the log lines."""
+    env = os.environ if env is None else env
+    if env.get("JSP_AUTORES", "1") == "0":
+        return ["[display] first-launch resolution: skipped (JSP_AUTORES=0)"]
+    f = settings_file(root, portable, env)
+    try:
+        text = f.read_text(encoding="utf-8-sig", errors="replace") if f.is_file() else ""
+    except OSError as e:
+        return [f"[display] first-launch resolution: {f} not readable ({e.strerror or type(e).__name__}); nothing written"]
+    if any(re.match(r"RES_SCALE\s*=", line.strip()) for line in text.splitlines() if not line.lstrip().startswith(("#", ";"))):
+        return [f"[display] resolution: kept the RES_SCALE line of {f}"]
+    scr = screen if screen is not None else primary_screen()
+    if not scr:
+        return ["[display] first-launch resolution: screen size not known; the game starts at 720p (RES_SCALE 1)"]
+    vram = dedicated_vram_mb() if vram_mb is None else vram_mb
+    scale = autores_for(scr[0], scr[1], vram)
+    note = (f"# First run: RES_SCALE picked for this PC (screen {scr[0]}x{scr[1]}, "
+            f"{str(vram) + ' MB video memory' if vram else 'video memory not known'}); change it in the settings window, Display tab")
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, "a", encoding="utf-8", newline="\r\n") as h:
+            h.write(("\n" if text and not text.endswith("\n") else "") + note + "\n" + f"RES_SCALE={scale}\n")
+    except OSError as e:
+        return [f"[display] first-launch resolution: could not write {f} ({e.strerror or type(e).__name__}); the game starts at 720p"]
+    label = {1: "720p", 2: "1440p", 3: "4K"}[scale]
+    return [f"[display] first-launch resolution: RES_SCALE={scale} ({label} internal) for the "
+            f"{scr[0]}x{scr[1]} screen, written to {f}"]
+
+
 def ask_valid(ask, out, title, saved, check, hint):
     """Ask until check(answer) returns no failed line. '' keeps the saved answer, q quits. None = quit or input ended."""
     cur = saved
@@ -1220,6 +1325,9 @@ def main(argv=None, ask=input):
         c.mark(s)
     if a.until == "all" and not a.no_online_defaults:
         for line in online_defaults(root, a.portable, region=c.region):
+            say(line)
+    if a.until == "all":   # first launch only: RES_SCALE for this screen when the settings file has no RES_SCALE line
+        for line in display_defaults(root, a.portable):
             say(line)
     say(f"RESULT: ok, steps up to {STEPS[last]} done")
     if a.until == "all":

@@ -437,6 +437,7 @@ namespace JStarsLauncher
         bool refreshingPad;
         readonly List<string> otherLines = new List<string>();   // lines of play_settings.txt we do not own
         bool loading;
+        string autoResNote;   // set by LoadSettings when it picked RES_SCALE for this screen (AutoRes, first launch)
 
         // ---- controls ----
         TabPage displayTab, graphicsTab;
@@ -521,6 +522,7 @@ namespace JStarsLauncher
             LoadSettings();
             LoadOnline();
             loading = false;
+            if (autoResNote != null) Status(autoResNote);
             RefreshKeyBoxes();
             RefreshPadBoxes();
             CheckGameReadsKeys();
@@ -2033,7 +2035,8 @@ namespace JStarsLauncher
                 }
             }
             string s;
-            int ri = cur.TryGetValue("RES_SCALE", out s) ? Array.IndexOf(ResScales, s.Trim()) : 0;
+            // First launch (no RES_SCALE line: the player never chose): the scale for this screen (AutoRes); a saved choice is kept.
+            int ri = cur.TryGetValue("RES_SCALE", out s) ? Array.IndexOf(ResScales, s.Trim()) : Array.IndexOf(ResScales, AutoRes.Pick(out autoResNote).ToString());
             resBox.SelectedIndex = ri < 0 ? 0 : ri;
             int sh;
             if (!cur.TryGetValue("SHADOW_SCALE", out s) || !int.TryParse(s, out sh)) sh = 2;
@@ -2432,4 +2435,104 @@ namespace JStarsLauncher
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
     }
+
+    // ---- AutoRes: the first-launch internal resolution (graphics lane 2). The same text in JStarsLauncher.cs and JStarsLauncher19.cs
+    // (installer/tools/autores_test.py checks it, and that firstrun.py's AUTORES_* tables hold the same numbers).
+    // Used only when the settings file has no RES_SCALE line (a player who never chose): a chosen value is never replaced.
+    // RES_SCALE n renders at n x 1280x720 and the swap chain is stretched to the window (docs/notes/RESOLUTION.md), so a scale whose
+    // size is at or above the screen is real detail (1440p on a 1080p screen is 2x supersampling). Rule: the primary screen's current
+    // mode, as a 16:9 height (the shorter of the height and width x 9/16, so ultrawide and 16:10 count by their 16:9 part): at least
+    // 2000 -> 3 (4K and up), at least 1000 -> 2 (1080p to 1600p), else 1. Cap for weak GPUs: the largest dedicated video memory any
+    // display adapter reports (registry HardwareInformation.qwMemorySize / MemorySize): under 1536 MB -> 1 (integrated GPUs),
+    // under 3584 MB -> 2; not readable -> 2. 4 is never picked (heavy; a player can still choose it).
+    static class AutoRes
+    {
+        static readonly int[,] Steps = { { 2000, 3 }, { 1000, 2 } };        // (16:9 height at least, RES_SCALE), else 1
+        static readonly int[,] VramCaps = { { 1536, 1 }, { 3584, 2 } };     // (dedicated video memory under MB, highest RES_SCALE)
+        const int UnknownCap = 2;                                         // video memory not readable
+
+        public static int ForScreen(int w, int h, long vramMB)
+        {
+            if (w < h) { int t = w; w = h; h = t; }
+            int eff = Math.Min(h, w * 9 / 16), scale = 1;
+            for (int i = 0; i < Steps.GetLength(0); i++)
+                if (eff >= Steps[i, 0]) { scale = Steps[i, 1]; break; }
+            int cap = UnknownCap;
+            if (vramMB > 0)
+            {
+                cap = 4;
+                for (int i = 0; i < VramCaps.GetLength(0); i++)
+                    if (vramMB < VramCaps[i, 0]) { cap = VramCaps[i, 1]; break; }
+            }
+            return Math.Max(1, Math.Min(scale, cap));
+        }
+
+        // The largest dedicated video memory of the display adapters, in MB; 0 = not readable.
+        public static long DedicatedVramMB()
+        {
+            long best = 0;
+            try
+            {
+                using (var cls = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+                {
+                    if (cls == null) return 0;
+                    foreach (string sub in cls.GetSubKeyNames())
+                    {
+                        if (sub.Length != 4) continue;
+                        try
+                        {
+                            using (var k = cls.OpenSubKey(sub))
+                            {
+                                if (k == null) continue;
+                                long bytes = 0;
+                                object q = k.GetValue("HardwareInformation.qwMemorySize"), d = k.GetValue("HardwareInformation.MemorySize");
+                                if (q is long) bytes = (long)q;
+                                else if (d is int) bytes = (uint)(int)d;
+                                else if (d is byte[] && ((byte[])d).Length >= 4) bytes = BitConverter.ToUInt32((byte[])d, 0);
+                                if ((bytes >> 20) > best) best = bytes >> 20;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return best;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DevMode
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+            public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+            public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels;
+            public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+            public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "EnumDisplaySettingsW")]
+        static extern bool EnumDisplaySettingsW(string device, int mode, ref DevMode dm);
+
+        // The primary screen's current mode in real pixels (ENUM_CURRENT_SETTINGS: not scaled by the Windows DPI setting).
+        public static Size PrimaryScreen()
+        {
+            var dm = new DevMode(); dm.dmSize = (short)Marshal.SizeOf(typeof(DevMode));
+            if (EnumDisplaySettingsW(null, -1, ref dm) && dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0) return new Size(dm.dmPelsWidth, dm.dmPelsHeight);
+            try { return Screen.PrimaryScreen.Bounds.Size; } catch { return new Size(1280, 720); }
+        }
+
+        // The scale for this PC, and one line saying why (shown in the window's status line).
+        public static int Pick(out string why)
+        {
+            Size s = PrimaryScreen();
+            long vram = DedicatedVramMB();
+            int scale = ForScreen(s.Width, s.Height, vram);
+            why = "Resolution set for your screen (" + s.Width + " x " + s.Height + (vram > 0 ? ", " + vram + " MB video memory" : "") +
+                  "): " + (scale == 3 ? "4K" : scale == 2 ? "1440p" : "720p") + ". Change it on the Display tab.";
+            return scale;
+        }
+    }
+    // ---- end AutoRes
 }
