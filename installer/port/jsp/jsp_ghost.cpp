@@ -65,7 +65,8 @@ struct Live {
     bool flipped = false;       // the pad is on the human driver (the ghost's)
     uint16_t b = 0; uint8_t lx = 128, ly = 128;   // the pad served on port 1
     jgh::Policy pol;
-    uint32_t fight = 0, ticks = 0, cam_miss = 0, served = 0;
+    uint32_t fight = 0, ticks = 0, cam_miss = 0, served = 0, still = 0;
+    jgr::Row last;
     double us_sum = 0, us_max = 0;
     FILE* trace = nullptr;
 } g;
@@ -230,16 +231,32 @@ extern "C" void jsp_ghost_play_icall(uint32_t target, const uint64_t* gpr)
 }
 
 // From jsp_ghost_rec_pad, once per game frame (port 0's read). live: the recorder's gate holds, the fight is on and its span open; opened:
-// this is the fight's first tick. r: this tick's state.
-extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, uint32_t fight_no)
+// this is the fight's first tick; closed: the fight is over (its span closed) or the offline gate closed. Not live and not closed = the
+// fight HUD is away for a moment (a KO cut, a hand-over): the pad goes neutral and the ghost waits. r: this tick's state.
+extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, bool closed, uint32_t fight_no)
 {
     if (opened) {
         if (g.on || g.flipped) release("a new fight");
         { std::lock_guard<std::mutex> lk(g_mu); g_pads.clear(); g_cams.clear(); }
         start(fight_no);
+        g.still = 0;
     }
-    if (!live) { if (g.on || g.flipped) release(jsp_tr_two_players() ? "2 Players" : "the fight ended or the offline gate closed"); g.refused = false; return; }
+    if (closed) { if (g.on || g.flipped) release("the fight ended or the offline gate closed"); g.refused = false; return; }
     if (!g.on) return;
+    if (!live || jsp_tr_two_players()) { g.b = 0; g.lx = g.ly = 128; return; }   // a cut: neutral, the ghost waits
+    // the match is over (result) or frozen: nobody moved, acted or lost health for 45 ticks -> the game's CPU driver, a neutral pad
+    { bool chg = false;
+      for (int k = 0; k < jgr::kFighters; k++) {
+          const jgr::Fighter& a = r.f[k]; const jgr::Fighter& b = g.last.f[k];
+          if (a.ok != b.ok || a.x != b.x || a.z != b.z || a.act != b.act || a.hp != b.hp) chg = true;
+      }
+      g.last = r;
+      if (chg) g.still = 0; else g.still++;
+      if (g.still >= 45) {
+          if (g.flipped) { set_driver(g.pad, 3); g.flipped = false; }
+          if (g.still == 45) { std::printf("[ghost] fight %u: everything stands still (the match is over or frozen): the CPU driver until it moves again\n", g.fight); std::fflush(stdout); }
+          g.b = 0; g.lx = g.ly = 128; return;
+      } }
 #ifdef _WIN32
     LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0);
 #endif

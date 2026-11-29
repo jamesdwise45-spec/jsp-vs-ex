@@ -43,7 +43,7 @@ extern "C" volatile int g_ghost_rec_on = 0;   // the notes and the per-frame rea
 extern "C" int jsp_ghost_play_install(void);
 extern "C" volatile int g_ghost_play_on;
 extern "C" void jsp_ghost_play_icall(uint32_t target, const uint64_t* gpr);
-void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, uint32_t fight_no);
+void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, bool closed, uint32_t fight_no);
 
 namespace {
 
@@ -284,7 +284,7 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     const uint32_t vt = mode_vt();
     const bool gate = jgr::gate(true, jsp_session_on() != 0, vt == kOnlineVt, vt != 0 && vt != kOnlineVt);
     const bool fight = jsp_training_fight_scene() != 0 && jsp_ghost_p1_can_move() != 0 && vm_read32(0x0094DEC4u) >= 0xBu;
-    if (!gate && g_span.open()) { if (g_f) { g_dropped = true; close_file("an online or rollback session"); } g_span.reset(); }
+    if (!gate && g_span.open()) { if (g_f) { g_dropped = true; close_file("an online or rollback session"); } g_span.reset(); if (g_ghost_play_on) jsp_ghost_play_row(jgr::Row(), false, false, true, g_fight_no); }
     bool opened = false;
     switch (g_span.step(fight && gate)) {
     case jgr::Span::Ev::Open:
@@ -292,10 +292,10 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
         g_timer_obj = 0; g_tick = 0; g_fight_no++; opened = true;
         if (g_rec_write) open_file();
         break;
-    case jgr::Span::Ev::Close: close_file("fight over"); if (g_ghost_play_on) jsp_ghost_play_row(jgr::Row(), false, false, g_fight_no); return;
+    case jgr::Span::Ev::Close: close_file("fight over"); if (g_ghost_play_on) jsp_ghost_play_row(jgr::Row(), false, false, true, g_fight_no); return;
     default: break;
     }
-    if (!g_span.open() || !fight || !gate) { if (g_ghost_play_on) jsp_ghost_play_row(jgr::Row(), false, false, g_fight_no); return; }
+    if (!g_span.open() || !fight || !gate) { if (g_ghost_play_on) jsp_ghost_play_row(jgr::Row(), false, false, !gate || !g_span.open(), g_fight_no); return; }
     if (g_f && !g_feed.empty()) {   // TEST: the fed row replaces Player 1's pad (offline only: g_f exists only past the gate)
         if (g_feed_i < g_feed.size()) { const jgr::Pad& p = g_feed[g_feed_i++]; *b = p.buttons; *lx = p.lx; *ly = p.ly; rx = p.rx; ry = p.ry; }
         else if (!g_feed_said) { g_feed_said = true; std::printf("[ghost] TEST feed ended at tick %u: the pad again\n", g_tick); std::fflush(stdout); }
@@ -304,7 +304,7 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     r.tick = g_tick++;
     r.pad.buttons = *b; r.pad.lx = (uint8_t)*lx; r.pad.ly = (uint8_t)*ly; r.pad.rx = (uint8_t)rx; r.pad.ry = (uint8_t)ry; r.pad.connected = true;
     read_state(&r);
-    if (g_ghost_play_on) jsp_ghost_play_row(r, true, opened, g_fight_no);   // the ghost plays its slot from the same row
+    if (g_ghost_play_on) jsp_ghost_play_row(r, true, opened, false, g_fight_no);   // the ghost plays its slot from the same row
     if (!g_f) return;
     char line[1024];
     const int n = jgr::format_row(r, line, sizeof line);
