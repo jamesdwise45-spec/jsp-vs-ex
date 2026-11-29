@@ -1628,6 +1628,14 @@ uint64_t random_session_id()
 void menu_send(const uint8_t* b, size_t n) { for (int i = 0; i < g.menu_nto; i++) g.link->send(g.menu_to[i], b, n); }
 
 // ---- the pump thread: rendezvous, handshake objects, handshake driving (everything under the pump mutex) ----------------------------------------------------------
+// FIX (review M2): a peer's player number for the cheat text at the host (its first game slot + 1), only in a plan of more than 2 players (0 = "the
+// other player"). The plan's slots are the rollback session's; the room shows its members in its own order, so the text says "Player N" plainly.
+int plan_player_of(uint8_t peer)
+{
+    if (g.plan.total_players <= 2) return 0;
+    for (const PeerSlots& r : g.plan.remotes) if (r.peer == peer) return (int)r.first_slot + 1;
+    return 0;
+}
 void pump_tick(uint64_t t)
 {
     // ENHANCEMENT (test14, online 1 vs 1): before the ended-match return below (the room between matches is where the next build happens)
@@ -1790,9 +1798,9 @@ void pump_tick(uint64_t t)
                 log("propose refused", std::string(jpsm::explain(r)) + " (field " + jpsm::rule(bad).name + ")");
                 if (r != jpsm::Reason::NotReady || g.propose_tries >= 20) {   // only NotReady can change by waiting; every other refusal is deterministic: no retry
                     g.mh->cancel(r);   // the client gets a handshake Cancel with this reason and ends at once with its text
-                    // FIX (test14 field): a cheat refusal names the option and the PC (jpsm::cheat_text)
+                    // FIX (test14 field): a cheat refusal names the option and the PC (jpsm::cheat_text; review M2: which player in 3-4 player rooms)
                     pump_fail(r == jpsm::Reason::CheatActive
-                                  ? jpsm::cheat_text(g.mh->bad_peer() == g.mh->host_slot() ? jpsm::Where::Here : jpsm::Where::Other, bad)
+                                  ? jpsm::cheat_text(jpsm::cheat_where_host(g.mh->bad_peer(), g.mh->host_slot()), bad, plan_player_of(g.mh->bad_peer()))
                                   : std::string("host settings refused: ") + jpsm::explain(r));
                 }
             }
@@ -1807,9 +1815,11 @@ void pump_tick(uint64_t t)
                 pump_fail(jrk::late_text());
             } else g.mh->start(0);
         }
+        if (jpsm::terminal(st) && st != jpsm::State::Ended && g.mh->reason() == jpsm::Reason::CheatActive)   // FIX (review L4): the field in the log only
+            std::fprintf(stderr, "[net] cheat refusal: peer %u (player %d), field %s\n", (unsigned)g.mh->bad_peer(), plan_player_of(g.mh->bad_peer()), jpsm::rule(g.mh->bad_id()).name);
         if (jpsm::terminal(st) && st != jpsm::State::Ended)
-            pump_fail(g.mh->reason() == jpsm::Reason::CheatActive   // FIX (test14 field): a client's Reject names its option
-                          ? jpsm::cheat_text(g.mh->bad_peer() == g.mh->host_slot() ? jpsm::Where::Here : jpsm::Where::Other, g.mh->bad_id())
+            pump_fail(g.mh->reason() == jpsm::Reason::CheatActive   // FIX (test14 field): a client's Reject names its option (review M2: and which player)
+                          ? jpsm::cheat_text(jpsm::cheat_where_host(g.mh->bad_peer(), g.mh->host_slot()), g.mh->bad_id(), plan_player_of(g.mh->bad_peer()))
                           : std::string("match cancelled: ") + (g.mh->reason() == jpsm::Reason::HostCancelled && g_close_peer_left.load() ? "the other player left" : jpsm::explain(g.mh->reason())));
         if (st == jpsm::State::Started) g.m2_started = true;
         // ENHANCEMENT (same-link rematch): a re-armed host waiting for its client's Hello says which match it is at, so a client that is still behind follows
@@ -1827,7 +1837,10 @@ void pump_tick(uint64_t t)
         // (State::Failed) knows its field. A Cancel no longer names a field (it always said JSP_ROLLBACK, the default).
         if (jpsm::terminal(st) && st != jpsm::State::Ended) {
             const bool cancel = st == jpsm::State::Cancelled;
-            if (g.mc->reason() == jpsm::Reason::CheatActive) pump_fail(jpsm::cheat_text(cancel ? jpsm::Where::Host : jpsm::Where::Here, g.mc->bad_id()));
+            if (g.mc->reason() == jpsm::Reason::CheatActive) {   // FIX (review M2): a Cancel in a room of 3-4 players blames no one; L4: the field in the log only
+                if (!cancel) std::fprintf(stderr, "[net] cheat refusal: this PC, field %s\n", jpsm::rule(g.mc->bad_id()).name);
+                pump_fail(jpsm::cheat_text(jpsm::cheat_where_client(cancel, (int)g.plan.total_players), g.mc->bad_id()));
+            }
             else pump_fail(std::string("match cancelled: ") + jpsm::explain(g.mc->reason()) + (cancel ? std::string() : std::string(" (field ") + jpsm::rule(g.mc->bad_id()).name + ")"));
         }
         if (st == jpsm::State::Started) g.m2_started = true;

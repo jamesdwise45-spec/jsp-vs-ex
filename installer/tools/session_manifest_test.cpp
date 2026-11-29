@@ -344,10 +344,28 @@ int main(int argc, char** argv)
         }
     }
     {   // FIX (test14 field): the cheat refusal names the option and the PC on both sides
-        CHECK(cheat_text(Where::Here, Id::UnlockAll).find("Unlock everything is on on this PC") == 0);
-        CHECK(cheat_text(Where::Other, Id::TrainInfStamina).find("the other player's PC has the Training infinite stamina option on") == 0);
-        CHECK(cheat_text(Where::Host, Id::Rollback).find("the host's PC has Unlock everything") == 0);
-        CHECK(cheat_text(Where::Here, Id::Rollback).find("a cheat or training option is on on this PC") == 0);
+        CHECK(cheat_text(Where::Here, Id::UnlockAll) == "Unlock everything is on on this PC. Turn it off in the launcher to play online.");
+        CHECK(cheat_text(Where::Other, Id::TrainInfStamina).find("The other player's PC has the Training infinite stamina option on") == 0);
+        CHECK(cheat_text(Where::Host, Id::Rollback) == "The host's PC has Unlock everything or a training cheat on. It must be off to play online.");
+        CHECK(cheat_text(Where::Here, Id::Rollback).find("A cheat or training option is on on this PC") == 0);
+        CHECK(cheat_text(Where::Here, Id::TrainNormalGain).find("The Training normal gauge gain option is on on this PC") == 0);
+        // FIX (review M2): a host Cancel in a room of 3-4 players blames no one; the host names the player
+        CHECK(cheat_text(Where::Room, Id::Rollback) == "A player's PC has Unlock everything or a training cheat on. It must be off to play online.");
+        CHECK(cheat_text(Where::Other, Id::UnlockAll, 3) == "Player 3's PC has Unlock everything on. It must be off to play online.");
+        CHECK(cheat_where_client(true, 2) == Where::Host && cheat_where_client(true, 3) == Where::Room && cheat_where_client(true, 4) == Where::Room);
+        CHECK(cheat_where_client(false, 2) == Where::Here && cheat_where_client(false, 4) == Where::Here);
+        CHECK(cheat_where_host(0, 0) == Where::Here && cheat_where_host(2, 0) == Where::Other);
+        {   // FIX (review L4): every text fits the message line (at most 110 characters) and names no field
+            size_t longest = 0;
+            for (Where w : { Where::Here, Where::Host, Where::Other, Where::Room })
+                for (Id id : { Id::UnlockAll, Id::TrainInfStamina, Id::TrainNormalGain, Id::Rollback })
+                    for (int pl = 0; pl <= 4; ++pl) {
+                        const std::string t = cheat_text(w, id, pl);
+                        longest = std::max(longest, t.size());
+                        CHECK(t.size() <= 110 && t.find("field") == std::string::npos && t.find("JSP_") == std::string::npos);
+                    }
+            std::printf("  cheat texts: the longest is %zu characters\n", longest);
+        }
         CHECK(cheat_label(Id::TrainNormalGain) && !cheat_label(Id::Rollback) && !cheat_label(Id::KoTarget));
         // the host has Unlock everything on (the field case): its own propose is refused naming the field, its slot is the culprit,
         // and after its Cancel the client ends Cancelled (its "host's PC" wording), not Failed
