@@ -65,7 +65,7 @@ struct Live {
     bool flipped = false;       // the pad is on the human driver (the ghost's)
     uint16_t b = 0; uint8_t lx = 128, ly = 128;   // the pad served on port 1
     jgh::Policy pol;
-    uint32_t fight = 0, ticks = 0, cam_miss = 0;
+    uint32_t fight = 0, ticks = 0, cam_miss = 0, served = 0;
     double us_sum = 0, us_max = 0;
     FILE* trace = nullptr;
 } g;
@@ -110,10 +110,10 @@ void release(const char* why)
         const jgh::Stats& s = g.pol.stats();
         const double n = s.decisions ? s.decisions : 1;
         std::printf("[ghost] fight %u over (%s): %u ticks, decisions %u, L0 %.0f%% L1 %.0f%% L2 %.0f%% L3 %.0f%% house %.0f%% cpu %.0f%% mistakes %.0f%%, "
-                    "interrupts %u, punished %u, cpu ticks %u, classes n%u m%u l%u h%u s%u a%u g%u, no camera %u ticks, us avg %.1f max %.1f\n",
+                    "interrupts %u, punished %u, cpu ticks %u, classes n%u m%u l%u h%u s%u a%u g%u, no camera %u ticks, port 1 served %u, us avg %.1f max %.1f\n",
                     g.fight, why, s.ticks, s.decisions, 100 * s.src[0] / n, 100 * s.src[1] / n, 100 * s.src[2] / n, 100 * s.src[3] / n, 100 * s.src[4] / n,
                     100 * s.src[5] / n, 100 * s.src[6] / n, s.interrupts, s.punished, s.cpu_ticks, s.cls[0], s.cls[1], s.cls[2], s.cls[3], s.cls[4], s.cls[5],
-                    s.cls[6], g.cam_miss, g.ticks ? g.us_sum / g.ticks : 0.0, g.us_max);
+                    s.cls[6], g.cam_miss, g.served, g.ticks ? g.us_sum / g.ticks : 0.0, g.us_max);
         std::fflush(stdout);
     }
     if (g.trace) { std::fclose(g.trace); g.trace = nullptr; }
@@ -155,7 +155,7 @@ std::string run_dir()
 // a new fight: is this fight the ghost's? (the slot takes part, is a CPU and plays the ghost's character; 1 Player: port 1 is free)
 void start(uint32_t fight_no)
 {
-    g.refused = true; g.on = false; g.fight = fight_no; g.ticks = 0; g.cam_miss = 0; g.us_sum = g.us_max = 0; g.pad = 0; g.flipped = false;
+    g.refused = true; g.on = false; g.fight = fight_no; g.ticks = 0; g.cam_miss = 0; g.served = 0; g.us_sum = g.us_max = 0; g.pad = 0; g.flipped = false;
     if (vm_read32(setup_field(g_slot, 0x08)) == 2) { std::printf("[ghost] fight %u: slot %d does not take part: off\n", fight_no, g_slot); std::fflush(stdout); return; }
     if (vm_read32(setup_field(g_slot, 0x00)) != 2) { std::printf("[ghost] fight %u: slot %d is not a CPU: off\n", fight_no, g_slot); std::fflush(stdout); return; }
     if (jsp_tr_two_players()) { std::printf("[ghost] fight %u: 2 Players (port 1 is a human): off\n", fight_no); std::fflush(stdout); return; }
@@ -245,7 +245,16 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
 #endif
     if (!g.pad) {
         g.pad = find_pad();
-        if (g.pad) { std::printf("[ghost] fight %u: slot %d's pad object %08X (driver %u), %zu pads, %zu cameras\n", g.fight, g_slot, g.pad, vm_read32(g.pad + 0x18), g_pads.size(), g_cams.size()); std::fflush(stdout); }
+        if (g.pad) {
+            std::printf("[ghost] fight %u: slot %d's pad object %08X (driver %u), %zu pads, %zu cameras\n", g.fight, g_slot, g.pad, vm_read32(g.pad + 0x18), g_pads.size(), g_cams.size());
+            std::vector<uint32_t> pads; { std::lock_guard<std::mutex> lk(g_mu); pads = g_pads; }
+            for (uint32_t p : pads) {   // the field map's evidence: which pad reads which port
+                std::printf("[ghost]   pad %08X:", p);
+                for (uint32_t off = 0; off < 0x40; off += 4) std::printf(" %08X", vm_read32(p + off));
+                std::printf(" | +1F8 %08X %08X\n", vm_read32(p + 0x1F8), vm_read32(p + 0x1FC));
+            }
+            std::fflush(stdout);
+        }
     }
     const jgr::Fighter& mf = r.f[g_slot];
     int opp = -1; double bd = 1e30;
@@ -291,5 +300,6 @@ extern "C" int jsp_ghost_play_pad1(uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     if (!g.on || !g.flipped) return 0;
     *b = g.b; *lx = g.lx; *ly = g.ly;
+    g.served++;
     return 1;
 }

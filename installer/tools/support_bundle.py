@@ -1258,6 +1258,8 @@ def main(argv=None):
     else:
         print(f"Support bundle written: {firstrun.scrub(str(zp))}")
         print("Attach this one file to your issue. It holds logs and settings only, with your user name removed.")
+        if any((pathlib.Path(a.root) / "game" / "run" / "ghost_rec").glob("*.csv")):
+            print("It also holds your ghost recordings (game\\run\\ghost_rec: fight data for the ghost CPU, no names, no addresses).")
     return 0
 
 
