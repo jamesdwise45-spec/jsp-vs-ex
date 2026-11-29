@@ -1,0 +1,502 @@
+// jsp_ghost_core.h -- ENHANCEMENT (opt-in, off by default): the ghost CPU, Phase 1. Pure: the .jghost file (load + validate), the situation
+// key, the back-off lookup and the policy (reaction delay, levels, punish memory, seeded picks, the input chunk player). No game or runtime
+// calls, so installer/tools/ghost_core_test.cpp runs it on the host. The glue is jsp_ghost.cpp. The Python builder is
+// D:\jsp-audit\ghost\tools\p1\ghost_build.py (a copy sits beside the host test as installer/tools/ghost_build.py); the two share
+// installer/tools/ghost_key_vectors.csv, so the key cannot drift between them.
+//
+// File (little-endian, uncompressed; the full spec is the docstring of ghost_build.py and P1_RESULTS.md):
+//   header 160 bytes: magic "JGHOST\r\n", u16 version 1, u16 header size 160, u32 gameplay id (kGameplayId: the disc + the state map +
+//   the key layout, NOT the port's build, so a port update that does not change fighting keeps every ghost), u32 schema id, u16 feature
+//   mask, u16 character, u16 costume (0xFFFF any), u16 opponent (0xFFFF any), u8 default level 1-4, u8 flags (bit 0 house ghost, bit 1
+//   sharing agreed, bit 2 credit by alias), u16 0, char alias[32], u64 created (Unix s), u32 matches, u32 ticks, u32 body size,
+//   u8 sha256[32] of the body, u32 recorder build id (information only), 40 bytes 0.
+//   body: u16 section count, u16 0, then {u32 tag, u32 offset, u32 size} per section (offsets from the body start), then the sections:
+//     BAND 64  distance edges f32[5], height edges f32[2] (opp below / above), angle edges f32[2] (front / side, degrees), u16 hp low
+//              per-mille, u16 hp gap per-mille, i32 gauge edges[2], f32 airborne y, u8 min counts[4] (L0..L3), 4 bytes 0
+//     MOVE 8n  {u32 action id, u8 class, 3 x 0} sorted by action id (the game's .ocm action ids: stable game data)
+//     ACTN 100n {u8 steps 1-16, u8 class, u16 ticks}, then 16 x {u16 buttons, u8 dir 0-8, u8 mag 0-2, u8 ticks 1-45, u8 0}
+//     KEY0..KEY3 16n {u64 key, u32 first choice, u16 choices, u16 total} strictly increasing keys
+//     CHOI 4n  {u16 action, u16 count}
+//     REAC 64  u16[32] reaction histogram (ticks 0-31)
+//     LEVL 32  4 x {u16 temperature x100, u8 delay add, u8 delay mode (0 histogram, 1 25th percentile, 2 fixed = delay add), u16 mistakes
+//              per-mille, u8 punish factor x100 (0 = off), u8 0}
+//     STAT 32  u16[16] the builder's numbers (per-mille; see ghost_build.py)
+//     STYL 64  OPTIONAL style profile (a later lane, e.g. per-player priors from videos): u16 version 1, u16 source (0 none, 1 video,
+//              2 recordings, 3 hand), u32 0, f32 class multipliers[8], f32 distance band multipliers[6]; each 0.25..4.0. Multiplies the
+//              pick weights. Absent = all 1.
+#pragma once
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
+#include "jsp_session_digest.h"   // jpsm::Sha256 (pure)
+
+namespace jgh {
+
+inline constexpr const char* kPlayKey = "JSP_GHOST_PLAY";     // <file.jghost>: the ghost plays a CPU slot in offline fights (off when unset)
+inline constexpr const char* kLevelKey = "JSP_GHOST_LEVEL";   // 1-4 (Easy, Normal, Hard, Full); default the file's
+inline constexpr const char* kHouseKey = "JSP_GHOST_HOUSE";   // <file.jghost>: asked when the player ghost has no answer
+inline constexpr const char* kSlotKey = "JSP_GHOST_SLOT";     // setup slot the ghost plays, default 2 (the human's opponent)
+inline constexpr const char* kTraceKey = "JSP_GHOST_TRACE";   // 1: ghost_trace_<date>.csv per fight in run/
+inline constexpr int kVersion = 1, kHeader = 160, kActRec = 100, kMaxSteps = 16, kMaxTicks = 45;
+inline constexpr size_t kMaxFile = 4u << 20;
+
+// FNV-1a 32 of a text: the ids below are hashes of fixed texts (ghost_build.py computes the same).
+inline constexpr uint32_t fnv(const char* s) { uint32_t h = 2166136261u; while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; } return h; }
+inline constexpr uint32_t kGameplayId = fnv("J-Stars Victory VS+ BLUS31519 1.00 | ghost state map 1 (STATE_MAP.md 2026-11-29)");
+inline constexpr uint32_t kSchemaId = fnv("ghost key 1: D6 H3 A3 S8 O8 L- P4 M3 C8; levels L0 DHASOPMC L1 DHASO L2 D3SO L3 D3S; actn100");
+
+// action classes (MOVE map, chunk classes, S / O / C features)
+enum Cls : uint8_t { kNeutral = 0, kMove = 1, kLight = 2, kHeavy = 3, kSpecial = 4, kAir = 5, kGuard = 6, kHit = 7, kU = 15 };
+// features in nibble order
+enum Feat : int { fD = 0, fH, fA, fS, fO, fL, fP, fM, fC, kFeats };
+inline constexpr uint16_t kMaskAll = 0x1FF & ~(1u << fL);   // L is not built in v1
+
+// fight buttons only: no START (0x0008), SELECT (0x0001), PS
+inline constexpr uint16_t kFightButtons = 0xFF00u | 0x0002u | 0x0004u;   // L2 R2 L1 R1 Tri Cir Cross Sq, L3, R3
+
+struct Band {
+    float dist[5] = { 2.5f, 5.0f, 9.0f, 15.0f, 25.0f };
+    float h_lo = -1.5f, h_hi = 1.5f;
+    float a_front = 60.0f, a_side = 120.0f;
+    uint16_t hp_low = 300, hp_gap = 150;
+    int32_t vg[2] = { 2500, 7500 };
+    float air_y = 100.0f;   // off: stage floors are not at y = 0, so AIR comes from the action class (MOVE map)
+    uint8_t min_count[4] = { 6, 4, 3, 2 };
+};
+struct Step { uint16_t buttons; uint8_t dir, mag, ticks; };
+struct Action { uint8_t steps = 0, cls = 0; uint16_t ticks = 0; Step s[kMaxSteps]; };
+struct KeyEnt { uint64_t key; uint32_t first; uint16_t n, total; };
+struct Choice { uint16_t action, count; };
+struct Level { float temp = 1.0f; uint8_t delay_add = 0, delay_mode = 0; uint16_t mistakes = 0; uint8_t punish = 50; };
+struct Style { bool on = false; uint16_t source = 0; float cls[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }; float band[6] = { 1, 1, 1, 1, 1, 1 }; };
+
+struct Ghost {
+    uint32_t gameplay = 0, schema = 0, build = 0;
+    uint16_t mask = 0, character = 0, costume = 0xFFFF, opponent = 0xFFFF;
+    uint8_t level = 4, flags = 0;
+    std::string alias;
+    uint64_t created = 0;
+    uint32_t matches = 0, ticks = 0;
+    uint8_t sha[32] = {};
+    Band band;
+    std::vector<std::pair<uint32_t, uint8_t>> move;
+    std::vector<Action> act;
+    std::vector<KeyEnt> keys[4];
+    std::vector<Choice> choi;
+    uint16_t reac[32] = {};
+    Level lev[4];
+    uint16_t stat[16] = {};
+    Style style;
+    int cls_of(int32_t a) const
+    {
+        size_t lo = 0, hi = move.size();
+        while (lo < hi) { const size_t m = (lo + hi) / 2; if (move[m].first < (uint32_t)a) lo = m + 1; else hi = m; }
+        return (lo < move.size() && move[lo].first == (uint32_t)a) ? move[lo].second : kU;
+    }
+    const KeyEnt* find(int level, uint64_t key) const
+    {
+        const auto& v = keys[level];
+        size_t lo = 0, hi = v.size();
+        while (lo < hi) { const size_t m = (lo + hi) / 2; if (v[m].key < key) lo = m + 1; else hi = m; }
+        return (lo < v.size() && v[lo].key == key) ? &v[lo] : nullptr;
+    }
+};
+
+// ---- little-endian reads ----
+inline uint16_t rd16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+inline uint32_t rd32(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+inline uint64_t rd64(const uint8_t* p) { return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32); }
+inline float rdf(const uint8_t* p) { uint32_t u = rd32(p); float f; std::memcpy(&f, &u, 4); return f; }
+inline uint32_t tag(const char* t) { return (uint32_t)(uint8_t)t[0] | ((uint32_t)(uint8_t)t[1] << 8) | ((uint32_t)(uint8_t)t[2] << 16) | ((uint32_t)(uint8_t)t[3] << 24); }
+inline bool alias_ok(const std::string& a)
+{
+    if (a.empty() || a.size() > 31) return false;
+    for (char c : a) if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ' || c == '_' || c == '-')) return false;
+    return true;
+}
+inline bool finite_in(float v, float lo, float hi) { return v == v && v >= lo && v <= hi; }
+
+// Load and validate a whole file: false (and *why) on ANY failure; nothing is half loaded. expect_char < 0 = any character.
+inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_t expect_gameplay = kGameplayId, int expect_char = -1)
+{
+    auto no = [&](const std::string& w) { if (why) *why = w; return false; };
+    Ghost x;
+    if (n < (size_t)kHeader || n > kMaxFile) return no("size");
+    if (std::memcmp(d, "JGHOST\r\n", 8)) return no("magic");
+    if (rd16(d + 8) != kVersion) return no("format version " + std::to_string(rd16(d + 8)));
+    if (rd16(d + 10) != kHeader) return no("header size");
+    x.gameplay = rd32(d + 12); x.schema = rd32(d + 16); x.mask = rd16(d + 20); x.character = rd16(d + 22); x.costume = rd16(d + 24);
+    x.opponent = rd16(d + 26); x.level = d[28]; x.flags = d[29];
+    if (rd16(d + 30)) return no("reserved bytes");
+    for (int i = 116 + 4; i < kHeader; i++) if (d[i]) return no("reserved bytes");
+    if (x.gameplay != expect_gameplay) return no("built for gameplay id " + std::to_string(x.gameplay) + ", this game is " + std::to_string(expect_gameplay));
+    if (x.schema != kSchemaId) return no("key schema");
+    if (x.mask & ~0x1FFu) return no("feature mask");
+    if (x.character > 999) return no("character id");
+    if (expect_char >= 0 && x.character != expect_char) return no("ghost of character " + std::to_string(x.character) + ", the slot plays " + std::to_string(expect_char));
+    if (x.level < 1 || x.level > 4 || (x.flags & ~7u)) return no("level / flags");
+    { size_t k = 0; while (k < 32 && d[32 + k]) k++;
+      for (size_t j = k; j < 32; j++) if (d[32 + j]) return no("alias padding");
+      x.alias.assign((const char*)d + 32, k); if (!alias_ok(x.alias)) return no("alias"); }
+    x.created = rd64(d + 64); x.matches = rd32(d + 72); x.ticks = rd32(d + 76);
+    const uint32_t body = rd32(d + 80);
+    if ((size_t)body != n - kHeader) return no("body size");
+    std::memcpy(x.sha, d + 84, 32);
+    x.build = rd32(d + 116);
+    const uint8_t* b = d + kHeader;
+    { jpsm::Sha256 h; h.update(b, body); const jpsm::Digest dg = h.finish(); if (std::memcmp(dg.data(), x.sha, 32)) return no("body SHA-256"); }
+    if (body < 4) return no("section table");
+    const uint32_t cnt = rd16(b);
+    if (cnt == 0 || cnt > 16 || rd16(b + 2) || 4 + 12ull * cnt > body) return no("section table");
+    static const char* kTags[] = { "BAND", "MOVE", "ACTN", "KEY0", "KEY1", "KEY2", "KEY3", "CHOI", "REAC", "LEVL", "STAT", "STYL" };
+    static const uint32_t kRec[] = { 64, 8, (uint32_t)kActRec, 16, 16, 16, 16, 4, 64, 32, 32, 64 };
+    static const uint32_t kMaxN[] = { 1, 4096, 1024, 65536, 65536, 65536, 65536, 65536 * 16, 1, 1, 1, 1 };
+    const uint8_t* sec[12] = {}; uint32_t ssz[12] = {};
+    std::vector<std::pair<uint32_t, uint32_t>> spans;
+    for (uint32_t i = 0; i < cnt; i++) {
+        const uint8_t* e = b + 4 + 12 * i;
+        const uint32_t t = rd32(e), off = rd32(e + 4), sz = rd32(e + 8);
+        int k = -1; for (int j = 0; j < 12; j++) if (t == tag(kTags[j])) k = j;
+        if (k < 0) return no("unknown section");
+        if (sec[k]) return no("section twice");
+        if (off < 4 + 12 * cnt || (uint64_t)off + sz > body) return no("section outside the body");
+        if (sz % kRec[k] || sz / kRec[k] > kMaxN[k] || ((k == 0 || k >= 8) && sz != kRec[k])) return no(std::string("section size ") + kTags[k]);
+        for (auto& s : spans) if (off < s.first + s.second && s.first < off + sz) return no("sections overlap");
+        spans.push_back({ off, sz });
+        sec[k] = b + off; ssz[k] = sz;
+    }
+    for (int k = 0; k <= 10; k++) if (!sec[k]) return no(std::string("missing section ") + kTags[k]);
+    {   // BAND
+        const uint8_t* p = sec[0];
+        for (int i = 0; i < 5; i++) { x.band.dist[i] = rdf(p + 4 * i); if (!finite_in(x.band.dist[i], 0.01f, 1000.0f) || (i && x.band.dist[i] <= x.band.dist[i - 1])) return no("BAND distance"); }
+        x.band.h_lo = rdf(p + 20); x.band.h_hi = rdf(p + 24); x.band.a_front = rdf(p + 28); x.band.a_side = rdf(p + 32);
+        if (!finite_in(x.band.h_lo, -100, 0) || !finite_in(x.band.h_hi, 0, 100) || !finite_in(x.band.a_front, 1, 179) || !finite_in(x.band.a_side, x.band.a_front, 180)) return no("BAND edges");
+        x.band.hp_low = rd16(p + 36); x.band.hp_gap = rd16(p + 38);
+        x.band.vg[0] = (int32_t)rd32(p + 40); x.band.vg[1] = (int32_t)rd32(p + 44);
+        x.band.air_y = rdf(p + 48);
+        if (x.band.hp_low > 1000 || x.band.hp_gap > 1000 || x.band.vg[0] < 0 || x.band.vg[1] < x.band.vg[0] || !finite_in(x.band.air_y, 0, 100)) return no("BAND values");
+        for (int i = 0; i < 4; i++) { x.band.min_count[i] = p[52 + i]; if (!x.band.min_count[i]) return no("BAND min count"); }
+        for (int i = 56; i < 64; i++) if (p[i]) return no("BAND reserved");
+    }
+    for (uint32_t i = 0; i < ssz[1] / 8; i++) {   // MOVE
+        const uint8_t* p = sec[1] + 8 * i;
+        const uint32_t a = rd32(p); const uint8_t c = p[4];
+        if (c > kHit || p[5] || p[6] || p[7]) return no("MOVE entry");
+        if (!x.move.empty() && a <= x.move.back().first) return no("MOVE order");
+        x.move.push_back({ a, c });
+    }
+    for (uint32_t i = 0; i < ssz[2] / kActRec; i++) {   // ACTN
+        const uint8_t* p = sec[2] + kActRec * i;
+        Action a; a.steps = p[0]; a.cls = p[1]; a.ticks = rd16(p + 2);
+        if (a.steps < 1 || a.steps > kMaxSteps || a.cls > kGuard) return no("ACTN steps / class");
+        unsigned sum = 0;
+        for (int s = 0; s < kMaxSteps; s++) {
+            const uint8_t* q = p + 4 + 6 * s;
+            Step st{ rd16(q), q[2], q[3], q[4] };
+            if (s >= a.steps) { if (st.buttons || st.dir || st.mag || st.ticks || q[5]) return no("ACTN padding"); continue; }
+            if ((st.buttons & ~kFightButtons) || st.dir > 8 || st.mag > 2 || st.ticks < 1 || st.ticks > kMaxTicks || q[5] || ((st.dir == 0) != (st.mag == 0))) return no("ACTN step");
+            a.s[s] = st; sum += st.ticks;
+        }
+        if (sum != a.ticks || sum > 4u * kMaxTicks) return no("ACTN ticks");
+        x.act.push_back(a);
+    }
+    if (x.act.empty()) return no("no actions");
+    for (uint32_t i = 0; i < ssz[7] / 4; i++) {   // CHOI
+        const uint8_t* p = sec[7] + 4 * i;
+        Choice c{ rd16(p), rd16(p + 2) };
+        if (c.action >= x.act.size() || !c.count) return no("CHOI entry");
+        x.choi.push_back(c);
+    }
+    for (int lv = 0; lv < 4; lv++) {   // KEY0..3
+        for (uint32_t i = 0; i < ssz[3 + lv] / 16; i++) {
+            const uint8_t* p = sec[3 + lv] + 16 * i;
+            KeyEnt k{ rd64(p), rd32(p + 8), rd16(p + 12), rd16(p + 14) };
+            if ((int)(k.key >> 60) != lv) return no("KEY level nibble");
+            if (!x.keys[lv].empty() && k.key <= x.keys[lv].back().key) return no("KEY order");
+            if (!k.n || k.n > 16 || (uint64_t)k.first + k.n > x.choi.size() || !k.total) return no("KEY choices");
+            unsigned s = 0; for (unsigned j = 0; j < k.n; j++) s += x.choi[k.first + j].count;
+            if (s > k.total) return no("KEY total");
+            x.keys[lv].push_back(k);
+        }
+    }
+    for (int i = 0; i < 32; i++) x.reac[i] = rd16(sec[8] + 2 * i);
+    for (int i = 0; i < 4; i++) {   // LEVL
+        const uint8_t* p = sec[9] + 8 * i;
+        Level l; l.temp = rd16(p) / 100.0f; l.delay_add = p[2]; l.delay_mode = p[3]; l.mistakes = rd16(p + 4); l.punish = p[6];
+        if (rd16(p) < 10 || rd16(p) > 1000 || l.delay_add > 31 || l.delay_mode > 2 || l.mistakes > 1000 || l.punish > 100 || p[7]) return no("LEVL entry");
+        x.lev[i] = l;
+    }
+    for (int i = 0; i < 16; i++) x.stat[i] = rd16(sec[10] + 2 * i);
+    if (sec[11]) {   // STYL (optional)
+        const uint8_t* p = sec[11];
+        if (rd16(p) != 1 || rd16(p + 2) > 3 || rd32(p + 4)) return no("STYL header");
+        x.style.on = true; x.style.source = rd16(p + 2);
+        for (int i = 0; i < 8; i++) { x.style.cls[i] = rdf(p + 8 + 4 * i); if (!finite_in(x.style.cls[i], 0.25f, 4.0f)) return no("STYL value"); }
+        for (int i = 0; i < 6; i++) { x.style.band[i] = rdf(p + 40 + 4 * i); if (!finite_in(x.style.band[i], 0.25f, 4.0f)) return no("STYL value"); }
+    }
+    *g = std::move(x);
+    return true;
+}
+
+// ---- the situation ----
+struct Obs { bool ok = false; float x = 0, y = 0, z = 0, yaw = 0; int32_t hp = 0, hp_max = 0, act = -1; };   // yaw degrees [0, 360)
+
+inline double wrap180(double a) { while (a > 180.0) a -= 360.0; while (a < -180.0) a += 360.0; return a; }
+
+// own state class: the MOVE map, airborne when off the ground in a neutral / moving state
+inline int state_class(const Ghost& g, const Obs& o)
+{
+    if (!o.ok) return kU;
+    int c = g.cls_of(o.act);
+    if ((c == kNeutral || c == kMove) && o.y > g.band.air_y) c = kAir;
+    return c;
+}
+
+// features of `me` against `opp` (opp_state: the opponent's row taken `delay` ticks ago), vg = my team's gauge (-1 unknown), prev = the
+// class of my previous chunk (kU none)
+inline void features(const Ghost& g, const Obs& me, const Obs& opp_now, const Obs& opp_then, int32_t vg, int prev, uint8_t f[kFeats])
+{
+    for (int i = 0; i < kFeats; i++) f[i] = kU;
+    const Band& b = g.band;
+    if (me.ok && opp_now.ok) {
+        const double dx = (double)opp_now.x - me.x, dz = (double)opp_now.z - me.z, d = std::sqrt(dx * dx + dz * dz);
+        int k = 0; while (k < 5 && d >= b.dist[k]) k++;
+        f[fD] = (uint8_t)k;
+        const double dy = (double)opp_now.y - me.y;
+        f[fH] = dy < b.h_lo ? 0 : dy > b.h_hi ? 2 : 1;
+        if (d > 1e-4) {
+            double dir = std::atan2(dx, dz) * 57.29577951308232;
+            const double a = std::fabs(wrap180(dir - me.yaw));
+            f[fA] = a < b.a_front ? 0 : a < b.a_side ? 1 : 2;
+        } else f[fA] = 0;
+        if (me.hp_max > 0 && opp_now.hp_max > 0) {
+            const int mf = (int)((int64_t)me.hp * 1000 / me.hp_max), of = (int)((int64_t)opp_now.hp * 1000 / opp_now.hp_max);
+            f[fP] = mf < b.hp_low ? 0 : mf < of - b.hp_gap ? 1 : mf > of + b.hp_gap ? 3 : 2;
+        }
+    }
+    f[fS] = (uint8_t)state_class(g, me);
+    f[fO] = (uint8_t)state_class(g, opp_then);
+    if (vg >= 0) f[fM] = vg < b.vg[0] ? 0 : vg < b.vg[1] ? 1 : 2;
+    f[fC] = (uint8_t)(prev < 0 || prev > 15 ? kU : prev);
+    for (int i = 0; i < kFeats; i++) if (!((g.mask >> i) & 1)) f[i] = kU;
+}
+
+inline uint8_t d3(uint8_t d) { return d == kU ? kU : d <= 1 ? 0 : d <= 3 ? 1 : 2; }
+// level 0: D H A S O P M C; 1: D H A S O; 2: D3 S O; 3: D3 S. Nibble i = feature i (D in nibble 0), unused 0xF, level in the top nibble.
+inline uint64_t make_key(int level, const uint8_t f[kFeats])
+{
+    uint8_t v[kFeats];
+    for (int i = 0; i < kFeats; i++) v[i] = kU;
+    v[fD] = f[fD]; v[fS] = f[fS];
+    if (level <= 2) v[fO] = f[fO];
+    if (level <= 1) { v[fH] = f[fH]; v[fA] = f[fA]; }
+    if (level == 0) { v[fP] = f[fP]; v[fM] = f[fM]; v[fC] = f[fC]; }
+    if (level >= 2) v[fD] = d3(f[fD]);
+    uint64_t k = (uint64_t)level << 60;
+    for (int i = 0; i < 15; i++) k |= (uint64_t)(i < kFeats ? (v[i] & 0xF) : 0xF) << (4 * i);
+    return k;
+}
+
+// ---- RNG: splitmix64 ----
+struct Rng {
+    uint64_t s = 0;
+    uint64_t next() { uint64_t z = (s += 0x9E3779B97F4A7C15ull); z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; return z ^ (z >> 31); }
+    double unit() { return (next() >> 11) * (1.0 / 9007199254740992.0); }
+};
+inline uint64_t fight_seed(uint32_t game_seed, const uint8_t sha[32], uint32_t fight_no)
+{
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](uint8_t c) { h ^= c; h *= 1099511628211ull; };
+    for (int i = 0; i < 4; i++) mix((uint8_t)(game_seed >> (8 * i)));
+    for (int i = 0; i < 8; i++) mix(sha[i]);
+    for (int i = 0; i < 4; i++) mix((uint8_t)(fight_no >> (8 * i)));
+    return h;
+}
+
+// ---- the policy ----
+// Output of one tick: buttons, and a stick direction RELATIVE to the line to the opponent (dir 0 neutral, 1 toward, then 45 degrees each
+// toward "right" = (tz, -tx) of the unit vector t to the opponent: 2 toward-right, 3 right, 4 away-right, 5 away, 6 away-left, 7 left,
+// 8 toward-left), mag 0-2 (half / full). cpu = 1: hand the slot back to the game's own CPU this tick.
+struct Out { uint16_t buttons = 0; uint8_t dir = 0, mag = 0; bool cpu = false; };
+
+enum Src : uint8_t { kSrcL0 = 0, kSrcL1, kSrcL2, kSrcL3, kSrcHouse, kSrcCpu, kSrcMistake, kSrcN };
+
+struct Stats { uint32_t decisions = 0, src[kSrcN] = {}, interrupts = 0, punished = 0, cpu_ticks = 0, ticks = 0; uint32_t cls[8] = {}; };
+
+// Decision trace (JSP_GHOST_TRACE) for one decision
+struct Trace { uint32_t tick; uint8_t src, level, delay, cls; uint64_t key; int action; double weight; const char* why; };
+
+class Policy {
+public:
+    static constexpr int kRing = 32;
+    static constexpr int kCpuStay = 30;      // ticks the game's CPU keeps the slot after a miss
+    static constexpr int kPunishWatch = 20;  // ticks after a chunk starts that a hit counts against it
+    static constexpr int kMinRun = 4;        // a chunk runs this long before an interrupt can stop it
+
+    void reset(const Ghost* g, const Ghost* house, int level, uint64_t seed)
+    {
+        g_ = g; h_ = house; lv_ = level < 1 ? 1 : level > 4 ? 4 : level; rng_.s = seed;
+        cur_ = -1; step_ = 0; left_ = 0; ran_ = 0; prev_cls_ = -1; cpu_until_ = 0; tick_ = 0; n_ = 0;
+        punish_.clear(); watch_ = 0; st_ = Stats(); opp_cls_prev_ = kU; opp_new_at_ = -1000; in_hit_ = false; mist_wait_ = 0;
+    }
+    const Stats& stats() const { return st_; }
+
+    // One fight tick. me/opp: this tick's rows; vg: my team's gauge. tr (optional): set when a decision was made this tick.
+    Out tick(const Obs& me, const Obs& opp, int32_t vg, Trace* tr = nullptr, bool* decided = nullptr)
+    {
+        if (decided) *decided = false;
+        st_.ticks++;
+        ring_[tick_ % kRing] = opp; tick_++; if (n_ < kRing) n_++;
+        const Ghost& g = *g_;
+        const int my_cls = state_class(g, me), opp_cls = state_class(g, opp);
+        if (opp_cls != opp_cls_prev_) { opp_cls_prev_ = opp_cls; opp_new_at_ = (int64_t)tick_; }
+        // punish memory: a hit taken soon after a chunk started marks it
+        if (watch_ > 0) {
+            watch_--;
+            if (my_cls == kHit && me.hp_max > 0 && (int64_t)(watch_hp_ - me.hp) * 1000 >= (int64_t)me.hp_max * 50) {
+                if (lvl().punish) { float& w = punish_[watch_key_ ^ ((uint64_t)watch_act_ << 48)]; if (w == 0) w = 1; w = w * (lvl().punish / 100.0f); if (w < 0.1f) w = 0.1f; st_.punished++; }
+                watch_ = 0;
+            }
+        }
+        Out o;
+        if (cpu_until_ > tick_) { o.cpu = true; st_.cpu_ticks++; return o; }
+        if (my_cls == kHit) { cur_ = -1; in_hit_ = true; return o; }   // hit-stun: neutral, decide when it ends
+        if (mist_wait_ > 0) { mist_wait_--; ran_++; if (mist_wait_ > 0) return o; }
+        bool need = cur_ < 0 && mist_wait_ == 0;
+        if (in_hit_) { in_hit_ = false; need = true; }
+        if (!need && cur_ >= 0 && ran_ >= kMinRun) {   // the opponent started something new, seen after the reaction delay
+            const Action& a = act_of(cur_);
+            const bool soft = a.cls == kNeutral || a.cls == kMove || a.cls == kGuard;
+            if (soft && (opp_cls == kLight || opp_cls == kHeavy || opp_cls == kSpecial) && (int64_t)tick_ - opp_new_at_ == react_) { need = true; st_.interrupts++; }
+        }
+        if (need) decide(me, opp, vg, tr, decided);
+        if (cpu_until_ > tick_) { o.cpu = true; st_.cpu_ticks++; return o; }
+        if (mist_wait_ > 0) return o;
+        if (cur_ < 0) return o;
+        const Action& a = act_of(cur_);
+        const Step& s = a.s[step_];
+        o.buttons = s.buttons; o.dir = s.dir; o.mag = s.mag;
+        ran_++;
+        if (++left_ >= s.ticks) { left_ = 0; if (++step_ >= a.steps) { cur_ = -1; } }
+        return o;
+    }
+
+private:
+    const Level& lvl() const { return g_->lev[lv_ - 1]; }
+    const Action& act_of(int id) const { return (id & 0x10000) ? h_->act[id & 0xFFFF] : g_->act[id]; }
+    int pct_delay(double q) const
+    {
+        uint32_t tot = 0; for (int i = 0; i < 32; i++) tot += g_->reac[i];
+        if (!tot) return 6;
+        uint32_t acc = 0; for (int i = 0; i < 32; i++) { acc += g_->reac[i]; if (acc >= q * tot) return i; }
+        return 31;
+    }
+    int draw_delay(double u) const
+    {
+        const Level& l = lvl();
+        int d;
+        if (l.delay_mode == 2) d = 0;
+        else if (l.delay_mode == 1) d = pct_delay(0.25);
+        else d = pct_delay(u <= 0 ? 1e-9 : u);
+        d += l.delay_add;
+        return d < 0 ? 0 : d > kRing - 1 ? kRing - 1 : d;
+    }
+    const Obs& opp_back(int d) const { const int k = d < n_ - 1 ? d : n_ - 1; return ring_[(tick_ - 1 - k) % kRing]; }
+
+    // the first trusted entry of the back-off ladder in ghost gh (nullptr when none)
+    const KeyEnt* lookup(const Ghost& gh, const uint8_t f[kFeats], int* level, uint64_t* key) const
+    {
+        for (int lv = 0; lv < 4; lv++) {
+            const uint64_t k = make_key(lv, f);
+            const KeyEnt* e = gh.find(lv, k);
+            if (e && e->total >= gh.band.min_count[lv]) { *level = lv; *key = k; return e; }
+        }
+        return nullptr;
+    }
+    int pick(const Ghost& gh, const KeyEnt& e, uint64_t key, double u, double* wsel, int dband, bool house = false) const
+    {
+        double w[16], sum = 0;
+        const float t = lvl().temp;
+        for (unsigned j = 0; j < e.n; j++) {
+            const Choice& c = gh.choi[e.first + j];
+            double x = std::pow((double)c.count, 1.0 / t);
+            auto it = punish_.find(key ^ ((uint64_t)(c.action | (house ? 0x8000u : 0u)) << 48));
+            if (it != punish_.end()) x *= it->second;
+            if (g_->style.on) { x *= g_->style.cls[gh.act[c.action].cls & 7]; if (dband >= 0 && dband < 6) x *= g_->style.band[dband]; }
+            w[j] = x; sum += x;
+        }
+        double r = u * sum, acc = 0;
+        for (unsigned j = 0; j < e.n; j++) { acc += w[j]; if (r < acc || j + 1 == e.n) { *wsel = sum > 0 ? w[j] / sum : 0; return gh.choi[e.first + j].action; } }
+        return gh.choi[e.first].action;
+    }
+    void decide(const Obs& me, const Obs& opp, int32_t vg, Trace* tr, bool* decided)
+    {
+        const double ud = rng_.unit(), um = rng_.unit(), up = rng_.unit();   // always three draws: the stream never shifts
+        st_.decisions++;
+        if (decided) *decided = true;
+        const int d = draw_delay(ud);
+        react_ = d;
+        uint8_t f[kFeats];
+        features(*g_, me, opp, opp_back(d), vg, prev_cls_, f);
+        int level = -1; uint64_t key = 0; double wsel = 0; int src = kSrcCpu, action = -1;
+        const char* why = "";
+        if (um * 1000.0 < lvl().mistakes) {   // a mistake: stand still a moment, or a random answer from the coarsest table
+            src = kSrcMistake; why = "mistake";
+            const uint64_t k3 = make_key(3, f);
+            const KeyEnt* e = g_->find(3, k3);
+            if (up < 0.5 || !e) { mist_wait_ = 6 + (int)(up * 12.0); cur_ = -1; }
+            else { action = g_->choi[e->first + (unsigned)(up * 2.0 * e->n) % e->n].action; level = 3; key = k3; }
+        } else {
+            const KeyEnt* e = lookup(*g_, f, &level, &key);
+            if (e) { src = level; action = pick(*g_, *e, key, up, &wsel, f[fD]); why = "key"; }
+            else if (h_) {
+                e = lookup(*h_, f, &level, &key);
+                if (e) { src = kSrcHouse; action = pick(*h_, *e, key, up, &wsel, f[fD], true) | 0x10000; why = "house"; }
+            }
+            if (action < 0) { src = kSrcCpu; why = "miss: the game's CPU"; cpu_until_ = tick_ + kCpuStay; cur_ = -1; }
+        }
+        st_.src[src]++;
+        if (action >= 0) {
+            cur_ = action; step_ = 0; left_ = 0; ran_ = 0;
+            const Action& a = act_of(cur_);
+            prev_cls_ = a.cls; st_.cls[a.cls & 7]++;
+            watch_ = kPunishWatch; watch_hp_ = me.hp; watch_key_ = key; watch_act_ = (uint32_t)(action & 0xFFFF) | ((action & 0x10000) ? 0x8000u : 0u);
+        }
+        if (tr) *tr = Trace{ (uint32_t)(tick_ - 1), (uint8_t)src, (uint8_t)(level < 0 ? 15 : level), (uint8_t)d, (uint8_t)(action >= 0 ? act_of(action).cls : 15), key, action, wsel, why };
+    }
+
+    const Ghost* g_ = nullptr; const Ghost* h_ = nullptr;
+    int lv_ = 4;
+    Rng rng_;
+    int cur_ = -1, step_ = 0, left_ = 0, ran_ = 0, prev_cls_ = -1, react_ = 0, mist_wait_ = 0;
+    uint64_t tick_ = 0, cpu_until_ = 0;
+    Obs ring_[kRing]; int n_ = 0;
+    std::unordered_map<uint64_t, float> punish_;
+    int watch_ = 0; int32_t watch_hp_ = 0; uint64_t watch_key_ = 0; uint32_t watch_act_ = 0;
+    int opp_cls_prev_ = kU; int64_t opp_new_at_ = -1000; bool in_hit_ = false;
+    Stats st_;
+};
+
+// A relative direction (1..8) as a world (x, z) unit vector, given the unit vector (tx, tz) toward the opponent.
+inline void dir_world(uint8_t dir, double tx, double tz, double* wx, double* wz)
+{
+    const double a = (dir - 1) * 0.7853981633974483, c = std::cos(a), s = std::sin(a);
+    const double rx = tz, rz = -tx;   // "right"
+    *wx = tx * c + rx * s; *wz = tz * c + rz * s;
+}
+// The stick for a world direction, from the fighter's camera rows (right rx/rz, look lx/lz on the ground plane): 128 +- 127 * magnitude.
+inline void stick_for(double wx, double wz, double crx, double crz, double clx, double clz, uint8_t mag, uint8_t* sx, uint8_t* sy)
+{
+    double x = wx * crx + wz * crz, y = wx * clx + wz * clz;
+    const double l = std::sqrt(x * x + y * y);
+    if (l < 1e-6 || !mag) { *sx = 128; *sy = 128; return; }
+    const double m = mag == 1 ? 0.55 : 1.0;
+    x = x / l * m; y = y / l * m;
+    int ix = (int)std::lround(128.0 + x * 127.0), iy = (int)std::lround(128.0 - y * 127.0);
+    *sx = (uint8_t)(ix < 0 ? 0 : ix > 255 ? 255 : ix); *sy = (uint8_t)(iy < 0 ? 0 : iy > 255 ? 255 : iy);
+}
+
+}  // namespace jgh

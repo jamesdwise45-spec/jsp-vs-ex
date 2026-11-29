@@ -38,7 +38,12 @@ extern "C" int jsp_ghost_stage(void);                                 // jsp_gam
 extern "C" int jsp_ghost_time_limit(void);                            // jsp_game.cpp: Stage Select's time limit (s, 0 unlimited), -1
 extern "C" uint32_t jsp_net_build_word(void);                         // jsp_net_game.cpp
 
-extern "C" volatile int g_ghost_rec_on = 0;
+extern "C" volatile int g_ghost_rec_on = 0;   // the notes and the per-frame read run (recording, or a ghost playing: jsp_ghost.cpp)
+// jsp_ghost.cpp (Phase 1, JSP_GHOST_PLAY): the ghost driver is fed the same rows the recorder writes
+extern "C" int jsp_ghost_play_install(void);
+extern "C" volatile int g_ghost_play_on;
+extern "C" void jsp_ghost_play_icall(uint32_t target, const uint64_t* gpr);
+void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, uint32_t fight_no);
 
 namespace {
 
@@ -79,11 +84,14 @@ jgr::Span g_span(45);
 uint32_t g_tick = 0;
 std::vector<jgr::Pad> g_feed; size_t g_feed_i = 0; bool g_feed_said = false;
 bool g_dropped = false;     // this fight's recording was dropped (the gate closed during it)
+bool g_rec_write = false;   // JSP_GHOST_RECORD=1: rows go to a file (else only to the ghost)
+uint32_t g_fight_no = 0;    // fights opened since start-up
 
 }  // namespace
 
 extern "C" void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr)
 {
+    if (g_ghost_play_on) jsp_ghost_play_icall(target, gpr);   // the ghost's pad objects and cameras
     if (!g_timer_obj) {   // the fight timer's HUD part (class 0x0087A160): its update (vtable slot 0x10) and draw (0x14) get r3 = itself
         static const uint32_t upd = vm_read32(vm_read32(kTimerVt + 0x10)), drw = vm_read32(vm_read32(kTimerVt + 0x14));
         if (target == upd || target == drw) { const uint32_t o = (uint32_t)gpr[3]; if (plausible(o) && vm_read32(o) == kTimerVt) g_timer_obj = o; }
@@ -247,7 +255,7 @@ void open_file()
     std::setvbuf(g_f, buf, _IOFBF, sizeof buf);
     const std::string h = jgr::header(m);
     std::fwrite(h.data(), 1, h.size(), g_f);
-    g_tick = 0; g_dropped = false;
+    g_dropped = false;
     std::printf("[ghost] recording %s\n", g_path.c_str()); std::fflush(stdout);
     load_feed();
 }
@@ -258,11 +266,16 @@ extern "C" void jsp_ghost_rec_install(void)
 {
     char v[16] = {};
     const bool on = jgr::key_on(jsp_setting_get(jgr::kKey, v, sizeof v) ? v : nullptr);
-    if (!on) return;
-    if (!jsp_game_is_us()) { std::printf("[ghost] recorder: " JSP_NOT_THIS_DISC "\n"); std::fflush(stdout); return; }
+    char pv[8] = {};
+    const bool play = jsp_setting_get("JSP_GHOST_PLAY", pv, sizeof pv) && pv[0];
+    if (!on && !play) return;
+    if (!jsp_game_is_us()) { std::printf("[ghost] recorder / ghost: " JSP_NOT_THIS_DISC "\n"); std::fflush(stdout); return; }
     char lg[8] = {}; g_log = jsp_setting_get("JSP_GHOST_LOG", lg, sizeof lg) && lg[0] == '1';
+    const bool ghost = play && jsp_ghost_play_install();
+    if (!on && !ghost) return;
+    g_rec_write = on;
     g_ghost_rec_on = 1;
-    std::printf("[ghost] recorder on (JSP_GHOST_RECORD=1): offline fights go to %s\\ghost_rec\n", run_dir().c_str()); std::fflush(stdout);
+    if (on) { std::printf("[ghost] recorder on (JSP_GHOST_RECORD=1): offline fights go to %s\\ghost_rec\n", run_dir().c_str()); std::fflush(stdout); }
 }
 
 // Port 0's pad read, after every other filter: the pad the game reads this frame.
@@ -271,18 +284,19 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     const uint32_t vt = mode_vt();
     const bool gate = jgr::gate(true, jsp_session_on() != 0, vt == kOnlineVt, vt != 0 && vt != kOnlineVt);
     const bool fight = jsp_training_fight_scene() != 0 && jsp_ghost_p1_can_move() != 0 && vm_read32(0x0094DEC4u) >= 0xBu;
-    if (g_f && !gate) { g_dropped = true; close_file("an online or rollback session"); g_span.reset(); }
+    if (!gate && g_span.open()) { if (g_f) { g_dropped = true; close_file("an online or rollback session"); } g_span.reset(); }
+    bool opened = false;
     switch (g_span.step(fight && gate)) {
     case jgr::Span::Ev::Open:
         { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); g_state.clear(); }
-        g_timer_obj = 0;
-        open_file();
+        g_timer_obj = 0; g_tick = 0; g_fight_no++; opened = true;
+        if (g_rec_write) open_file();
         break;
-    case jgr::Span::Ev::Close: close_file("fight over"); return;
+    case jgr::Span::Ev::Close: close_file("fight over"); if (g_ghost_play_on) jsp_ghost_play_row(jgr::Row(), false, false, g_fight_no); return;
     default: break;
     }
-    if (!g_f || !g_span.open() || !fight) return;
-    if (!g_feed.empty()) {   // TEST: the fed row replaces Player 1's pad (offline only: g_f exists only past the gate)
+    if (!g_span.open() || !fight || !gate) { if (g_ghost_play_on) jsp_ghost_play_row(jgr::Row(), false, false, g_fight_no); return; }
+    if (g_f && !g_feed.empty()) {   // TEST: the fed row replaces Player 1's pad (offline only: g_f exists only past the gate)
         if (g_feed_i < g_feed.size()) { const jgr::Pad& p = g_feed[g_feed_i++]; *b = p.buttons; *lx = p.lx; *ly = p.ly; rx = p.rx; ry = p.ry; }
         else if (!g_feed_said) { g_feed_said = true; std::printf("[ghost] TEST feed ended at tick %u: the pad again\n", g_tick); std::fflush(stdout); }
     }
@@ -290,6 +304,8 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     r.tick = g_tick++;
     r.pad.buttons = *b; r.pad.lx = (uint8_t)*lx; r.pad.ly = (uint8_t)*ly; r.pad.rx = (uint8_t)rx; r.pad.ry = (uint8_t)ry; r.pad.connected = true;
     read_state(&r);
+    if (g_ghost_play_on) jsp_ghost_play_row(r, true, opened, g_fight_no);   // the ghost plays its slot from the same row
+    if (!g_f) return;
     char line[1024];
     const int n = jgr::format_row(r, line, sizeof line);
     if (n > 0) std::fwrite(line, 1, (size_t)n, g_f);

@@ -569,6 +569,42 @@ def main():
         check(sb.is_match_report("game/run/reports/jsp-match-report-1.txt") and not sb.is_match_report("game/run/reports/other.txt")
               and not sb.is_match_report("logs/jsp-match-report-1.txt"), "is_match_report: only the reports folder's report files")
 
+        # ghost recordings (the ghost CPU's training data): game/run/ghost_rec/*.csv under ghost_rec/, a manifest, the count in facts.txt
+        appg = t / "appg"
+        w(appg / "VERSION.txt", "0.7.1-test\n")
+        w(appg / "game/run/play_stderr.txt", "hello\n")
+        check(not sb.ghost_collect(appg)[0] and sb.ghost_collect(appg)[1] is None, "ghost: no ghost_rec folder, nothing")
+        zg0 = zipfile.ZipFile(sb.make(appg, out, None, None))
+        check(not any(n.startswith("ghost_rec/") for n in zg0.namelist()) and "ghost recordings" not in zg0.read("facts.txt").decode(), "ghost: none = the bundle as before")
+        zg0.close()
+        (appg / "game/run/ghost_rec").mkdir(parents=True)
+        check(sb.ghost_collect(appg)[1] is None, "ghost: an empty folder, nothing")
+        head = ("# jsp ghost recording, format 1\n# build 27d34cbc\n# date 20261129-151257\n# stage 2\n# time_limit 300\n# local_slot 0\n"
+                "# slots char/ctl/team: 39/0/0 17/2/0 28/2/1 6/2/1\ntick,buttons,lx,ly,rx,ry,connected,timer,vg0,vg1,f0_ok,f0_x\n")
+        rows = "".join(f"{i},0,128,128,128,128,1,300,0,0,1,-3.250\n" for i in range(400))
+        w(appg / "game/run/ghost_rec/20261129-151257_39-17-28-6.csv", head + rows)
+        w(appg / "game/run/ghost_rec/20261129-161000_39-39-17-6.csv", head.replace("151257", "161000") + rows)
+        w(appg / "game/run/ghost_rec/20261129-170000_39-17-28-6.csv", head + "# player Bobby\n" + rows)   # a line the recorder never writes
+        w(appg / "game/run/ghost_rec/notes.txt", "not a recording\n")
+        os.utime(appg / "game/run/ghost_rec/20261129-151257_39-17-28-6.csv", (1000000, 1000000))   # the oldest
+        w(appg / "play_settings.txt", f"JSP_GHOST_RECORD=1\nJSP_GHOST_PLAY={USERS}\\tester42\\ghosts\\house_39.jghost\nFULLSCREEN=0\n")
+        zg = zipfile.ZipFile(sb.make(appg, out, None, None))
+        gn = sorted(n for n in zg.namelist() if n.startswith("ghost_rec/"))
+        check(gn == ["ghost_rec/20261129-151257_39-17-28-6.csv", "ghost_rec/20261129-161000_39-39-17-6.csv", "ghost_rec/MANIFEST.txt"], f"ghost: the two recorder files and the manifest: {gn}")
+        check(zg.read("ghost_rec/20261129-161000_39-39-17-6.csv").decode() == head.replace("151257", "161000") + rows, "ghost: a recording goes in byte for byte")
+        man = zg.read("ghost_rec/MANIFEST.txt").decode()
+        check("kept 2 of 3" in man and "20261129-170000_39-17-28-6.csv: not the recorder's format" in man and "| 400 |" in man and "27d34cbc" in man
+              and "39/0/0 17/2/0 28/2/1 6/2/1" in man, f"ghost: the manifest lists files, rows, build, slots and the refused file: {man!r}")
+        check("JSP_GHOST_PLAY=house_39.jghost" in man and "JSP_GHOST_RECORD=1" in man and "tester42" not in man and "Bobby" not in man,
+              "ghost: the settings lines, a path as its file name only, no names")
+        fg = zg.read("facts.txt").decode()
+        check("ghost recordings: 2 file(s) in ghost_rec/, 1 skipped" in fg and "ghost_rec/MANIFEST.txt" in fg, "ghost: facts.txt gives the count")
+        zg.close()
+        gf, gm, gs = sb.ghost_collect(appg, None, cap=len(__import__("zlib").compress((head + rows).encode(), 6)) + 10)
+        check(list(gf) == ["ghost_rec/20261129-161000_39-39-17-6.csv"] and "over the ghost budget" in gm, f"ghost: over the budget the newest stay: {list(gf)}")
+        check(sb.ghost_file_ok(b"# date x\n1,2,3\n")[0] and not sb.ghost_file_ok(b"1,2,3\nhost=10.0.0.5\n")[0] and not sb.ghost_file_ok(b"# name Alice\n1,2\n")[0],
+              "ghost: only the recorder's own lines")
+
         # a missing --out folder is made; a non-existent install folder is an error exit
         check(sb.main(["--root", str(t / "nope")]) == 2, "missing install folder: exit 2")
     print("FAILED: " + "; ".join(FAILS) if FAILS else "all passed")

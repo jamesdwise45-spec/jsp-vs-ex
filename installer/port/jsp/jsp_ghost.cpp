@@ -1,0 +1,295 @@
+/* ENHANCEMENT (opt-in, off by default): the ghost CPU, Phase 1. With JSP_GHOST_PLAY=<file.jghost>, a ghost built from recordings
+ * (D:\jsp-audit\ghost\tools\p1\ghost_build.py) plays one CPU slot of an OFFLINE fight -- by default setup slot 2, the human's opponent --
+ * for the whole match. Pure part (file, key, policy): jsp_ghost_core.h, host-tested by installer/tools/ghost_core_test.cpp.
+ *
+ * Settings (play_settings.txt or the environment): JSP_GHOST_PLAY=<file>, JSP_GHOST_LEVEL=1..4 (Easy, Normal, Hard, Full; default the
+ * file's), JSP_GHOST_HOUSE=<file> (asked when the ghost has no answer), JSP_GHOST_SLOT=<0..3> (default 2), JSP_GHOST_TRACE=1.
+ *
+ * How it plays: the slot's pad object (vtable 0x00875858, the training dummy's mechanism) is handed from the CPU driver to the human one
+ * (+0x18 and +0x1FC 3 -> 1) and the ghost's pad goes in through port 1, the way Turn-based Training drives its opponent. When the ghost
+ * (and the house ghost) has no trusted answer for the situation, the pad goes back to the CPU driver for 30 ticks: the game's own CPU
+ * plays, then the ghost asks again. Sticks are made from the fighter's own camera (its right / look rows, as tb_stick_to).
+ *
+ * Offline only: it acts only while the recorder's gate holds (no rollback / online session, the battle mode is not the online one), the
+ * fight HUD is up and the slot is a CPU of the ghost's character; the instant the gate closes the pad goes back to the CPU driver. A
+ * rollback session also refuses to start while JSP_GHOST_PLAY is set (jsp_session_registry.h kDebugSwitches). Rollback code is not touched.
+ * Determinism: one splitmix64 per fight, seeded from the game's own fight seed (setup +0x1C), the ghost body's SHA-256 and the fight number.
+ * Cost when off: g_ghost_play_on is 0 and nothing here runs. */
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <mutex>
+#include <string>
+#include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include "ppu_recomp.h"
+#include "jsp_ghost_rec.h"
+#include "jsp_ghost_core.h"
+
+extern "C" int jsp_setting_get(const char* key, char* out, int n);   // jsp_settings.cpp
+extern "C" int jsp_tr_two_players(void);                              // jsp_game.cpp: Free Battle > 2 Players (port 1 is a human)
+
+extern "C" volatile int g_ghost_play_on = 0;
+
+namespace {
+
+constexpr uint32_t kSetup = 0x009540E4u, kSetupP = 0x0095158Cu;
+constexpr uint32_t kPadVt = 0x00875858u, kCamVt = 0x00874DF8u, kCamUpdate = 0x0006FF10u;
+
+bool plausible(uint32_t p) { return p >= 0x10000u && p < 0xF0000000u && !(p & 3u); }
+float fget(uint32_t ea) { union { uint32_t u; float f; } c; c.u = vm_read32(ea); return c.f; }
+uint32_t setup_field(int slot, uint32_t off) { return kSetup + 0x2Cu * (uint32_t)slot + off; }
+bool pad_getter(uint32_t t)
+{
+    return t == 0x0009D5ACu || t == 0x0009D680u || t == 0x0009D6A8u || t == 0x0009D6D0u || t == 0x0009D6D8u || t == 0x0009D728u || t == 0x0009D750u;
+}
+
+jgh::Ghost g_ghost, g_house;
+bool g_have_house = false;
+int g_level = 4, g_slot = 2;
+bool g_trace_on = false;
+
+std::mutex g_mu;   // the notes (game threads) against the tick (pad read)
+std::vector<uint32_t> g_pads;   // pad objects seen this fight
+std::vector<uint32_t> g_cams;   // camera objects seen this fight
+
+struct Live {
+    bool on = false;            // the ghost plays this fight
+    bool refused = false;       // this fight was checked and the ghost does not play it
+    uint32_t pad = 0;           // the slot's pad object
+    bool flipped = false;       // the pad is on the human driver (the ghost's)
+    uint16_t b = 0; uint8_t lx = 128, ly = 128;   // the pad served on port 1
+    jgh::Policy pol;
+    uint32_t fight = 0, ticks = 0, cam_miss = 0;
+    double us_sum = 0, us_max = 0;
+    FILE* trace = nullptr;
+} g;
+
+bool read_file(const char* path, std::vector<uint8_t>* out)
+{
+    out->clear();
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    uint8_t buf[65536]; size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) { out->insert(out->end(), buf, buf + n); if (out->size() > jgh::kMaxFile) break; }
+    std::fclose(f);
+    return true;
+}
+
+bool load_one(const char* key, jgh::Ghost* g)
+{
+    char p[512] = {};
+    if (!jsp_setting_get(key, p, sizeof p) || !p[0]) return false;
+    std::vector<uint8_t> d;
+    std::string why;
+    if (!read_file(p, &d)) { std::printf("[ghost] refused %s: cannot read the file\n", p); std::fflush(stdout); return false; }
+    if (!jgh::load(d.data(), d.size(), g, &why)) { std::printf("[ghost] refused %s: %s\n", p, why.c_str()); std::fflush(stdout); return false; }
+    std::printf("[ghost] loaded %s (%s): char %u, alias %s, %s, gameplay %08X, recorder build %08X, keys L0..L3 %zu/%zu/%zu/%zu, actions %zu, matches %u%s\n",
+                p, key, g->character, g->alias.c_str(), (g->flags & 1) ? "house ghost" : "player ghost", g->gameplay, g->build, g->keys[0].size(),
+                g->keys[1].size(), g->keys[2].size(), g->keys[3].size(), g->act.size(), g->matches, g->style.on ? ", style profile" : "");
+    std::fflush(stdout);
+    return true;
+}
+
+void set_driver(uint32_t pad, uint32_t d)
+{
+    if (!plausible(pad) || vm_read32(pad) != kPadVt) return;
+    if (vm_read32(pad + 0x18) != d) { vm_write32(pad + 0x18, d); vm_write32(pad + 0x1FC, d); }
+}
+
+void release(const char* why)
+{
+    if (g.flipped) { set_driver(g.pad, 3); g.flipped = false; }
+    g.b = 0; g.lx = g.ly = 128;
+    if (g.on) {
+        const jgh::Stats& s = g.pol.stats();
+        const double n = s.decisions ? s.decisions : 1;
+        std::printf("[ghost] fight %u over (%s): %u ticks, decisions %u, L0 %.0f%% L1 %.0f%% L2 %.0f%% L3 %.0f%% house %.0f%% cpu %.0f%% mistakes %.0f%%, "
+                    "interrupts %u, punished %u, cpu ticks %u, classes n%u m%u l%u h%u s%u a%u g%u, no camera %u ticks, us avg %.1f max %.1f\n",
+                    g.fight, why, s.ticks, s.decisions, 100 * s.src[0] / n, 100 * s.src[1] / n, 100 * s.src[2] / n, 100 * s.src[3] / n, 100 * s.src[4] / n,
+                    100 * s.src[5] / n, 100 * s.src[6] / n, s.interrupts, s.punished, s.cpu_ticks, s.cls[0], s.cls[1], s.cls[2], s.cls[3], s.cls[4], s.cls[5],
+                    s.cls[6], g.cam_miss, g.ticks ? g.us_sum / g.ticks : 0.0, g.us_max);
+        std::fflush(stdout);
+    }
+    if (g.trace) { std::fclose(g.trace); g.trace = nullptr; }
+    g.on = false;
+}
+
+jgh::Obs obs_of(const jgr::Fighter& f) { jgh::Obs o; o.ok = f.ok; o.x = f.x; o.y = f.y; o.z = f.z; o.yaw = f.yaw; o.hp = f.hp; o.hp_max = f.hp_max; o.act = f.act; return o; }
+
+// the camera whose fighter place (+0xA0 x, +0xA8 z) is this fighter's: its right (+0x50/+0x58) and look (+0x70/+0x78) rows
+bool camera_rows(float x, float z, double* rx, double* rz, double* lx, double* lz)
+{
+    std::vector<uint32_t> cams;
+    { std::lock_guard<std::mutex> lk(g_mu); cams = g_cams; }
+    uint32_t best = 0; double bd = 0.75 * 0.75;
+    for (uint32_t c : cams) {
+        if (vm_read32(c) != kCamVt) continue;
+        const double dx = fget(c + 0xA0) - x, dz = fget(c + 0xA8) - z, d = dx * dx + dz * dz;
+        if (d < bd) { bd = d; best = c; }
+    }
+    if (!best) return false;
+    *rx = fget(best + 0x50); *rz = fget(best + 0x58); *lx = fget(best + 0x70); *lz = fget(best + 0x78);
+    return std::isfinite(*rx) && std::isfinite(*rz) && std::isfinite(*lx) && std::isfinite(*lz) && (std::fabs(*lx) + std::fabs(*lz)) > 1e-3;
+}
+
+std::string run_dir()
+{
+#ifdef _WIN32
+    char p[MAX_PATH * 2];
+    const DWORD n = GetModuleFileNameA(NULL, p, sizeof p);
+    if (!n || n >= sizeof p) return "run";
+    std::string s(p, n);
+    const size_t sl = s.find_last_of("\\/");
+    return (sl == std::string::npos ? std::string(".") : s.substr(0, sl)) + "\\run";
+#else
+    return "run";
+#endif
+}
+
+// a new fight: is this fight the ghost's? (the slot takes part, is a CPU and plays the ghost's character; 1 Player: port 1 is free)
+void start(uint32_t fight_no)
+{
+    g.refused = true; g.on = false; g.fight = fight_no; g.ticks = 0; g.cam_miss = 0; g.us_sum = g.us_max = 0; g.pad = 0; g.flipped = false;
+    if (vm_read32(setup_field(g_slot, 0x08)) == 2) { std::printf("[ghost] fight %u: slot %d does not take part: off\n", fight_no, g_slot); std::fflush(stdout); return; }
+    if (vm_read32(setup_field(g_slot, 0x00)) != 2) { std::printf("[ghost] fight %u: slot %d is not a CPU: off\n", fight_no, g_slot); std::fflush(stdout); return; }
+    if (jsp_tr_two_players()) { std::printf("[ghost] fight %u: 2 Players (port 1 is a human): off\n", fight_no); std::fflush(stdout); return; }
+    const uint32_t ch = vm_read32(setup_field(g_slot, 0x0C));
+    if (ch != g_ghost.character) { std::printf("[ghost] fight %u: slot %d plays character %u, the ghost is %u's: off\n", fight_no, g_slot, ch, g_ghost.character); std::fflush(stdout); return; }
+    const uint32_t sp = vm_read32(kSetupP);
+    const uint32_t seed = plausible(sp) ? vm_read32(sp + 0x1C) : 0;
+    g.pol.reset(&g_ghost, (g_have_house && g_house.character == g_ghost.character) ? &g_house : nullptr, g_level, jgh::fight_seed(seed, g_ghost.sha, fight_no));
+    g.refused = false; g.on = true;
+    if (g_trace_on) {
+        char nm[64]; const std::time_t now = std::time(nullptr); std::tm lt{};
+#ifdef _WIN32
+        localtime_s(&lt, &now);
+#else
+        localtime_r(&now, &lt);
+#endif
+        std::strftime(nm, sizeof nm, "ghost_trace_%Y%m%d-%H%M%S.csv", &lt);
+        const std::string p = run_dir() + "\\" + nm;
+        g.trace = std::fopen(p.c_str(), "wb");
+        if (g.trace) std::fprintf(g.trace, "# ghost trace, fight %u, level %d, slot %d, seed %08X\ntick,src,level,delay,cls,key,action,weight,why,buttons,lx,ly,my_act,opp_act\n", fight_no, g_level, g_slot, seed);
+    }
+    std::printf("[ghost] fight %u: the ghost (%s, level %d%s) plays slot %d, character %u, fight seed %08X\n", fight_no, g_ghost.alias.c_str(), g_level,
+                g_have_house ? ", house ghost behind it" : "", g_slot, ch, seed);
+    std::fflush(stdout);
+}
+
+// the slot's pad object: pads number the fighters that take part, in setup order
+uint32_t find_pad()
+{
+    int idx = 0;
+    for (int k = 0; k < g_slot; k++) if (vm_read32(setup_field(k, 0x08)) != 2) idx++;
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (uint32_t p : g_pads) if (vm_read32(p) == kPadVt && vm_read32(p + 0x14) == (uint32_t)idx) return p;
+    return 0;
+}
+
+}  // namespace
+
+// From jsp_ghost_rec_install (jsp_ghost_rec.cpp): 1 = a ghost loaded (the recorder's notes then run for it too).
+extern "C" int jsp_ghost_play_install(void)
+{
+    char v[16] = {};
+    if (!jsp_setting_get(jgh::kPlayKey, v, sizeof v) || !v[0]) return 0;
+    if (!load_one(jgh::kPlayKey, &g_ghost)) return 0;
+    g_have_house = load_one(jgh::kHouseKey, &g_house);
+    g_level = g_ghost.level;
+    if (jsp_setting_get(jgh::kLevelKey, v, sizeof v) && v[0] >= '1' && v[0] <= '4') g_level = v[0] - '0';
+    if (jsp_setting_get(jgh::kSlotKey, v, sizeof v) && v[0] >= '0' && v[0] <= '3') g_slot = v[0] - '0';
+    g_trace_on = jsp_setting_get(jgh::kTraceKey, v, sizeof v) && v[0] == '1';
+    g_ghost_play_on = 1;
+    std::printf("[ghost] ghost on: level %d (%s), slot %d, offline Free Battle only; a rollback session refuses to start while %s is set\n", g_level,
+                g_level == 1 ? "Easy" : g_level == 2 ? "Normal" : g_level == 3 ? "Hard" : "Full", g_slot, jgh::kPlayKey);
+    std::fflush(stdout);
+    return 1;
+}
+
+// From jsp_ghost_rec_icall (only while the ghost is on): pad objects and cameras of this fight.
+extern "C" void jsp_ghost_play_icall(uint32_t target, const uint64_t* gpr)
+{
+    const uint32_t o = (uint32_t)gpr[3];
+    if (target == kCamUpdate) {
+        if (!plausible(o) || vm_read32(o) != kCamVt) return;
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (uint32_t c : g_cams) if (c == o) return;
+        if (g_cams.size() < 16) g_cams.push_back(o);
+    } else if (pad_getter(target)) {
+        if (!plausible(o) || vm_read32(o) != kPadVt) return;
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (uint32_t p : g_pads) if (p == o) return;
+        if (g_pads.size() < 8) g_pads.push_back(o);
+    }
+}
+
+// From jsp_ghost_rec_pad, once per game frame (port 0's read). live: the recorder's gate holds, the fight is on and its span open; opened:
+// this is the fight's first tick. r: this tick's state.
+extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, uint32_t fight_no)
+{
+    if (opened) {
+        if (g.on || g.flipped) release("a new fight");
+        { std::lock_guard<std::mutex> lk(g_mu); g_pads.clear(); g_cams.clear(); }
+        start(fight_no);
+    }
+    if (!live) { if (g.on || g.flipped) release(jsp_tr_two_players() ? "2 Players" : "the fight ended or the offline gate closed"); g.refused = false; return; }
+    if (!g.on) return;
+#ifdef _WIN32
+    LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0);
+#endif
+    if (!g.pad) {
+        g.pad = find_pad();
+        if (g.pad) { std::printf("[ghost] fight %u: slot %d's pad object %08X (driver %u), %zu pads, %zu cameras\n", g.fight, g_slot, g.pad, vm_read32(g.pad + 0x18), g_pads.size(), g_cams.size()); std::fflush(stdout); }
+    }
+    const jgr::Fighter& mf = r.f[g_slot];
+    int opp = -1; double bd = 1e30;
+    const int team = g_slot < 2 ? 0 : 1;
+    for (int k = 0; k < jgr::kFighters; k++) {
+        if ((k < 2 ? 0 : 1) == team || !r.f[k].ok || r.f[k].hp <= 0 || !mf.ok) continue;
+        const double dx = r.f[k].x - mf.x, dz = r.f[k].z - mf.z, d = dx * dx + dz * dz;
+        if (d < bd) { bd = d; opp = k; }
+    }
+    jgh::Obs me = obs_of(mf), op; if (opp >= 0) op = obs_of(r.f[opp]);
+    jgh::Trace tr{}; bool decided = false;
+    const jgh::Out o = g.pol.tick(me, op, r.vg[team], g.trace ? &tr : nullptr, &decided);
+    g.ticks++;
+    uint16_t b = 0; uint8_t lx = 128, ly = 128;
+    if (o.cpu || !g.pad) {
+        if (g.flipped) { set_driver(g.pad, 3); g.flipped = false; }
+    } else {
+        if (!g.flipped) { set_driver(g.pad, 1); g.flipped = true; }
+        b = o.buttons & jgh::kFightButtons;
+        if (o.dir && opp >= 0) {
+            const double dx = op.x - me.x, dz = op.z - me.z, l = std::sqrt(dx * dx + dz * dz);
+            if (l > 1e-4) {
+                double wx, wz, crx, crz, clx, clz;
+                jgh::dir_world(o.dir, dx / l, dz / l, &wx, &wz);
+                if (!camera_rows(me.x, me.z, &crx, &crz, &clx, &clz)) { g.cam_miss++; clx = dx / l; clz = dz / l; crx = clz; crz = -clx; }
+                jgh::stick_for(wx, wz, crx, crz, clx, clz, o.mag, &lx, &ly);
+            }
+        }
+    }
+    g.b = b; g.lx = lx; g.ly = ly;
+    if (decided && g.trace)
+        std::fprintf(g.trace, "%u,%u,%u,%u,%u,%016llX,%d,%.3f,%s,%u,%u,%u,%d,%d\n", r.tick, tr.src, tr.level, tr.delay, tr.cls, (unsigned long long)tr.key, tr.action,
+                     tr.weight, tr.why, b, lx, ly, (int)me.act, opp >= 0 ? (int)op.act : -1);
+#ifdef _WIN32
+    QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf);
+    const double us = (q1.QuadPart - q0.QuadPart) * 1e6 / (double)qf.QuadPart;
+    g.us_sum += us; if (us > g.us_max) g.us_max = us;
+#endif
+}
+
+// jsp_game.cpp game_pad_filter, port 1 in a 1 Player game: 1 = the ghost's pad was served (the ghost plays and holds the slot now).
+extern "C" int jsp_ghost_play_pad1(uint16_t* b, uint16_t* lx, uint16_t* ly)
+{
+    if (!g.on || !g.flipped) return 0;
+    *b = g.b; *lx = g.lx; *ly = g.ly;
+    return 1;
+}
