@@ -178,3 +178,6 @@ exclude | installer/tools/net_team_rule_test.cpp | compiled and run by net_team_
 exclude | installer/tools/mods_overlay_test.cpp | compiled and run by mods_overlay_test.sh
 exclude | installer/tools/sound_preload_test.cpp | compiled and run by sound_preload_test.sh
 exclude | docs/archive/jstars-notes/patches/* | archived notes of the earlier v0.15 port: standalone C harnesses for patches that are not in the build, no runner
+# toolkit patch 7995 (HD texture dump/replacement, P1): the toolkit's test_texpack.c (key, skip rules, dynamic filter, DDS reader; on Windows the loader and dump threads)
+posix   | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
+windows | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
