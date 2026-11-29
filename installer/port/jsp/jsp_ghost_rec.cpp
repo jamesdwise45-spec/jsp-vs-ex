@@ -45,6 +45,7 @@ extern "C" int jsp_ghost_play_install(void);
 extern "C" volatile int g_ghost_play_on;
 extern "C" void jsp_ghost_play_icall(uint32_t target, const uint64_t* gpr);
 void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, bool closed, uint32_t fight_no);
+extern "C" int jsp_ghost_play_pad0(uint16_t* b, uint16_t* lx, uint16_t* ly);
 
 namespace {
 
@@ -323,7 +324,10 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     r.tick = g_tick++;
     r.pad.buttons = *b; r.pad.lx = (uint8_t)*lx; r.pad.ly = (uint8_t)*ly; r.pad.rx = (uint8_t)rx; r.pad.ry = (uint8_t)ry; r.pad.connected = true;
     read_state(&r);
-    if (g_ghost_play_on) jsp_ghost_play_row(r, true, opened, false, g_fight_no);   // the ghost plays its slot from the same row
+    if (g_ghost_play_on) {
+        jsp_ghost_play_row(r, true, opened, false, g_fight_no);   // the ghost plays its slot from the same row
+        if (jsp_ghost_play_pad0(b, lx, ly)) { r.pad.buttons = *b; r.pad.lx = (uint8_t)*lx; r.pad.ly = (uint8_t)*ly; }   // slot-0 test mode: the row keeps the ghost's pad
+    }
     if (!g_f) return;
     char line[1024];
     const int n = jgr::format_row(r, line, sizeof line);

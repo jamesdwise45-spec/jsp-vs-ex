@@ -55,6 +55,7 @@ bool pad_getter(uint32_t t)
 jgh::Ghost g_ghost, g_house;
 bool g_have_house = false;
 int g_level = 4, g_slot = 2;
+uint32_t g_home = 3;   // the slot's own driver (3 CPU; 1 for Player 1 in the slot-0 test mode), put back when the ghost lets go
 unsigned g_modes = jgh::kAllowFreeBattle;   // JSP_GHOST_MODES
 bool g_trace_on = false;
 
@@ -110,7 +111,7 @@ void set_driver(uint32_t pad, uint32_t d)
 
 void release(const char* why)
 {
-    if (g.flipped) { set_driver(g.pad, 3); g.flipped = false; }
+    if (g.flipped || (g.pad && g_home == 1)) { set_driver(g.pad, g_home); g.flipped = false; }
     g.b = 0; g.lx = g.ly = 128;
     if (g.on) {
         const jgh::Stats& s = g.pol.stats();
@@ -166,7 +167,11 @@ void start(uint32_t fight_no)
       if (!jgh::mode_allowed(kind, g_modes)) { std::printf("[ghost] fight %u: %s (mode class %08X) is not in the ghost's modes (%s): off\n", fight_no, jgh::mode_name(kind),
                                                          jsp_ghost_mode_vt(), (g_modes & jgh::kAllowTraining) ? ((g_modes & jgh::kAllowFreeBattle) ? "Free Battle, Training" : "Training") : "Free Battle"); std::fflush(stdout); return; } }
     if (vm_read32(setup_field(g_slot, 0x08)) == 2) { std::printf("[ghost] fight %u: slot %d does not take part: off\n", fight_no, g_slot); std::fflush(stdout); return; }
-    if (vm_read32(setup_field(g_slot, 0x00)) != 2) { std::printf("[ghost] fight %u: slot %d is not a CPU: off\n", fight_no, g_slot); std::fflush(stdout); return; }
+    // slot 0 (TEST, JSP_GHOST_SLOT=0): the ghost plays Player 1's pad through port 0, against the game's CPU (unattended checks; port 0 always
+    // exists, port 1 only with a second device: cellPad.c). Any other slot must be a CPU: its pad goes from the CPU driver to the human one.
+    if (g_slot == 0 ? vm_read32(setup_field(0, 0x00)) != 0 : vm_read32(setup_field(g_slot, 0x00)) != 2) {
+        std::printf("[ghost] fight %u: slot %d is not %s: off\n", fight_no, g_slot, g_slot == 0 ? "on the pad" : "a CPU"); std::fflush(stdout); return; }
+    g_home = g_slot == 0 ? 1u : 3u;
     if (jsp_tr_two_players()) { std::printf("[ghost] fight %u: 2 Players (port 1 is a human): off\n", fight_no); std::fflush(stdout); return; }
     const uint32_t ch = vm_read32(setup_field(g_slot, 0x0C));
     if (ch != g_ghost.character) { std::printf("[ghost] fight %u: slot %d plays character %u, the ghost is %u's: off\n", fight_no, g_slot, ch, g_ghost.character); std::fflush(stdout); return; }
@@ -271,7 +276,7 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
       if (chg) { if (g.still >= kStill) { std::printf("[ghost] fight %u: moving again after %u still ticks: the ghost plays on\n", g.fight, g.still); std::fflush(stdout); } g.still = 0; g.moved = true; }
       else g.still++;
       if (g.moved && g.still >= kStill) {   // only after the fight has moved once (the intros stand still too)
-          if (g.flipped) { set_driver(g.pad, 3); g.flipped = false; }
+          if (g.flipped || g_home == 1) { set_driver(g.pad, 3); g.flipped = false; }
           if (g.still == kStill) { std::printf("[ghost] fight %u: the match looks over (everything stood still %u ticks): the CPU driver until it moves again\n", g.fight, kStill); std::fflush(stdout); }
           g.b = 0; g.lx = g.ly = 128; return;
       } }
@@ -305,7 +310,8 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
     g.ticks++;
     uint16_t b = 0; uint8_t lx = 128, ly = 128;
     if (o.cpu || !g.pad) {
-        if (g.flipped) { set_driver(g.pad, 3); g.flipped = false; }
+        if (g.pad && (g.flipped || g_home == 1)) set_driver(g.pad, 3);   // the game's CPU plays the slot meanwhile
+        g.flipped = false;
     } else {
         if (!g.flipped) { set_driver(g.pad, 1); g.flipped = true; }
         b = o.buttons & jgh::kFightButtons;
@@ -340,7 +346,16 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
 // jsp_game.cpp game_pad_filter, port 1 in a 1 Player game: 1 = the ghost's pad was served (the ghost plays and holds the slot now).
 extern "C" int jsp_ghost_play_pad1(uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
-    if (!g.on || !g.flipped) return 0;
+    if (!g.on || !g.flipped || g_slot == 0) return 0;
+    *b = g.b; *lx = g.lx; *ly = g.ly;
+    g.served++;
+    return 1;
+}
+
+// jsp_ghost_rec.cpp, port 0's read after jsp_ghost_play_row (slot-0 test mode only): 1 = the ghost's pad replaced Player 1's.
+extern "C" int jsp_ghost_play_pad0(uint16_t* b, uint16_t* lx, uint16_t* ly)
+{
+    if (!g.on || !g.flipped || g_slot != 0) return 0;
     *b = g.b; *lx = g.lx; *ly = g.ly;
     g.served++;
     return 1;
