@@ -178,6 +178,18 @@ SCENARIOS = {
     "ko_disconnect_gap": (["--local", "2", "--idle-from", "150", "--mute-at", "200", "--timeout-ms", "1500", "--max-ms", "8000"],
                           ["--local", "2", "--ko-from", "206", "--timeout-ms", "1500", "--gap-at", "200,2000"], "ko_gap"),
     "ko_scan_agree": (["--local", "2", "--ko-from", "300", "--ko-every", "7"] + ADV, ["--local", "2", "--ko-from", "300", "--ko-every", "7"] + ADV, "ko_agree"),
+    # ENHANCEMENT (test15, ranked on rollback): the ranked confirmed tail (jsp_net_ranked.h tail_step) after the same confirmed KO: prediction window 0, then
+    # both copies drain (newest tick confirmed, 30 past the KO) well within 5 s, and no rollback ever happens after the drain. ko_tail_far: the link's
+    # one-way delay (60 ms + jitter) is far above the input delay (2 ticks of 8 ms), so every tick before the KO was predicted: the tail must still drain.
+    "ko_tail_agree": (["--local", "2", "--ko-from", "300", "--ko-every", "7", "--tail", "1"] + ADV, ["--local", "2", "--ko-from", "300", "--ko-every", "7", "--tail", "1"] + ADV, "ko_tail"),
+    "ko_tail_far": (["--local", "1", "--ko-from", "300", "--ko-every", "7", "--tail", "1", "--loss", "50", "--jitter", "20", "--delay", "60"],
+                    ["--local", "1", "--ko-from", "300", "--ko-every", "7", "--tail", "1", "--loss", "50", "--jitter", "20", "--delay", "60"], "ko_tail"),
+    # FIX (test15 review L5): as in the game, a copy that drained stops at once (no more updates or local inputs) and its session goes 2 s later
+    # (--tail-stop 2000 = kLingerMs): the copy still in its tail must drain on the inputs the first one sent, within 5 s (both: "TAIL end" confirmed).
+    "ko_tail_stop": (["--local", "2", "--ko-from", "300", "--ko-every", "7", "--tail", "1", "--tail-stop", "2000"] + ADV,
+                     ["--local", "2", "--ko-from", "300", "--ko-every", "7", "--tail", "1", "--tail-stop", "2000"] + ADV, "ko_tail_stop"),
+    "ko_tail_stop_far": (["--local", "1", "--ko-from", "300", "--ko-every", "7", "--tail", "1", "--tail-stop", "2000", "--loss", "50", "--jitter", "20", "--delay", "60"],
+                         ["--local", "1", "--ko-from", "300", "--ko-every", "7", "--tail", "1", "--tail-stop", "2000", "--loss", "50", "--jitter", "20", "--delay", "60"], "ko_tail_stop"),
     # ENHANCEMENT (slow-link start, jsp_net_delay_rule.h): --adapt 1 runs the game's delay rule on the session's own stats, start delay 2 (the manifest's).
     # The line is 100 ms MEASURED (the answer wait is on top of the link). 1v1 at 60 ms each way (measured about 125 ms): both copies go to 3 within 2 s of
     # the sync; 30 ms each way (measured about 65-75) stays at 2. one_side_2x2: two local players each, only the host adapts (3, on both its slots), the
@@ -187,7 +199,7 @@ SCENARIOS = {
     "slow_start_1v1_60ms": (["--local", "1", "--delays", "2", "--adapt", "1", "--delay", "30", "--loss", "5", "--tick-ms", "5"], ["--local", "1", "--delays", "2", "--adapt", "1", "--delay", "30", "--loss", "5", "--tick-ms", "5"], "adapt_fast"),
     "slow_start_one_side_2x2": (["--local", "2", "--delays", "2,2", "--adapt", "1", "--delay", "60", "--tick-ms", "5"], ["--local", "2", "--delays", "2,2", "--delay", "60", "--tick-ms", "5"], "adapt_one_side"),
 }
-KO_KINDS = ("ko_predicted", "ko_confirmed", "ko_agree", "ko_gap")
+KO_KINDS = ("ko_predicted", "ko_confirmed", "ko_agree", "ko_gap", "ko_tail", "ko_tail_stop")
 ADAPT_KINDS = ("adapt_slow", "adapt_fast", "adapt_one_side")
 
 
@@ -268,12 +280,26 @@ def ko_check(kind, ho, co):
             if int(d["old_at"]) < 206: f.append(f"a KO below --ko-from: {d['old_at']}")
         else:
             if d["result"] != "match" or d["at"] != "150": f.append(f"client: the confirmed KO of tick 150 did not survive the disconnect: result={d['result']} at={d['at']} (watermark {wm})")
-    elif kind == "ko_agree":
+    elif kind in ("ko_agree", "ko_tail", "ko_tail_stop"):
         eh, ec = ends(ho), ends(co)
         if len(eh) != 1 or len(ec) != 1: f.append(f"'KO end' lines: host {len(eh)}, client {len(ec)}, expected 1 each")
         elif eh[0]["at"] != ec[0]["at"]: f.append(f"the copies ended on different ticks: host {eh[0]['at']}, client {ec[0]['at']}")
         elif int(eh[0]["at"]) < 300: f.append(f"ended at {eh[0]['at']}, below --ko-from 300")
         if disc(ho) or disc(co): f.append("a disconnect in a clean match")
+        if kind == "ko_tail_stop":   # FIX (test15 review L5): each copy stopped after its drain (the first one before the other drained)
+            for who, out in (("host", ho), ("client", co)):
+                if "TAIL stop:" not in out: f.append(f"{who}: no 'TAIL stop' line (it did not stop after its drain)")
+        if kind in ("ko_tail", "ko_tail_stop"):   # ENHANCEMENT (test15): both copies drained the confirmed tail, and nothing rolled back after it
+            tails = lambda out: [kv(l) for l in out.splitlines() if l.startswith("TAIL end:")]
+            loads = lambda out: [kv(l) for l in out.splitlines() if l.startswith("TAIL loads")]
+            for who, out in (("host", ho), ("client", co)):
+                t, ld = tails(out), loads(out)
+                if len(t) != 1: f.append(f"{who}: {len(t)} 'TAIL end' lines, expected 1"); continue
+                t = t[0]
+                if t["result"] != "confirmed": f.append(f"{who}: the tail did not drain: {t}")
+                if int(t["at"]) < int(t["ko"]) + 30: f.append(f"{who}: the tail ended {int(t['at']) - int(t['ko'])} ticks after the KO, below 30")
+                if int(t["ms"]) >= 5000: f.append(f"{who}: the tail took {t['ms']} ms")
+                if not ld or ld[0]["loads"] != "0": f.append(f"{who}: rollbacks after the drain: {ld}")
     return f
 ROUNDS_EXPECTED = {"restart_3_rounds": 3}
 

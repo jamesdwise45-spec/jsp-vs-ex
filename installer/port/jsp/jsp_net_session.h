@@ -65,6 +65,9 @@ enum : uint8_t { kTagGekko = 'G', kTagMessage = 'M', kTagSettings = 'S', kTagHea
 // ENHANCEMENT (post-game / pick, jsp_net_pick_flow.h): the first byte of a message on the rollback link's settings channel ('S'), not a UdpMux tag;
 // the handshake's messages start with 'J' ("JSH1"), so these never collide. jsp_net_game.cpp routes them before the handshake objects.
 enum : uint8_t { kLinkTagPostgame = 'P', kLinkTagPick = 'C' };
+// ENHANCEMENT (test15, ranked on rollback, jsp_net_ranked.h end report): a ranked PC's end of a match (clean / failed), so a PC that already ended clean
+// learns of a desync or failure found on another PC after it (review M5). Same channel, own first byte.
+enum : uint8_t { kLinkTagRanked = 'R' };
 
 uint64_t now_ms();   // monotonic milliseconds (steady clock); timers only, never simulation
 
@@ -414,6 +417,8 @@ public:
     // ENHANCEMENT (rollback hitches): how many ticks this peer may run ahead on predicted inputs (gekko_set_input_prediction_window; at most the
     // max_prediction the session was created with). Local only: the peers need not agree.
     void set_prediction_window(uint8_t w);
+    // ENHANCEMENT (test15, ranked confirmed tail, jrk::tail_step): prediction window 0 from now on (a tick runs only on every peer's real inputs)
+    void hold_predictions();
     // ENHANCEMENT (rollback latency): every later Load names this frame or a later one (GekkoNet's confirmed frame, held back by a pending rollback),
     // so the saved states of earlier frames are never loaded again (gekko_final_frame, a local GekkoNet addition: gekkonet/PIN.md). -1 = none / not a game session.
     int final_frame() const;

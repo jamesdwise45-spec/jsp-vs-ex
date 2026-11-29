@@ -27,6 +27,7 @@ public:
 enum class State : uint8_t { Idle, Open, Proposed, Ready, Started, Ended, Cancelled, TimedOut, Failed };
 // ENHANCEMENT (test14, Ranked Match): Ack flag bits (Client::set_ack_flags, Host::ack_flags).
 inline constexpr uint8_t kAckFightDrawn = 1;   // the client's fight was already drawn when it acked: a ranked host cancels instead of Start
+inline constexpr uint8_t kAckRanked = 2;      // ENHANCEMENT (test15): the client's link has the ranked rules (jrk::host_decide: every PC must agree)
 inline bool terminal(State s) { return s >= State::Ended; }
 
 enum class Channel : uint8_t { DirectIp, RoomServer };   // informational: the host is the room owner either way
@@ -398,6 +399,8 @@ public:
     uint8_t acks() const { return acks_; }
     // ENHANCEMENT (test14): the OR of the flags in the Acks of the current revision (kAckFightDrawn: that client's fight was already drawn when it acked)
     uint8_t ack_flags() const { uint8_t f = 0; for (uint8_t p = 0; p < kMaxRoster; ++p) if ((acks_ & (1u << p)) && p != slot_) f |= ack_flags_[p]; return f; }
+    // ENHANCEMENT (test15): the AND of the same flags (0 when no client acked): a bit every acked client set
+    uint8_t ack_flags_all() const { uint8_t f = 0xFF; bool any = false; for (uint8_t p = 0; p < kMaxRoster; ++p) if ((acks_ & (1u << p)) && p != slot_) { f &= ack_flags_[p]; any = true; } return any ? f : 0; }
     uint8_t hellos() const { return hello_; }
     uint32_t dropped() const { return dropped_; }
     uint32_t anchor() const { return anchor_; }

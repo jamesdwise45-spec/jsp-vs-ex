@@ -961,6 +961,14 @@ void NetSession::set_prediction_window(uint8_t w)
     if (gs_ && mode_ == SessionMode::Game && w) gekko_set_input_prediction_window((GekkoSession*)gs_, w);
 }
 
+// ENHANCEMENT (test15, ranked confirmed tail): GekkoNet's runtime window 0 = no more predicted input (InputBuffer::CanPredictInput); the saved
+// window of the session config (its ring) is unchanged. set_prediction_window refuses 0 (a setting of 0 there means "leave it").
+void NetSession::hold_predictions()
+{
+    std::lock_guard<std::recursive_mutex> lk(gmu_);
+    if (gs_ && mode_ == SessionMode::Game) gekko_set_input_prediction_window((GekkoSession*)gs_, 0);
+}
+
 void NetSession::set_local_delay(uint8_t d)
 {
     std::lock_guard<std::recursive_mutex> lk(gmu_);
