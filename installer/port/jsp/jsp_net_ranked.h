@@ -196,38 +196,100 @@ inline Tail tail_step(const Policy& p, uint32_t ko_tick, uint32_t done, uint32_t
 }
 
 // What the game may upload after a ranked match ended. The rule (the user's): the result the game reports to the ranking server comes from confirmed
-// state. On a ranked link with the score gate:
-//   Confirmed        the confirmed tail ended it: allowed (the result scene reads a confirmed state, the same on both PCs).
-//   ResultConfirmed  the other PC left after a KO the LIVE confirmation watermark covers (jkr::disconnect_result): allowed. The winner is confirmed and
-//                    no other PC is left to disagree (a rage-quit right after losing: the winner keeps the win).
-//   Unconfirmed      any other end of a match whose fight was taken over (a disconnect or quit before a confirmed KO, a desync, a session failure, the
-//                    rb guard, F9, a tail that did not drain): REFUSED for this room (patch 7960 drops it; the game sees "server unavailable"). The
-//                    fight goes on on the game's own netcode from a state that is not confirmed (after a desync, not even the same on both PCs).
+// state, and (user decision 2026-11-29, "Yes, give the win") a player whose opponent quits or drops before a confirmed KO gets the win.
+// The cause of the end, from end_with's text (every end of a running session goes through end_with with one of these):
+//   MatchOver  "Match over: ..." (the confirmed tail, or the disconnect path's kept confirmed KO)
+//   PeerLoss   "Opponent disconnected" (GekkoNet's liveness timeout, no Cancel from the peer within 300 ms) or "Connection lost" (3-4 PCs, a second
+//              player gone). A desync or a failure on the other PC is NOT this: that PC sends its handshake Cancel first (send_failure_cancel; the
+//              desync path does too since test15), so this PC ends "match cancelled: ..." = Failure.
+//   LocalQuit  "Match ended" (F9 held, or the menus' match end) and "Left the lobby" (this PC left the native room mid-fight): THIS player quit.
+//   Failure    everything else: "Desync detected...", "Rollback session ended: ...", "Match ended: <reason>", "match cancelled: ...", "Opponent did not
+//              reach the fight...".
+enum class EndCause : uint8_t { MatchOver = 0, PeerLoss, LocalQuit, Failure };
+inline EndCause end_cause(const char* t)
+{
+    if (!t) return EndCause::Failure;
+    if (!std::strncmp(t, "Match over", 10)) return EndCause::MatchOver;
+    if (!std::strcmp(t, "Opponent disconnected") || !std::strcmp(t, "Connection lost")) return EndCause::PeerLoss;
+    if (!std::strcmp(t, "Match ended") || !std::strcmp(t, "Left the lobby")) return EndCause::LocalQuit;
+    return EndCause::Failure;
+}
+inline const char* end_cause_text(EndCause c)
+{
+    return c == EndCause::MatchOver ? "match over" : c == EndCause::PeerLoss ? "the other player's PC was lost" : c == EndCause::LocalQuit ? "this player quit" : "a failure (desync, refusal, session error)";
+}
+// A peer loss counts as the opponent QUITTING only when the game's own room shows a player gone: this PC is still in the link's room and it has fewer
+// members than the link had players (room_left). A loss with everybody still in the room is a broken link between the PCs (both would claim the
+// win), so it waits: kLeaveWaitMs for the room to show the leaver, else no result is sent.
+//
+//   Confirmed        MatchOver after the confirmed tail: allowed (a confirmed state, the same on both PCs).
+//   ResultConfirmed  MatchOver without the tail (the other PC left after a KO the LIVE watermark covers, or no drain in 5 s): allowed, the winner
+//                    is confirmed (a rage-quit right after losing: the winner keeps the win).
+//   OpponentQuit     PeerLoss and the room shows a player gone: allowed. The fight goes on on the game's own netcode with the opponent gone, and the
+//                    game's own disconnect handling decides and uploads (ASSUMPTION, not traced in the EBOOT: as on the PS3, the player left in
+//                    the room gets the win; the port does not write a result itself).
+//   PeerLossWait     PeerLoss, everybody still in the room: refused until the room shows the leaver (then allowed, as OpponentQuit), at most kLeaveWaitMs.
+//   LocalQuit        this player quit: refused for that room (or no room) kRefuseMs: the quitter never uploads a win its predicted state may show.
+//   Unconfirmed      Failure: refused for that room kRefuseMs (nobody quit; the state is not confirmed, after a desync not even the same).
 //   NotTakenOver     the takeover never armed (the host's cancel, a peer that never connected): the game's own netcode played all of it: allowed.
-enum class EndKind : uint8_t { Confirmed = 0, ResultConfirmed, Unconfirmed, NotTakenOver };
-inline EndKind end_kind(bool normal_end_text, bool tail_confirmed, bool taken_over)
+// 2v2 (4 PCs): one player leaving is not an end (jsp4::leave_policy GoOn: its fighter's input is neutral on every PC, the same frame): the match
+// plays on to its confirmed KO, which the opposing pair normally wins, and every PC uploads that confirmed result (the leaver's partner gets the
+// result the game gives for it). The leaver's own PC ends LocalQuit (refused). A second loss ends "Connection lost" = PeerLoss: the PCs still in
+// the room get the win only if the room shows the leavers gone.
+enum class EndKind : uint8_t { Confirmed = 0, ResultConfirmed, OpponentQuit, PeerLossWait, LocalQuit, Unconfirmed, NotTakenOver };
+inline EndKind end_kind(EndCause c, bool tail_confirmed, bool taken_over, bool room_left)
 {
     if (!taken_over) return EndKind::NotTakenOver;
-    if (!normal_end_text) return EndKind::Unconfirmed;
-    return tail_confirmed ? EndKind::Confirmed : EndKind::ResultConfirmed;   // a "Match over" without the tail: the disconnect path's kept result
+    switch (c) {
+    case EndCause::MatchOver: return tail_confirmed ? EndKind::Confirmed : EndKind::ResultConfirmed;
+    case EndCause::PeerLoss: return room_left ? EndKind::OpponentQuit : EndKind::PeerLossWait;
+    case EndCause::LocalQuit: return EndKind::LocalQuit;
+    default: return EndKind::Unconfirmed;
+    }
 }
-inline bool refuse_after(const Policy& p, EndKind k) { return p.refuse_scores && k == EndKind::Unconfirmed; }
+// The room shows a player gone: this PC is in the link's room and it has fewer members than the link had players.
+inline bool room_left(int st, uint64_t room_now, int members, uint64_t link_room, int link_players)
+{
+    return st == 2 && link_room && room_now == link_room && members < link_players;
+}
+inline bool refuse_after(const Policy& p, EndKind k)
+{
+    return p.refuse_scores && (k == EndKind::PeerLossWait || k == EndKind::LocalQuit || k == EndKind::Unconfirmed);
+}
 inline const char* end_kind_text(EndKind k)
 {
-    return k == EndKind::Confirmed ? "confirmed (the tail drained: the state handed back is confirmed, the same on both PCs)"
-         : k == EndKind::ResultConfirmed ? "result confirmed (the other PC left after a confirmed KO)"
-         : k == EndKind::Unconfirmed ? "NOT confirmed"
-         : "not taken over (the game's own netcode played the whole fight)";
+    switch (k) {
+    case EndKind::Confirmed: return "confirmed (the tail drained: the state handed back is confirmed, the same on both PCs): uploads allowed";
+    case EndKind::ResultConfirmed: return "result confirmed (a confirmed KO; the other PC left after it, or the tail did not drain): uploads allowed";
+    case EndKind::OpponentQuit: return "the opponent left before the KO (the room shows a player gone): uploads allowed, the game's own disconnect result (the win)";
+    case EndKind::PeerLossWait: return "the other PC was lost but the room still lists everybody: uploads refused until the room shows the leaver";
+    case EndKind::LocalQuit: return "this player quit before the KO: uploads refused (no win for the quitter)";
+    case EndKind::Unconfirmed: return "NOT confirmed (a desync, a refusal or a session failure; nobody quit): uploads refused";
+    default: return "not taken over (the game's own netcode played the whole fight): uploads allowed";
+    }
 }
-// The refusal after an Unconfirmed end: while this PC is in that room or in no room, at most kRefuseMs; entering another room ends it (the game uploads
-// from the result scene of the room it played in, or right after leaving it).
+// The refusal after a refused end: while this PC is in that room or in no room, at most kRefuseMs; entering another room ends it (the game uploads
+// from the result scene of the room it played in, or right after leaving it). PeerLossWait (wait_players > 0): released at once when the room shows a
+// member gone (fewer than wait_players), within kLeaveWaitMs; after that it is an ordinary refusal. NOTE: patch 7960 DROPS a refused upload, so a
+// release only helps if the game asks after it (a clean quit shows in the room before GekkoNet's disconnect timeout, so usually at the end already).
 constexpr uint64_t kRefuseMs = 120000;
+constexpr uint64_t kLeaveWaitMs = 30000;
 struct AfterRefusal {
-    uint64_t room = 0, until = 0;
-    void start(uint64_t r, uint64_t now) { room = r; until = now + kRefuseMs; }
+    uint64_t room = 0, until = 0, wait_until = 0; int wait_players = 0;
+    bool released_by_leave = false;   // the last poll ended it because the room showed the leaver (one log line)
+    void start(uint64_t r, uint64_t now, int wait_for_leave_of = 0)
+    {
+        room = r; until = now + kRefuseMs; wait_players = wait_for_leave_of; wait_until = wait_for_leave_of > 0 ? now + kLeaveWaitMs : 0; released_by_leave = false;
+    }
     bool active(uint64_t room_now, uint64_t now) const { return until && now < until && (room_now == room || room_now == 0); }
-    // every poll: false (and cleared) once it is over
-    bool poll(uint64_t room_now, uint64_t now) { if (until && !active(room_now, now)) room = until = 0; return until != 0; }
+    // every poll: false (and cleared) once it is over. members: the room's member count now (room_now's).
+    bool poll(uint64_t room_now, uint64_t now, int members = 99)
+    {
+        released_by_leave = false;
+        if (until && wait_players > 0 && now < wait_until && room_now == room && members < wait_players) { released_by_leave = true; room = until = wait_until = 0; wait_players = 0; }
+        if (until && !active(room_now, now)) { room = until = wait_until = 0; wait_players = 0; }
+        return until != 0;
+    }
 };
 
 }  // namespace jrk

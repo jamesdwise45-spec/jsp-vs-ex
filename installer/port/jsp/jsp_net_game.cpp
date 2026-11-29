@@ -1410,6 +1410,7 @@ struct Ranked {
     bool tail_on = false, tail_ok = false; uint32_t tail_ko = 0; uint64_t tail_since = 0;
     jrk::AfterRefusal after; bool after_on = false;
     uint64_t full_said = 0;     // the room the "waits until the room is full" line was logged for
+    uint64_t link_room = 0; int link_players = 0;   // the open ranked link's native room and its planned players (jrk::room_left)
 } g_rk;
 std::atomic<bool> g_rk_agree{false};        // ENHANCEMENT (test15): the open link has the ranked rules (Policy::agree), for pump_tick (Ack flag, host decision)
 std::atomic<uint64_t> g_rk_ranked_ms{0}, g_rk_friendly_ms{0};
@@ -1487,7 +1488,7 @@ void rk_hold(bool running)
 // ENHANCEMENT (lobby): the per-match state back to what a fresh process has, so another session can start in this process (a second jsp_net_lobby_open, or a
 // rematch later). Main thread; the audio / clock / sound-server locks are already ended (end_with runs their end functions first). The GekkoNet session itself
 // is stopped separately (kLingerMs, boundary / conn_close / the next start), so the other PC can still confirm the last ticks.
-uint64_t g_nat_room_now();   // ENHANCEMENT (test15): the native room of the open link (g_nat is below)
+extern "C" int ps3_np_matching2_room(uint64_t* room, int* members, int* max, int* is_owner, char* peer, int peer_n);   // toolkit patch 7924; any thread
 void reset_match()
 {
     g.glue.reset();   // holds references to sess and stepper; a new one is made at the next start
@@ -1555,13 +1556,19 @@ void end_with(const std::string& text, bool quiet = false)
     jsp_native_fight_arm(0);   // ENHANCEMENT (native fight takeover): after the last tick (reset_match below does it again; a no-op when not armed)
     { std::lock_guard<std::mutex> lk(g.pump.mutex()); if (g.host && g.mh) g.mh->end_match(); else if (!g.host && g.mc) g.mc->match_ended(); }
     log("ended", text);
-    if (g_rk.link && g.started_ms) {   // ENHANCEMENT (test15): what the game may upload after this ranked match (jrk::end_kind: from confirmed state only)
-        const jrk::EndKind k = jrk::end_kind(jkr::normal_end(text), g_rk.tail_ok, g_rk.took_over);
-        std::fprintf(stderr, "[net] ranked: match %u ended %s\n", g.match_k, jrk::end_kind_text(k));
+    if (g_rk.link && g.started_ms) {   // ENHANCEMENT (test15): what the game may upload after this ranked match (jrk::end_kind; user rule: confirmed
+        // state only, and the win for the player whose opponent quit or dropped before the KO)
+        uint64_t rn = 0; int mem = 0, mx = 0, own = 0;
+        const int rst = ps3_np_matching2_room(&rn, &mem, &mx, &own, nullptr, 0);
+        const jrk::EndCause cause = jrk::end_cause(text.c_str());
+        const bool left = jrk::room_left(rst, rn, mem, g_rk.link_room, g_rk.link_players);
+        const jrk::EndKind k = jrk::end_kind(cause, g_rk.tail_ok, g_rk.took_over, left);
+        std::fprintf(stderr, "[net] ranked: match %u ended: %s (room %llu now %d member(s), the link had %d): %s\n", g.match_k, jrk::end_cause_text(cause),
+                     (unsigned long long)(rst == 2 ? rn : 0), rst == 2 ? mem : 0, g_rk.link_players, jrk::end_kind_text(k));
         if (jrk::refuse_after(g_rk.lp, k)) {
-            g_rk.after.start(g_nat_room_now(), GetTickCount64()); g_rk.after_on = true;
-            std::fprintf(stderr, "[net] ranked: this fight's result is not confirmed: the game's score uploads stay refused while in room %llu (or no room), at most %u s\n",
-                         (unsigned long long)g_nat_room_now(), (unsigned)(jrk::kRefuseMs / 1000));
+            g_rk.after.start(g_rk.link_room, GetTickCount64(), k == jrk::EndKind::PeerLossWait ? g_rk.link_players : 0); g_rk.after_on = true;
+            std::fprintf(stderr, "[net] ranked: the game's score uploads stay refused while in room %llu (or no room), at most %u s%s\n", (unsigned long long)g_rk.link_room,
+                         (unsigned)(jrk::kRefuseMs / 1000), k == jrk::EndKind::PeerLossWait ? "; allowed at once if the room shows the other player gone within 30 s" : "");
         }
     }
     rk_hold(false);   // ENHANCEMENT (test14): the session's last tick is behind us: the game's own result scene may upload its (confirmed) result
@@ -2683,6 +2690,7 @@ void boundary(ppu_context* c)
             // they are still connected, so each of them finds the same split and logs DESYNC with both hashes (instead of "Connection lost").
             g.sess.poll();
             g_rep.note("desync at session tick " + std::to_string(e.tick) + ": local " + jsx_hex8(e.local_hash) + ", remote " + jsx_hex8(e.remote_hash) + " (player " + std::to_string(e.handle + 1) + ")");
+            send_failure_cancel();   // FIX (test15, ranked score rule): the other PC learns it was a desync (its end is "match cancelled", not a peer loss = a win)
             g.sess.abort("desync detected"); end_with("Desync detected: match ended"); return;
         default: break;
         }
@@ -3081,7 +3089,6 @@ struct Native {
     bool replan_next = false;     // FIX (review): the last session refused on a slot mismatch: plan again from the records that fight filled
     bool replan_count = false;    // FIX (review, optional item): that refusal was the player-count check (only a changed room count needs a new plan)
 } g_nat;
-uint64_t g_nat_room_now() { return g_nat.room; }
 constexpr uint64_t kReplanDebounceMs = 1500;   // FIX (a 4-copy run: a 3-player rendezvous failed visibly while the 4th joined): the count must hold this long before a re-plan
 // ENHANCEMENT (test13, the 3-4 player leave rule, jsp_net_menu4.h): set by pick_frame when another player left the menu's link; read by native_poll. Main thread.
 jspm4::LeaveWait g_nat_leave;
@@ -3213,7 +3220,10 @@ void native_poll()
     g_rk.link_open = g_nat.link;
     {   // ENHANCEMENT (test15): the refusal after an unconfirmed ranked end lasts for that room (or no room), at most jrk::kRefuseMs
         const bool was = g_rk.after_on;
-        g_rk.after_on = g_rk.after.poll(st == 2 ? room : 0, now);
+        g_rk.after_on = g_rk.after.poll(st == 2 ? room : 0, now, st == 2 ? members : 99);
+        if (g_rk.after.released_by_leave)
+            std::fprintf(stderr, "[net] ranked: room %llu now shows the other player gone (%d member(s)): the opponent left: score uploads allowed (the game's own disconnect result)\n",
+                         (unsigned long long)room, members);
         if (was != g_rk.after_on) rk_hold(g.phase.load() == Phase::Running);
     }
     {   // FIX (test14 field): the gate holds only in a native room; a host that will offer 1 vs 1 holds its start from the second player on, not only
@@ -3327,6 +3337,7 @@ void native_poll()
     }
     // ENHANCEMENT (test14): the link takes the rules of the room's kind now, for its whole life (set before the pump thread starts; conn_close clears them)
     g_rk.link = rkind == jrk::Kind::Ranked; g_rk.lp = rpol; g_rk.rearm_said = false; g_rk_decides.store(rpol.host_decides); g_rk_agree.store(rpol.agree);
+    g_rk.link_room = room; g_rk.link_players = want;   // ENHANCEMENT (test15): for the end's room check (jrk::room_left)
     native_open(room, own != 0, want, claim, expect);
     if (!g_nat.link) { g_rk.link = false; g_rk.lp = jrk::Policy(); g_rk_decides.store(false); g_rk_agree.store(false); }   // not opened (a refusal before conn_open): no rules left behind
     if (g_nat.link && g_rk.link)

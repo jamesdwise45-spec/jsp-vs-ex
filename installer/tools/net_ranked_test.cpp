@@ -254,13 +254,56 @@ int main()
     // ---- what may be uploaded after a ranked end (from confirmed state only) ----
     {
         const Policy rk = policy(Kind::Ranked, true), rk_nogate = policy(Kind::Ranked, true, false), fr = policy(Kind::Friendly, true);
-        CHECK(end_kind(true, true, true) == EndKind::Confirmed);
-        CHECK(end_kind(true, false, true) == EndKind::ResultConfirmed);       // the other PC left after a confirmed KO / the tail did not drain
-        CHECK(end_kind(false, false, true) == EndKind::Unconfirmed && end_kind(false, true, true) == EndKind::Unconfirmed);   // disconnect, desync, failure
-        for (bool n : {false, true}) for (bool t : {false, true}) CHECK(end_kind(n, t, false) == EndKind::NotTakenOver);
-        CHECK(!refuse_after(rk, EndKind::Confirmed) && !refuse_after(rk, EndKind::ResultConfirmed) && !refuse_after(rk, EndKind::NotTakenOver));
-        CHECK(refuse_after(rk, EndKind::Unconfirmed));
-        CHECK(!refuse_after(rk_nogate, EndKind::Unconfirmed) && !refuse_after(fr, EndKind::Unconfirmed) && !refuse_after(Policy(), EndKind::Unconfirmed));
+        // the end's cause from end_with's texts (jsp_net_game.cpp, jkr::match_over_text / disconnect_end_text)
+        CHECK(end_cause("Match over: red wins") == EndCause::MatchOver && end_cause("Match over: time up") == EndCause::MatchOver);
+        CHECK(end_cause("Opponent disconnected") == EndCause::PeerLoss && end_cause("Connection lost") == EndCause::PeerLoss);
+        CHECK(end_cause("Match ended") == EndCause::LocalQuit && end_cause("Left the lobby") == EndCause::LocalQuit);
+        for (const char* t : {"Desync detected: match ended", "Rollback session ended: x", "Match ended: the game stopped taking vblanks", "match cancelled: the session failed",
+                              "match cancelled: this player left", "Opponent did not reach the fight: match ended", "Rollback session could not start: x", "", (const char*)nullptr})
+            CHECK(end_cause(t) == EndCause::Failure);   // a desync / refusal / failure (the other PC's Cancel names it) is never a peer loss
+        // the room check: still in the link's room with fewer members than the link had players
+        CHECK(room_left(2, 62, 1, 62, 2) && !room_left(2, 62, 2, 62, 2));            // 1v1: the opponent left / still there (a broken link)
+        CHECK(room_left(2, 62, 3, 62, 4) && !room_left(2, 62, 4, 62, 4));            // 2v2: one of four gone
+        CHECK(!room_left(2, 64, 1, 62, 2) && !room_left(0, 0, 0, 62, 2) && !room_left(2, 62, 1, 0, 2));   // another room, no room, no link room
+        // the rule, case by case (user decision 2026-11-29: the win for the player whose opponent quits before the KO)
+        for (EndCause c : {EndCause::MatchOver, EndCause::PeerLoss, EndCause::LocalQuit, EndCause::Failure})
+            for (bool t : {false, true}) for (bool l : {false, true}) CHECK(end_kind(c, t, false, l) == EndKind::NotTakenOver);
+        CHECK(end_kind(EndCause::MatchOver, true, true, false) == EndKind::Confirmed);
+        CHECK(end_kind(EndCause::MatchOver, false, true, false) == EndKind::ResultConfirmed && end_kind(EndCause::MatchOver, false, true, true) == EndKind::ResultConfirmed);
+        CHECK(end_kind(EndCause::PeerLoss, false, true, true) == EndKind::OpponentQuit);     // the opponent quit / closed the game: the remaining PC gets the win
+        CHECK(end_kind(EndCause::PeerLoss, false, true, false) == EndKind::PeerLossWait);    // everybody still in the room: a broken link, both would claim it
+        CHECK(end_kind(EndCause::LocalQuit, false, true, false) == EndKind::LocalQuit && end_kind(EndCause::LocalQuit, true, true, true) == EndKind::LocalQuit);
+        CHECK(end_kind(EndCause::Failure, false, true, true) == EndKind::Unconfirmed && end_kind(EndCause::Failure, true, true, false) == EndKind::Unconfirmed);
+        for (EndKind k : {EndKind::Confirmed, EndKind::ResultConfirmed, EndKind::OpponentQuit, EndKind::NotTakenOver}) CHECK(!refuse_after(rk, k));   // uploads go through
+        for (EndKind k : {EndKind::PeerLossWait, EndKind::LocalQuit, EndKind::Unconfirmed}) {   // refused (the quitter, a failure, an unproven loss)
+            CHECK(refuse_after(rk, k)); CHECK(!refuse_after(rk_nogate, k) && !refuse_after(fr, k) && !refuse_after(Policy(), k));
+        }
+        {   // a 1v1 rage-quit before the KO, both PCs: the quitter left the room ("Left the lobby"), the remaining PC timed it out ("Opponent disconnected")
+            const EndKind quitter = end_kind(end_cause("Left the lobby"), false, true, room_left(0, 0, 0, 62, 2));
+            const EndKind stayer = end_kind(end_cause("Opponent disconnected"), false, true, room_left(2, 62, 1, 62, 2));
+            CHECK(refuse_after(rk, quitter) && !refuse_after(rk, stayer));
+        }
+        {   // a cut link (nobody quit): both PCs time each other out, both still in the room: neither gets a win (no double win)
+            const EndKind k = end_kind(end_cause("Opponent disconnected"), false, true, room_left(2, 62, 2, 62, 2));
+            CHECK(k == EndKind::PeerLossWait && refuse_after(rk, k));
+        }
+        {   // a desync: the finding PC sends its Cancel first, so the other one ends "match cancelled: ...": both refused
+            CHECK(refuse_after(rk, end_kind(end_cause("Desync detected: match ended"), false, true, false)));
+            CHECK(refuse_after(rk, end_kind(end_cause("match cancelled: the session failed"), false, true, true)));
+        }
+        {   // 2v2: one leaver is no end (the match plays on to its confirmed KO); a second loss = "Connection lost": the win only if the room shows them gone
+            CHECK(end_kind(end_cause("Connection lost"), false, true, room_left(2, 62, 2, 62, 4)) == EndKind::OpponentQuit);
+            CHECK(end_kind(end_cause("Connection lost"), false, true, room_left(2, 62, 4, 62, 4)) == EndKind::PeerLossWait);
+        }
+        {   // PeerLossWait: released at once when the room shows the leaver within kLeaveWaitMs; after that an ordinary refusal
+            AfterRefusal w; w.start(62, 1000, 2);
+            CHECK(w.poll(62, 1100, 2) && !w.released_by_leave);
+            CHECK(!w.poll(62, 1200, 1) && w.released_by_leave && w.until == 0);
+            CHECK(!w.poll(62, 1300, 1) && !w.released_by_leave);                      // one line only
+            w.start(62, 1000, 2); CHECK(w.poll(62, 1000 + kLeaveWaitMs, 1) && !w.released_by_leave);   // too late: stays refused
+            CHECK(w.poll(0, 5000 + kLeaveWaitMs, 0));                                  // no room: still refused (members of no room do not count)
+            AfterRefusal q; q.start(62, 1000); CHECK(q.poll(62, 1100, 1) && !q.released_by_leave);   // a LocalQuit / Unconfirmed refusal ignores the count
+        }
         AfterRefusal ar;
         CHECK(!ar.active(60, 0) && !ar.poll(60, 0));
         ar.start(62, 1000);
