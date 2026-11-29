@@ -32,6 +32,34 @@ static void test_nullcall()
     std::printf("null-call counter: ok\n");
 }
 
+// FIX (test15): the target classes of the NULL-call guard. t15-e crash: a call to 0x0000000F (CRI FS thread) reached the toolkit's stuck counter and exit(3).
+static void test_nc_kind()
+{
+    using namespace jrg;
+    CHECK(nc_kind(0) == NcKind::Null);
+    CHECK(nc_kind(0x0000000Fu) == NcKind::Bad);                 // the t15-e target
+    CHECK(nc_kind(4) == NcKind::Bad && nc_kind(0xFFFCu) == NcKind::Bad && nc_kind(kCodeLow - 4) == NcKind::Bad);
+    CHECK(nc_kind(kCodeLow) == NcKind::None);                   // game .text starts here
+    CHECK(nc_kind(0x004862B0u) == NcKind::None && nc_kind(0x004D429Cu) == NcKind::None && nc_kind(0x0036FA74u) == NcKind::None);   // real entries
+    CHECK(nc_kind(0x004D435Eu) == NcKind::Bad && nc_kind(0x004D435Du) == NcKind::Bad);   // misaligned in the code segment
+    CHECK(nc_kind(0x30012520u) == NcKind::None && nc_kind(0x30012521u) == NcKind::Bad);  // PRX region: aligned ok, misaligned bad
+    // the data range stays the toolkit's (garbage vcall: no-op with r3 = 0), aligned or not
+    CHECK(nc_kind(0x10000000u) == NcKind::None && nc_kind(0x1234567Bu) == NcKind::None && nc_kind(0x2FFFFFFFu) == NcKind::None);
+    CHECK(nc_kind(0x40000000u) == NcKind::None && nc_kind(0xD00F1FD0u) == NcKind::None);   // high and aligned: today's path (HLE inject sentinels)
+    CHECK(nc_kind(0x40000002u) == NcKind::Bad);
+    // the prefilter never hides a target nc_kind() names, and passes over every aligned code target
+    const uint32_t probe[] = {0u, 1u, 0xFu, 0xFFFFu, 0x10000u, 0x10001u, 0x004D435Cu, 0x0FFFFFFCu, 0x0FFFFFFEu, 0x10000000u, 0x10000001u, 0x2FFFFFFDu,
+                              0x30000000u, 0x3FFFFFFFu, 0x40000000u, 0x40000003u, 0xFFFFFFFCu, 0xFFFFFFFFu};
+    for (uint32_t t : probe) { if (nc_kind(t) != NcKind::None) CHECK(nc_suspect(t)); }
+    for (uint32_t t = kCodeLow; t < 0x00800000u; t += 4) if (nc_suspect(t)) { CHECK(!nc_suspect(t)); break; }
+    for (uint32_t t = 0; t < 0x20000u; t++) { const bool bad = nc_kind(t) == NcKind::Bad; if (bad != (t != 0 && (t < kCodeLow || (t & 3u)))) { CHECK(false); break; } }
+    // a loop on a Bad target trips the same per-tick counter as a NULL loop, long before the toolkit's 2000-in-a-row abort
+    NcThread th; uint32_t calls = 0; bool hit = false;
+    while (!hit && calls < 2000) { if (nc_kind(0xFu) != NcKind::None) hit = nc_count(th, 9); calls++; }
+    CHECK(hit && calls == kNullCallsPerTick);
+    std::printf("null-call target kinds: ok\n");
+}
+
 struct Ev { int kind; int id; };   // kind 1 = desync, 2 = disconnected, 0 = other
 static void test_desync_first()
 {
@@ -77,6 +105,7 @@ static void test_loader_gate()
 int main()
 {
     test_nullcall();
+    test_nc_kind();
     test_desync_first();
     test_regs_skip();
     test_loader_gate();

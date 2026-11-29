@@ -1186,15 +1186,41 @@ extern "C" int (*g_ppu_icall_hook)(uint32_t target, uint64_t* gpr);   // patch 0
 std::atomic<int (*)(uint32_t, uint64_t*)> g_nc_prev{nullptr}; bool g_nc_installed = false;
 std::atomic<bool> g_nc_armed{false}; std::atomic<uint32_t> g_nc_epoch{0}; std::atomic<int> g_nc_storm{0}; bool g_nc_said = false;
 std::atomic<DWORD> g_nc_host_tid{0}; std::atomic<uint32_t> g_nc_r3{0};
+// FIX (test15, t15-e 2v2 host crash: "[ppu] FATAL: stuck calling 0x0000000F (2000 times) -- aborting run", CRI FS thread lr 0x004D435C, in a rollback replay):
+// a call to a target jrg::nc_kind() calls Bad (a small integer such as 0x0000000F, a misaligned address) is counted like a NULL call and, while a match runs,
+// skipped here (nonzero return, r3 untouched: what the toolkit's unresolved path leaves too), so it never reaches the toolkit's stuck-loop counter, whose exit(3)
+// (2000 calls in a row, ps3recomp runtime/ppu/ppu_loader.cpp, not patched) crashed the PC to the desktop. The match then ends as a NULL-call loop (the room stays).
+// Outside a match (not armed) and with JSP_NET_NULLCALL_GUARD=0 nothing changes.
+// Sticky: once a Bad call was seen in a match, Bad calls stay skipped after the match ended (nullcall_end disarms), as the looping thread goes on looping
+// while the room returns to its menu, and the toolkit's counter would abort the process then.
+std::atomic<uint32_t> g_nc_target{0}; std::atomic<uint32_t> g_nc_bad{0}; std::atomic<bool> g_nc_bad_said{false}; std::atomic<bool> g_nc_bad_sticky{false};
 const char* const kNullCallEnd = "a game thread is stuck calling a NULL function (game state error after a rollback)";
 int nc_icall(uint32_t target, uint64_t* gpr)
 {
-    if (target == 0 && g_nc_armed.load(std::memory_order_relaxed)) {
-        static thread_local jrg::NcThread me;
-        const uint32_t ep = g_nc_epoch.load(std::memory_order_relaxed);
-        if (jrg::nc_count(me, ep) && !g_nc_storm.load(std::memory_order_relaxed)) {
-            g_nc_host_tid.store(GetCurrentThreadId()); g_nc_r3.store((uint32_t)gpr[3]);
-            g_nc_storm.store(1);
+    if (jrg::nc_suspect(target) && !g_nc_armed.load(std::memory_order_relaxed) && g_nc_bad_sticky.load(std::memory_order_relaxed)
+        && jrg::nc_kind(target) == jrg::NcKind::Bad) {   // after the match that saw one (see g_nc_bad_sticky): still skipped, not counted
+        int (*const prev)(uint32_t, uint64_t*) = g_nc_prev.load(std::memory_order_acquire);
+        const int r = prev ? prev(target, gpr) : 0;
+        return r ? r : 1;
+    }
+    if (jrg::nc_suspect(target) && g_nc_armed.load(std::memory_order_relaxed)) {
+        const jrg::NcKind k = jrg::nc_kind(target);
+        if (k != jrg::NcKind::None) {
+            static thread_local jrg::NcThread me;
+            const uint32_t ep = g_nc_epoch.load(std::memory_order_relaxed);
+            if (jrg::nc_count(me, ep) && !g_nc_storm.load(std::memory_order_relaxed)) {
+                g_nc_host_tid.store(GetCurrentThreadId()); g_nc_r3.store((uint32_t)gpr[3]); g_nc_target.store(target);
+                g_nc_storm.store(1);
+            }
+            if (k == jrg::NcKind::Bad) {
+                g_nc_bad.fetch_add(1, std::memory_order_relaxed); g_nc_bad_sticky.store(true, std::memory_order_relaxed);
+                if (!g_nc_bad_said.exchange(true))
+                    std::fprintf(stderr, "[net] bad indirect call target 0x%08X (host tid %lu, r3=0x%08X): skipped and counted as a NULL call while the match runs\n",
+                                 target, (unsigned long)GetCurrentThreadId(), (uint32_t)gpr[3]);
+                int (*const prev)(uint32_t, uint64_t*) = g_nc_prev.load(std::memory_order_acquire);
+                const int r = prev ? prev(target, gpr) : 0;
+                return r ? r : 1;   // a chained hook that handles it keeps its answer; else skip (r3 untouched)
+            }
         }
     }
     int (*const prev)(uint32_t, uint64_t*) = g_nc_prev.load(std::memory_order_acquire);
@@ -1203,7 +1229,7 @@ int nc_icall(uint32_t target, uint64_t* gpr)
 bool nullcall_guard_on() { static const bool v = [] { char b[8] = {}; return !(jsp_setting_get("JSP_NET_NULLCALL_GUARD", b, sizeof b) && b[0] == '0'); }(); return v; }
 void nullcall_start()
 {
-    g_nc_storm.store(0); g_nc_said = false;
+    g_nc_storm.store(0); g_nc_said = false; g_nc_target.store(0); g_nc_bad.store(0); g_nc_bad_said.store(false);
     if (!nullcall_guard_on() || g.bench) return;
     // stays installed (a hook set after it may chain to it). FIX (test13 review): installed again when something cleared the hook (the test-only
     // ICALL_OFF_IN_FIGHT); the chained hook is published before the hook itself (release), so a guest thread never sees ours with a stale chain
@@ -1226,8 +1252,8 @@ bool nullcall_tick()
         g_nc_said = true;
         const DWORD ht = g_nc_host_tid.load(); uint32_t gt = 0; char nm[64] = "(not a guest thread)";
         for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char n2[64] = {}; if (ps3_ppu_thread_view(t, o, n2) && (DWORD)o[0] == ht) { gt = t; std::snprintf(nm, sizeof nm, "%s", n2); break; } }
-        std::fprintf(stderr, "[net] NULL-call loop: guest tid %u \"%s\" (host tid %lu) made %u NULL indirect calls within one tick (r3=0x%08X, at tick %u): the game state is broken, the match ends now (JSP_NET_NULLCALL_GUARD=0 turns this off)\n",
-                     gt, nm, (unsigned long)ht, jrg::kNullCallsPerTick, g_nc_r3.load(), g.done_now);
+        std::fprintf(stderr, "[net] NULL-call loop: guest tid %u \"%s\" (host tid %lu) made %u NULL indirect calls within one tick (target 0x%08X, r3=0x%08X, at tick %u, %u bad-target calls skipped): the game state is broken, the match ends now (JSP_NET_NULLCALL_GUARD=0 turns this off)\n",
+                     gt, nm, (unsigned long)ht, jrg::kNullCallsPerTick, g_nc_target.load(), g_nc_r3.load(), g.done_now, g_nc_bad.load());
     }
     return true;
 }

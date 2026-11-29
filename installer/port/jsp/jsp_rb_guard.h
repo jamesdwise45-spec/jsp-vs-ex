@@ -4,6 +4,7 @@
 //   1. NULL-call loop (JSP_NET_NULLCALL_GUARD): a guest thread that makes kNullCallsPerTick NULL indirect calls between two tick boundaries is looping on garbage
 //      (room 34: a job worker called through a rewound job queue forever, the toolkit's guard returns from every such call, and the commit gate then waited its 15 s
 //      budget on a worker that never parks). NcThread is one thread's counter (thread-local in the port); nc_count says when the count reaches the limit, once per epoch.
+//      FIX (test15): nc_kind also names "bad" targets (a small integer such as 0x0000000F, a misaligned address), skipped and counted the same way.
 //   2. Desync first: when one batch of session events holds a Desync and a Disconnected (the PC that found the split leaves right after it), the Desync is handled
 //      first, so the log and the report name it (room 38: the PC that split saw only "Connection lost").
 //   3. Helper-thread register write-back: why one was skipped (the log line of every skip).
@@ -24,6 +25,25 @@ inline bool nc_count(NcThread& t, uint32_t epoch, uint32_t limit = kNullCallsPer
     if (t.epoch != epoch) { t.epoch = epoch; t.n = 0; }
     return ++t.n == limit;
 }
+// FIX (test15, t15-e 2v2 host crash): after a rollback replay the CRI FS thread (tid 15, lr 0x004D435C) looped on an indirect call to 0x0000000F, a small integer
+// read from a broken object. That is not 0, so the counter above never saw it, and the toolkit's own stuck-loop guard (ppu_loader.cpp: 2000 calls in a row to one
+// unresolved target) called exit(3): a crash to the desktop instead of a clean match end. nc_kind() sorts a target: Null (0), Bad (a target that can never be a
+// PPU function entry, which the toolkit would only send to its unresolved / "stuck calling" path) or None (anything else: today's path, untouched).
+// Bad = nonzero below the game's code segment (kCodeLow: game .text starts at 0x10000), or misaligned (no PPU entry is), except in the mapped data range
+// [kDataLo, kDataHi), which the toolkit already turns into a no-op with r3 = 0 before its stuck counter (that answer must stay). 0x40000000 and above stays None
+// (the HLE inject area holds registered sentinels). While a match runs the port skips a Bad call (r3 untouched, as the toolkit's unresolved path leaves it) and
+// counts it like a NULL call, so the clean "NULL-call loop" end comes and the toolkit's exit(3) never can.
+enum class NcKind { None, Null, Bad };
+constexpr uint32_t kCodeLow = 0x10000u, kDataLo = 0x10000000u, kDataHi = 0x30000000u;
+inline NcKind nc_kind(uint32_t t)
+{
+    if (t == 0) return NcKind::Null;
+    if (t < kCodeLow) return NcKind::Bad;
+    if ((t & 3u) && !(t >= kDataLo && t < kDataHi)) return NcKind::Bad;
+    return NcKind::None;
+}
+// The hot-path prefilter (one compare and one test per indirect call): false for every aligned target at or above kCodeLow, so nc_kind() runs only on suspects.
+inline bool nc_suspect(uint32_t t) { return t < kCodeLow || (t & 3u) != 0; }
 
 // ---- 2. Desync first --------------------------------------------------------------------------------------------------------------------------------------------
 // Moves the events `is_desync` names to the front, keeping the order inside both groups (a batch is handled front to back and ends at the first ending event).

@@ -428,6 +428,9 @@ room re-arms as after any failure on another player. `0` restores the old give-u
 **Fail fast on a NULL-call loop (test13, `JSP_NET_NULLCALL_GUARD`, on).** A guest thread that makes 32 NULL indirect calls between two tick
 boundaries (patch 0500's hook, `jsp_rb_guard.h`) is looping on garbage (the toolkit returns from every NULL call). The snapshot gate gives
 up on it at once (`jsp_snapshot_ext_set_stop_hook`) and the match ends with one `[net] NULL-call loop` line.
+Since test15 a call to a target that can never be a function entry (nonzero below 0x10000, such as the `0x0000000F` of the t15-e crash, or
+misaligned outside the 0x10000000-0x30000000 data range) counts the same way and is skipped while a match runs (r3 untouched, as the
+toolkit's unresolved path leaves it), so the toolkit's `stuck calling ... aborting run` exit (2000 calls in a row) cannot end the process first.
 
 **Diagnostics (test13).** A Desync polls the session once before the abort so every peer gets this PC's checksum and logs the same DESYNC;
 a Desync is handled before a Disconnected of the same batch. The match report's commit lines carry the 8 hash parts (all rng glob seed setup
