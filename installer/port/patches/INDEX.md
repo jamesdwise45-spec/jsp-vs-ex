@@ -193,3 +193,4 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8002 | fix | Patch 8002 (after 8001): FXK_LOG=1, a diagnostic that lists the fixed-resolution sampling constants of the effect passes. | rsx_d3d12_backend.c | __attribute__ | FXK_LOG | J-Stars |
 | 8003 | fix | Patch 8003 (after 8001, 8002): GRADE, a colour grade in the present pass (the whole picture, after everything the game drew). | rsx_d3d12_backend.c | ds_init, ds_present, rsx_d3d12_backend_init | GRADE | J-Stars |
 | 8004 | fix | Patch 8004 (after 8003): BLOOM, a soft glow added in the present pass (off by default). | rsx_d3d12_backend.c | ds_init, ds_present, ds_shutdown, rsx_d3d12_backend_init | BLOOM, BLOOM_STRENGTH, BLOOM_THRESHOLD | J-Stars |
+| 8005 | fix | Patch 8005 (after 8004): LIGHT, lighting / exposure shaping in the present pass (off by default). | rsx_d3d12_backend.c | ds_init, ds_present, rsx_d3d12_backend_init | LIGHT, LIGHT_SHADOWS, LIGHT_SHOULDER | J-Stars |
