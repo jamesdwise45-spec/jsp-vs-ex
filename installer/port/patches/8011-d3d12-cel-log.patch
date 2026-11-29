@@ -1,0 +1,111 @@
+Patch 8011 (after 8002): CEL_LOG=1, a diagnostic that finds the toon passes (the outline hulls and the two-tone lighting programs).
+
+Diagnostic, off by default (one getenv, then a single test per draw and per new vertex program). While it is on:
+- every vertex program compiled is written to cel_dump/vs_<hash>.hlsl;
+- vp_record_cb logs one "[CEL]" line per (vertex program, fragment program, face culling, blend) with the target, scale,
+  viewport, vertex/index count and textures;
+- for the first front-face-culled draws (the outline hulls, FINDINGS 27) and the first other draws, the non-zero vertex constants
+  and the fragment program's inline constants go to cel_dump/c_<vs>_<fp>_<cull>.txt.
+Read-only: it reads the constant bank and guest memory and writes files and stderr only. Nothing the guest reads changes.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 7351d58..c989e81 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -3538,6 +3538,24 @@ static int vp_get_vs(const rsx_state* st)
+     }
+     return r;
+ }
++/* 8011 CEL_LOG=1 (diagnostic, off by default): finds the toon passes. Every vertex program compiled while it is on is
++ * written to cel_dump/vs_<hash>.hlsl; vp_record_cb logs one [CEL] line per (program pair, face culling, blend) with the
++ * target, viewport and textures, and for the front-face-culled draws (the outline hulls, FINDINGS 27) the non-zero vertex
++ * constants and the fragment program's inline constants go to cel_dump/c_<vs>_<fp>.txt. Read-only: it writes files and
++ * stderr only. */
++static int cel_log_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("CEL_LOG"); on = (e && *e && *e != '0') ? 1 : 0; if (on) CreateDirectoryA("cel_dump", NULL); }
++    return on;
++}
++static void cel_vs_dump(u32 hash, const char* hlsl)
++{
++    if (!cel_log_on() || !hlsl) return;
++    static int n = 0; if (n >= 600) return; n++;
++    char pn[64]; snprintf(pn, sizeof pn, "cel_dump/vs_%08X.hlsl", hash);
++    FILE* f = fopen(pn, "w"); if (f) { fputs(hlsl, f); fclose(f); }
++}
+ static int vp_get_vs_lookup(const rsx_state* st)
+ {
+     extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
+@@ -3573,6 +3591,7 @@ static int vp_get_vs_lookup(const rsx_state* st)
+     int ni = rsx_vp_decompile(vuc, vlen, hlsl, sizeof hlsl);
+     rsx_vp_set_pull(0);
+     if (ni <= 0) return -1;
++    cel_vs_dump(hash, hlsl);   /* 8011 CEL_LOG (diagnostic) */
+     if (getenv("VP_DUMP")) { static int _d=0; if (PS3_LOG_FIRST(_d, 4)) {
+         FILE* f = fopen("vp2_dump.hlsl", _d==1 ? "w" : "a");
+         if (f) { fprintf(f, "/* per-draw VS hash pending, %d instrs */%s%s", ni, hlsl, "\n"); fclose(f); } } }
+@@ -6208,11 +6227,63 @@ static void fxk_log(const D3D12DrawRecord* dr, const rsx_state* st)
+         }
+     }
+ }
++/* 8011 CEL_LOG=1: one [CEL] line per (vertex program, fragment program, culling, blend), see cel_log_on. */
++static void cel_log(const D3D12DrawRecord* dr, const rsx_state* st, int vs_idx)
++{
++    if (!cel_log_on() || !dr || !st || dr->is_clear || !dr->is_vp) return;
++    static int lines = 0; if (lines >= 600) return;
++    const u32 vh = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? s_d3d.vp_vs[vs_idx].hash : 0;
++    const u32 cu = (dr->cull & 1u) ? ((dr->cull & 2u) ? 2u : 1u) : 0u;   /* 0 off, 1 back, 2 front */
++    const u64 key = ((u64)vh << 32) ^ (u64)dr->fp_addr ^ ((u64)cu << 61) ^ ((u64)(dr->blend_key & 0xFFFFu) << 40);
++    static u64 seen[1024]; static int ns = 0;
++    for (int i = 0; i < ns; i++) if (seen[i] == key) return;
++    if (ns < 1024) seen[ns++] = key;
++    lines++;
++    extern uint8_t* vm_base;
++    extern u32 cellGcmResolveLocated(int, u32);
++    u32 fh = 0; float fk[FP_K_MAX * 4]; int nk = 0;
++    if (dr->fp_addr && vm_base) {
++        const u32 foff = cellGcmResolveLocated((dr->fp_addr & 0x3u) == 1, dr->fp_addr & ~0x3u);
++        if (foff != 0xFFFFFFFFu) { nk = rsx_fp_extract_consts(vm_base + foff, 0x10000, fk, FP_K_MAX); fh = rsx_fp_code_hash(vm_base + foff, 0x10000); }
++        if (nk < 0) nk = 0; if (nk > FP_K_MAX) nk = FP_K_MAX;
++    }
++    const int rt = off_rt_find(dr->rt_off);
++    fprintf(stderr, "[CEL] f=%llu cull=%s ccw=%u vs=%08X fp=0x%08X fh=%08X blend=%08X zs=%llX cmask=%X rt 0x%08X %ux%u x%g vp %u,%u %ux%u"
++                    " n=%u ix=%u tex0 0x%08X %ux%u f%02X tex1 %ux%u tex2 %ux%u tex3 %ux%u%c",
++            (unsigned long long)s_d3d.frame_count, cu == 2 ? "FRONT" : cu == 1 ? "back" : "off", (dr->cull >> 2) & 1u, vh, dr->fp_addr, fh,
++            dr->blend_key, (unsigned long long)dr->zs_key, dr->cmask, dr->rt_off, dr->rt_w, dr->rt_h,
++            rt >= 0 ? (double)s_d3d.off_rt[rt].sc : 1.0, dr->vp_x, dr->vp_y, dr->vp_w, dr->vp_h,
++            dr->vertex_count, dr->index_count, dr->tex[0].set ? dr->tex[0].raw : 0, dr->tex[0].set ? dr->tex[0].w : 0,
++            dr->tex[0].set ? dr->tex[0].h : 0, dr->tex[0].set ? (dr->tex[0].fmt & 0xFFu) : 0,
++            dr->tex[1].set ? dr->tex[1].w : 0, dr->tex[1].set ? dr->tex[1].h : 0, dr->tex[2].set ? dr->tex[2].w : 0,
++            dr->tex[2].set ? dr->tex[2].h : 0, dr->tex[3].set ? dr->tex[3].w : 0, dr->tex[3].set ? dr->tex[3].h : 0, 10);
++    static int nf = 0;
++    if (nf < 80 && (cu == 2 || nf < 40)) {
++        nf++;
++        char pn[80]; snprintf(pn, sizeof pn, "cel_dump/c_%08X_%08X_%s.txt", vh, dr->fp_addr, cu == 2 ? "front" : cu == 1 ? "back" : "off");
++        FILE* f = fopen(pn, "w");
++        if (f) {
++            fprintf(f, "frame %llu vs %08X fp 0x%08X fh %08X cull %u rt %ux%u viewport scale %g %g %g offset %g %g %g\n",
++                    (unsigned long long)s_d3d.frame_count, vh, dr->fp_addr, fh, dr->cull, dr->rt_w, dr->rt_h,
++                    (double)st->viewport_scale[0], (double)st->viewport_scale[1], (double)st->viewport_scale[2],
++                    (double)st->viewport_offset[0], (double)st->viewport_offset[1], (double)st->viewport_offset[2]);
++            for (int i = 0; i < RSX_MAX_VERTEX_CONSTANTS; i++) {
++                const float* c = st->vertex_constants[i];
++                if (c[0] != 0.0f || c[1] != 0.0f || c[2] != 0.0f || c[3] != 0.0f)
++                    fprintf(f, "vc[%d] = %.7g %.7g %.7g %.7g\n", i, (double)c[0], (double)c[1], (double)c[2], (double)c[3]);
++            }
++            for (int i = 0; i < nk; i++)
++                fprintf(f, "fk[%d] = %.7g %.7g %.7g %.7g\n", i, (double)fk[i*4], (double)fk[i*4+1], (double)fk[i*4+2], (double)fk[i*4+3]);
++            fclose(f);
++        }
++    }
++}
+ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+ {
+     const rsx_state* st = s_d3d.current_rsx_state;
+     if (!s_d3d.vp_cb_mapped || !st || slot >= MAX_DRAWS) return;
+     fxk_log(dr, st);   /* 8002 FXK_LOG (diagnostic) */
++    cel_log(dr, st, vs_idx);   /* 8011 CEL_LOG (diagnostic) */
+     /* FP texcoord scale (b1): 1/size for UNnormalized textures (fmt bit
+      * 0x40 -- wave samples everything in texel space), 1.0 otherwise. */
+     if (s_d3d.vp_fpcb_mapped) {
