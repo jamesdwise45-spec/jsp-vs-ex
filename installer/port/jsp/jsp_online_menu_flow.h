@@ -146,11 +146,7 @@ enum class QP { Join, Wait, NoRoom, Error, GameSearch };
 // 4 places: a third human would land in it) or of another build. No open room at all: wait as before, then the no-room dialog (Create a Room).
 // FIX (test15 review 5): only a room with a free place counts (members < max; a tagged 1 vs 1 room is full with 2): a list of full rooms
 // waits, then offers Create a Room, instead of sending the player to a search that finds nothing.
-inline bool room_open(const jor::RoomEntry& r)
-{
-    const int max = r.mode == jor::Mode::M1v1 && r.max > 2 ? 2 : r.max;
-    return r.members < max;
-}
+inline bool room_open(const jor::RoomEntry& r) { return r.has_place(); }   // the same rule as quick_pick (jsp_online_rooms.h)
 inline bool has_open_room(const std::vector<jor::RoomEntry>& v) { for (const jor::RoomEntry& r : v) if (room_open(r)) return true; return false; }
 inline QP quick_play(const Snap& s, uint64_t since, uint64_t now, jor::RoomEntry* pick)
 {

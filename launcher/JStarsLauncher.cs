@@ -1460,13 +1460,32 @@ namespace JStarsLauncher
             return false;
         }
 
+        // The value of a "KEY=" line: the lines this window writes back (otherLines) first, else play_settings.txt (SettingsValue); null = no line.
+        string SettingsGet(string key)
+        {
+            string v = null;
+            foreach (string l in otherLines) if (l.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase)) v = l.Substring(key.Length + 1);
+            if (v == null) v = SettingsValue(key);
+            return v == null ? null : v.Trim();
+        }
+
+        // FIX (test15 lane 2, upgrade from test14): the Discord choices this click keeps. test14's Online Settings wrote JSP_DISCORD=1 (Restore
+        // defaults, or the row Off then On) when that line did nothing, so a JSP_DISCORD line that is not 0 is no choice and no longer blocks the
+        // service's Discord. Kept: the player's own JSP_DISCORD_APP_ID, JSP_DISCORD=0 (off), and test15's opt-in line JSP_DISCORD_SERVICE (1 = on
+        // already, 0 = turned off in the game's Online Settings). Nothing is turned on here; only the click below adds the app id.
+        bool DiscordChoiceKept()
+        {
+            return SettingsHas("JSP_DISCORD_APP_ID") || SettingsHas("JSP_DISCORD_SERVICE") || SettingsGet("JSP_DISCORD") == "0";
+        }
+
         // FIX (offer only): the one click that turns the offered service on, called only from serviceUseBtn's Click. It does what the first run did on its
         // own before (firstrun.py online_defaults), only where nothing is set:
         //   repsn.ini in the shared folder (re-psn on, the service's server, the online name of the tab or a random Player name) when no repsn.ini or
         //   community.ini exists in the shared folder and the game has no repsn.ini of its own;
         //   when this click turned re-psn on and the service keeps rollback: JSP_ROLLBACK=1 and JSP_ROLLBACK_RELAY (the service's relay), unless the
         //   settings file has a JSP_ROLLBACK line or a rollback role key;
-        //   JSP_DISCORD_APP_ID when the service names a Discord application and the settings file has no JSP_DISCORD_APP_ID or JSP_DISCORD line.
+        //   JSP_DISCORD_APP_ID when the service names a Discord application and the player made no Discord choice (DiscordChoiceKept: no
+        //   JSP_DISCORD_APP_ID or JSP_DISCORD_SERVICE line, JSP_DISCORD not 0; test14's dormant JSP_DISCORD=1 is no choice).
         // Existing settings are never changed. The settings lines go through otherLines and SaveSettings, like the tab's own save. The launcher does not know
         // the disc's region: on an EU disc the game itself refuses the rollback takeover and plays its own netcode (as with the Rollback box).
         void UseService()
@@ -1526,7 +1545,7 @@ namespace JStarsLauncher
             // service's app id is not added either.
             if (serviceAppId.Length > 0 && repsnOn)
             {
-                if (SettingsHas("JSP_DISCORD_APP_ID") || SettingsHas("JSP_DISCORD")) kept.Add("your Discord setting");
+                if (DiscordChoiceKept()) kept.Add("your Discord setting");
                 else { OtherSet("JSP_DISCORD_APP_ID", serviceAppId); added.Add("JSP_DISCORD_APP_ID"); done.Add("Discord Rich Presence is on (Discord shows what you play)."); }
             }
             string lost = null;

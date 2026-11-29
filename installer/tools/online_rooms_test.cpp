@@ -190,6 +190,20 @@ int main()
         L.apply(parse(room_list(1, { { 10, "Big", 2, 4, 0, tag(c.own_build, Mode::M2v2, true, "Big") } })), 0, 2100);
         CHECK(L.quick_pick(Tab::All, &q) && q.id == 10);
         CHECK(L.newest(10).size() == 1);
+        // FIX (test15 review 5, open item): a tagged 1 vs 1 room of this build that holds 2 is full, even though the server shows 4 places and
+        // (3-4 player rollback on) its netcode reads Rollback: Quick Play never picks it, and the fullest-first rule falls to the room with a place
+        L.apply(parse(room_list(3, { { 20, "Duo", 2, 4, 0, tag(c.own_build, Mode::M1v1, true, "Duo") },
+                                     { 21, "Solo", 1, 4, 0, tag(c.own_build, Mode::M1v1, true, "Solo") },
+                                     { 22, "Two", 2, 4, 0, tag(c.own_build, Mode::M2v2, true, "Two") } })), 0, 2200);
+        CHECK(L.rooms().size() == 3 && L.rooms()[2].id == 20 && L.rooms()[2].rb == Rb::Yes && !L.rooms()[2].has_place());
+        CHECK(L.rooms()[1].has_place() && L.rooms()[0].has_place());
+        CHECK(L.quick_pick(Tab::All, &q) && q.id == 22);                 // 2v2 with 2: the fullest with a place
+        CHECK(L.quick_pick(Tab::T1v1, &q) && q.id == 21);                // never 20 (2 of 2)
+        L.apply(parse(room_list(1, { { 20, "Duo", 2, 4, 0, tag(c.own_build, Mode::M1v1, true, "Duo") } })), 0, 2300);
+        CHECK(!L.quick_pick(Tab::All, &q) && !L.quick_pick(Tab::T1v1, &q));   // only the full 1 vs 1 room: none
+        RoomEntry u; u.members = 2; u.max = 4; CHECK(u.has_place());          // no tag: the server's places
+        u.members = 4; CHECK(!u.has_place());
+        u.mode = Mode::M1v1; u.members = 1; u.max = 2; CHECK(u.has_place()); u.members = 2; CHECK(!u.has_place());
     }
     // ---- the list: pacing, lost answers, pages, staleness ----
     {

@@ -267,6 +267,9 @@ struct RoomEntry {
     std::string mode_label() const { return mode_text(mode); }
     const char* version_text() const { return ver == Ver::Match ? "Same version" : ver == Ver::Other ? "Another version" : "Not shown"; }
     std::string players_text() const { return std::to_string(members) + "/" + std::to_string(max); }
+    // FIX (test15 review 5, open item): a free place for one more player. A tagged 1 vs 1 room is full with 2 even when the server shows
+    // 4 places (the game makes every room with 4: a third human would land in a 1 vs 1 fight). Quick Play and its fallback both use this.
+    bool has_place() const { return members < (mode == Mode::M1v1 && max > 2 ? 2 : max); }
 };
 inline RoomEntry make_entry(const WireRoom& w, const Context& c)
 {
@@ -362,13 +365,14 @@ public:
         return v;
     }
     int count(Tab t) const { int n = 0; for (const RoomEntry& e : rooms_) n += in_tab(e, t) ? 1 : 0; return n; }
-    // Quick Play (port side): a room of the tab that gets rollback for sure (a tag with this build's version), not full; the fullest first
+    // Quick Play (port side): a room of the tab that gets rollback for sure (a tag with this build's version), with a free place (has_place:
+    // never a tagged 1 vs 1 room that holds 2); the fullest first
     // (it starts soonest), then the newest. false = none (the page offers Create a Room).
     bool quick_pick(Tab t, RoomEntry* out) const
     {
         const RoomEntry* best = nullptr;
         for (const RoomEntry& e : rooms_) {   // newest first already
-            if (!in_tab(e, t) || e.rb != Rb::Yes || e.ver != Ver::Match || e.members >= e.max) continue;
+            if (!in_tab(e, t) || e.rb != Rb::Yes || e.ver != Ver::Match || !e.has_place()) continue;
             if (!best || e.members > best->members) best = &e;
         }
         if (best && out) *out = *best;
