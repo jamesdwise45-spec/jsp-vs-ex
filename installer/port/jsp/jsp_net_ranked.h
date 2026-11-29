@@ -239,7 +239,9 @@ inline const char* end_cause_text(EndCause c)
 //   OpponentQuit     PeerLoss and the room shows a player gone: allowed. The fight goes on on the game's own netcode with the opponent gone, and the
 //                    game's own disconnect handling decides and uploads (ASSUMPTION, not traced in the EBOOT: as on the PS3, the player left in
 //                    the room gets the win; the port does not write a result itself).
-//   PeerLossWait     PeerLoss, everybody still in the room: refused until the room shows the leaver (then allowed, as OpponentQuit), at most kLeaveWaitMs.
+//   PeerLossWait     PeerLoss, everybody still in the room: refused until the room shows the leaver or (round 2, R2-H1) the gone PC reports it quit
+//                    (then allowed, as OpponentQuit), at most kLeaveWaitMs. A Quit report already there at this end gives OpponentQuit at once.
+//   MixedLoss        (round 2, R2-M1) PeerLoss with a gone player on this PC's own team too, or teams not known on a 3-4 player link: refused, no release.
 //   LocalQuit        this player quit: refused while in that room (no time limit; kNoRoomMs in no room): the quitter never uploads a win its predicted
 //                    state may show. After a confirmed KO a quit is ResultConfirmed (end_kind's ko_confirmed).
 //   Unconfirmed      Failure: refused while in that room, as LocalQuit (nobody quit; the state is not confirmed, after a desync not even the same).
@@ -251,14 +253,18 @@ inline const char* end_cause_text(EndCause c)
 // the room get the win only if the room shows the leavers gone.
 // FIX (test15 review M3): ko_confirmed = a confirmed KO was already found (match_winner, the confirmed tail running): the result is decided, so a quit
 // (F9 / the menus' end in the tail) or a peer loss after it is ResultConfirmed. A failure (a desync) after it stays Unconfirmed (no result).
-enum class EndKind : uint8_t { Confirmed = 0, ResultConfirmed, OpponentQuit, PeerLossWait, LocalQuit, Unconfirmed, NotTakenOver };
-inline EndKind end_kind(EndCause c, bool tail_confirmed, bool taken_over, bool room_left, bool ko_confirmed = false)
+// FIX (test15 review round 2, R2-H1): peers_quit = every PC that is gone sent its end report "Quit" for this match (it ended LocalQuit before a
+// confirmed KO: F9 / the menus' end / left the room) over the link: the opponent quit, so the remaining PC gets the win, as when the room shows it gone.
+// FIX (R2-M1): other_team = every gone player is on the other team from this PC (gone_other_team). A peer loss that took a player of this PC's own
+// team too (2v2: one leaver on each team) is MixedLoss: refused, no release (both remaining PCs, on opposite teams, would claim the win).
+enum class EndKind : uint8_t { Confirmed = 0, ResultConfirmed, OpponentQuit, PeerLossWait, LocalQuit, Unconfirmed, NotTakenOver, MixedLoss };
+inline EndKind end_kind(EndCause c, bool tail_confirmed, bool taken_over, bool room_left, bool ko_confirmed = false, bool peers_quit = false, bool other_team = true)
 {
     if (!taken_over) return EndKind::NotTakenOver;
     if (ko_confirmed && (c == EndCause::LocalQuit || c == EndCause::PeerLoss)) return EndKind::ResultConfirmed;
     switch (c) {
     case EndCause::MatchOver: return tail_confirmed ? EndKind::Confirmed : EndKind::ResultConfirmed;
-    case EndCause::PeerLoss: return room_left ? EndKind::OpponentQuit : EndKind::PeerLossWait;
+    case EndCause::PeerLoss: return !other_team ? EndKind::MixedLoss : room_left || peers_quit ? EndKind::OpponentQuit : EndKind::PeerLossWait;
     case EndCause::LocalQuit: return EndKind::LocalQuit;
     default: return EndKind::Unconfirmed;
     }
@@ -275,9 +281,39 @@ inline int expected_players(int link_players, int gone_before)
     const int g = gone_before < 0 ? 0 : gone_before;
     return link_players - g < 1 ? 1 : link_players - g;
 }
+// FIX (R2-M1): the teams of the rollback slots (= room record index; the room record's team byte, 0 / 1; anything else = unknown, kTeamUnknown).
+// True when every gone slot is on the other team from every slot of this PC. A 2-player link: true (the one other PC is the opponent, as before).
+// 3-4 players: no gone slot known, a team unknown, or a gone slot on this PC's team: false (nobody is credited from a guess about who left).
+constexpr uint8_t kTeamUnknown = 0xFF;
+inline bool gone_other_team(int link_players, uint8_t gone_slots, uint8_t local_slots, const uint8_t team[4])
+{
+    if (link_players <= 2) return true;
+    gone_slots &= 0x0F; local_slots &= 0x0F;
+    if (!gone_slots || !local_slots || (gone_slots & local_slots)) return false;
+    uint8_t mine = kTeamUnknown;
+    for (int s = 0; s < 4; s++) {
+        if (!(local_slots & (1u << s))) continue;
+        if (team[s] > 1 || (mine != kTeamUnknown && team[s] != mine)) return false;
+        mine = team[s];
+    }
+    for (int s = 0; s < 4; s++)
+        if ((gone_slots & (1u << s)) && (team[s] > 1 || team[s] == mine)) return false;
+    return true;
+}
+// FIX (R2-H1): the peers (handshake roster ids, a bit per peer) whose Quit report releases this PC's peer loss: the owners of the gone slots
+// (slot_owner[s] = peer id of slot s, 0xFF none); no slot gone (the "Left the lobby" path before GekkoNet's own timeout) = every remote.
+inline uint8_t quit_needed(uint8_t gone_slots, const uint8_t slot_owner[4], uint8_t remotes)
+{
+    uint8_t need = 0;
+    for (int s = 0; s < 4; s++)
+        if ((gone_slots & (1u << s)) && slot_owner[s] < 8) need |= (uint8_t)(1u << slot_owner[s]);
+    need &= remotes;
+    return need ? need : remotes;
+}
+inline bool quit_by(uint8_t need, uint8_t quit) { return need && (quit & need) == need; }
 inline bool refuse_after(const Policy& p, EndKind k)
 {
-    return p.refuse_scores && (k == EndKind::PeerLossWait || k == EndKind::LocalQuit || k == EndKind::Unconfirmed);
+    return p.refuse_scores && (k == EndKind::PeerLossWait || k == EndKind::LocalQuit || k == EndKind::Unconfirmed || k == EndKind::MixedLoss);
 }
 inline const char* end_kind_text(EndKind k)
 {
@@ -288,6 +324,7 @@ inline const char* end_kind_text(EndKind k)
     case EndKind::PeerLossWait: return "the other PC was lost but the room still lists everybody: uploads refused until the room shows the leaver";
     case EndKind::LocalQuit: return "this player quit before the KO: uploads refused (no win for the quitter)";
     case EndKind::Unconfirmed: return "NOT confirmed (a desync, a refusal or a session failure; nobody quit): uploads refused";
+    case EndKind::MixedLoss: return "players of BOTH teams are gone (or the teams are not known): nobody is credited from a guess about who left: uploads refused";
     default: return "not taken over (the game's own netcode played the whole fight): uploads allowed";
     }
 }
@@ -299,22 +336,28 @@ inline const char* end_kind_text(EndKind k)
 // game asks after it (a clean quit shows in the room before GekkoNet's disconnect timeout, so usually at the end already).
 constexpr uint64_t kNoRoomMs = 120000;
 constexpr uint64_t kLeaveWaitMs = 30000;
+// FIX (test15 review round 2, R2-H1): PeerLossWait is also released, within kLeaveWaitMs, when every PC in quit_need (quit_needed) reported "Quit" for
+// this refusal's match (quit_match): the opponent quit (F9) and stayed in the room. The caller passes the Quit mask its reports hold for quit_match.
 struct AfterRefusal {
     uint64_t room = 0, noroom_since = 0, wait_until = 0; int wait_players = 0;
+    uint8_t quit_need = 0; uint32_t quit_match = 0;
     bool on = false, noroom = false;
     bool released_by_leave = false;   // the last poll ended it because the room showed the leaver (one log line)
-    void start(uint64_t r, uint64_t now, int wait_for_leave_of = 0)
+    bool released_by_quit = false;    // FIX (R2-H1): the last poll ended it because the gone PC(s) reported they quit (one log line)
+    void start(uint64_t r, uint64_t now, int wait_for_leave_of = 0, uint8_t need_quit_of = 0, uint32_t match = 0)
     {
         room = r; on = true; noroom = false; noroom_since = 0;
-        wait_players = wait_for_leave_of; wait_until = wait_for_leave_of > 0 ? now + kLeaveWaitMs : 0; released_by_leave = false;
+        wait_players = wait_for_leave_of; wait_until = wait_for_leave_of > 0 ? now + kLeaveWaitMs : 0; released_by_leave = released_by_quit = false;
+        quit_need = wait_for_leave_of > 0 ? need_quit_of : 0; quit_match = match;
     }
-    void clear() { room = noroom_since = wait_until = 0; wait_players = 0; on = noroom = false; }
-    // every poll: false (and cleared) once it is over. members: the room's member count now (room_now's).
-    bool poll(uint64_t room_now, uint64_t now, int members = 99)
+    void clear() { room = noroom_since = wait_until = 0; wait_players = 0; quit_need = 0; quit_match = 0; on = noroom = false; }
+    // every poll: false (and cleared) once it is over. members: the room's member count now (room_now's); quit: the Quit reports held for quit_match.
+    bool poll(uint64_t room_now, uint64_t now, int members = 99, uint8_t quit = 0)
     {
-        released_by_leave = false;
+        released_by_leave = released_by_quit = false;
         if (!on) return false;
         if (wait_players > 0 && now < wait_until && room && room_now == room && members < wait_players) { released_by_leave = true; clear(); return false; }
+        if (wait_players > 0 && now < wait_until && quit_by(quit_need, quit)) { released_by_quit = true; clear(); return false; }
         if (room && room_now == room) noroom = false;                          // in the link's room: no limit
         else if (room_now == 0) {                                              // no room: kNoRoomMs from leaving
             if (!noroom) { noroom = true; noroom_since = now; }
@@ -333,8 +376,10 @@ struct AfterRefusal {
 // after its own KO, so kWatchMs covers the slower PC's tail. NOTE: an upload the game asks for INSIDE the hold is dropped (patch 7960): the game's
 // result scene comes after the KO finish, normally later than the other PC's report (one round trip after its drain).
 constexpr uint64_t kWatchMs = 6000;
-enum class Report : uint8_t { None = 0, Clean = 1, Failed = 2 };
-inline Report report_of(EndKind k) { return k == EndKind::Unconfirmed ? Report::Failed : Report::Clean; }
+// FIX (test15 review round 2, R2-H1): Quit = this PC's end was LocalQuit (this player quit before a confirmed KO: F9, the menus' end, left the room):
+// it releases the other PC's PeerLossWait (AfterRefusal) and counts as a clean end for an allowed end's hold (watch_step: no failure there).
+enum class Report : uint8_t { None = 0, Clean = 1, Failed = 2, Quit = 3 };
+inline Report report_of(EndKind k) { return k == EndKind::Unconfirmed ? Report::Failed : k == EndKind::LocalQuit ? Report::Quit : Report::Clean; }
 inline bool watch_after(const Policy& p, EndKind k) { return p.refuse_scores && (k == EndKind::Confirmed || k == EndKind::ResultConfirmed); }
 enum class Watch : uint8_t { Wait = 0, Allow, AllowTimeout, Refuse };
 // expect / clean / failed: masks of peer ids (the handshake roster slots) expected to report, reported clean, reported a failure
@@ -357,24 +402,28 @@ inline void encode_report(uint8_t tag, uint64_t session, uint32_t match, Report 
 }
 inline bool decode_report(uint8_t tag, const uint8_t* b, size_t n, uint64_t* session, uint32_t* match, Report* r)
 {
-    if (n != kReportLen || b[0] != tag || (b[13] != (uint8_t)Report::Clean && b[13] != (uint8_t)Report::Failed)) return false;
+    if (n != kReportLen || b[0] != tag || b[13] < (uint8_t)Report::Clean || b[13] > (uint8_t)Report::Quit) return false;
     uint64_t s = 0; uint32_t m = 0;
     for (int i = 0; i < 8; i++) s |= (uint64_t)b[1 + i] << (8 * i);
     for (int i = 0; i < 4; i++) m |= (uint32_t)b[9 + i] << (8 * i);
     *session = s; *match = m; *r = (Report)b[13];
     return true;
 }
-// The reports received for one match (pump thread writes, main thread reads, both under the pump mutex): a report of another match resets it.
+// The reports received for one match (pump thread writes, main thread reads, both under the pump mutex): a report of a NEWER match starts over.
+// FIX (test15 review round 2, R2-L2): a straggler of an OLDER match is ignored (it used to wipe the current match's reports, a Failed one too).
 struct Reports {
-    uint32_t match = 0xFFFFFFFFu; uint8_t clean = 0, failed = 0;
+    bool any = false; uint32_t match = 0; uint8_t clean = 0, failed = 0, quit = 0;
     void got(uint32_t m, uint8_t peer, Report r)
     {
         if (peer >= 8) return;
-        if (m != match) { match = m; clean = failed = 0; }
-        if (r == Report::Failed) failed |= (uint8_t)(1u << peer); else if (r == Report::Clean) clean |= (uint8_t)(1u << peer);
+        if (any && m < match) return;
+        if (!any || m != match) { any = true; match = m; clean = failed = quit = 0; }
+        const uint8_t bit = (uint8_t)(1u << peer);
+        if (r == Report::Failed) failed |= bit; else if (r == Report::Clean) clean |= bit; else if (r == Report::Quit) quit |= bit;
     }
-    uint8_t clean_of(uint32_t m) const { return m == match ? clean : 0; }
-    uint8_t failed_of(uint32_t m) const { return m == match ? failed : 0; }
+    uint8_t clean_of(uint32_t m) const { return any && m == match ? clean : 0; }
+    uint8_t failed_of(uint32_t m) const { return any && m == match ? failed : 0; }
+    uint8_t quit_of(uint32_t m) const { return any && m == match ? quit : 0; }
 };
 
 }  // namespace jrk

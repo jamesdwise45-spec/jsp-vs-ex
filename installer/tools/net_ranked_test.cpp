@@ -368,7 +368,8 @@ int main()
         for (EndKind k : {EndKind::Confirmed, EndKind::ResultConfirmed}) { CHECK(watch_after(rk, k) && !watch_after(fr, k) && !watch_after(ng, k) && !watch_after(Policy(), k)); }
         for (EndKind k : {EndKind::OpponentQuit, EndKind::PeerLossWait, EndKind::LocalQuit, EndKind::Unconfirmed, EndKind::NotTakenOver}) CHECK(!watch_after(rk, k));
         CHECK(report_of(EndKind::Unconfirmed) == Report::Failed);
-        for (EndKind k : {EndKind::Confirmed, EndKind::ResultConfirmed, EndKind::OpponentQuit, EndKind::PeerLossWait, EndKind::LocalQuit, EndKind::NotTakenOver}) CHECK(report_of(k) == Report::Clean);
+        for (EndKind k : {EndKind::Confirmed, EndKind::ResultConfirmed, EndKind::OpponentQuit, EndKind::PeerLossWait, EndKind::NotTakenOver, EndKind::MixedLoss}) CHECK(report_of(k) == Report::Clean);
+        CHECK(report_of(EndKind::LocalQuit) == Report::Quit);                          // round 2 (R2-H1): the quitter tells the other PC
         const uint64_t until = 1000 + kWatchMs;
         CHECK(watch_step(0x02, 0, 0, 1000, until) == Watch::Wait);
         CHECK(watch_step(0x02, 0x02, 0, 1100, until) == Watch::Allow);
@@ -385,7 +386,7 @@ int main()
         uint64_t s = 0; uint32_t m = 0; Report r = Report::None;
         CHECK(decode_report('R', b, sizeof b, &s, &m, &r) && s == 0x1122334455667788ull && m == 0xA1B2C3D4u && r == Report::Failed);
         CHECK(!decode_report('R', b, sizeof b - 1, &s, &m, &r) && !decode_report('P', b, sizeof b, &s, &m, &r));
-        b[13] = 0; CHECK(!decode_report('R', b, sizeof b, &s, &m, &r)); b[13] = 3; CHECK(!decode_report('R', b, sizeof b, &s, &m, &r));
+        b[13] = 0; CHECK(!decode_report('R', b, sizeof b, &s, &m, &r)); b[13] = 4; CHECK(!decode_report('R', b, sizeof b, &s, &m, &r));
         encode_report('R', 7, 1, Report::Clean, b); CHECK(decode_report('R', b, sizeof b, &s, &m, &r) && s == 7 && m == 1 && r == Report::Clean);
         // the received reports: per match, per peer; a report of another match starts over
         Reports rp; CHECK(rp.clean_of(0) == 0 && rp.failed_of(0) == 0);
@@ -402,6 +403,87 @@ int main()
             CHECK(watch_step(0x02, at_a.clean_of(0), at_a.failed_of(0), 2000, 1000 + kWatchMs) == Watch::Refuse);
             AfterRefusal ra; ra.start(62, 2000); CHECK(ra.poll(62, 2000 + 600000, 2));   // and that refusal lasts while A is in the room
         }
+    }
+    // ---- review round 2 ----------------------------------------------------------------------------------------------------------------------------
+    {   // R2-H1: F9 (or the menus' end) before a confirmed KO, the quitter stays in the room: the OTHER PC gets the win, the quitter stays refused
+        const Policy rk = policy(Kind::Ranked, true);
+        const uint8_t owner2[4] = { 0, 1, 0xFF, 0xFF };          // 1v1: slot 0 = host (peer 0), slot 1 = client (peer 1)
+        // A (client, peer 1) holds F9: LocalQuit, refused, and its end report says Quit
+        const EndKind a = end_kind(end_cause("Match ended"), false, true, room_left(2, 62, 2, 62, 2));
+        CHECK(a == EndKind::LocalQuit && refuse_after(rk, a) && report_of(a) == Report::Quit);
+        uint8_t b[kReportLen]; encode_report('R', 0xABCDull, 0, report_of(a), b);
+        uint64_t sid = 0; uint32_t mk = 9; Report r = Report::None;
+        CHECK(decode_report('R', b, sizeof b, &sid, &mk, &r) && sid == 0xABCDull && mk == 0 && r == Report::Quit);
+        // B (host): the report arrives (before or after B's own end); B ends "Opponent disconnected" with A still listed in the room
+        Reports at_b; at_b.got(mk, 1, r); at_b.got(mk, 1, r);    // duplicates are no-ops
+        CHECK(at_b.quit_of(0) == 0x02 && at_b.clean_of(0) == 0 && at_b.failed_of(0) == 0);
+        const uint8_t need = quit_needed(0x02, owner2, 0x02);    // A's slot 1 gone = peer 1
+        CHECK(need == 0x02 && quit_by(need, at_b.quit_of(0)));
+        const bool left_b = room_left(2, 62, 2, 62, 2);
+        CHECK(!left_b);
+        const EndKind bk = end_kind(end_cause("Opponent disconnected"), false, true, left_b, false, quit_by(need, at_b.quit_of(0)));
+        CHECK(bk == EndKind::OpponentQuit && !refuse_after(rk, bk) && !watch_after(rk, bk));
+        // without the Quit report (the old behaviour) B was refused: no result for anybody
+        CHECK(end_kind(end_cause("Opponent disconnected"), false, true, left_b, false, quit_by(need, 0)) == EndKind::PeerLossWait);
+        // only one PC can upload: the quitter stays refused however long it stays, also if it got a Quit of B's (it never waits for one)
+        { AfterRefusal qa; qa.start(62, 1000, 0, 0x01, 0); CHECK(qa.poll(62, 2000, 2, 0x01) && qa.poll(62, 1000 + 3600000, 2, 0x01) && !qa.released_by_quit); }
+        // the report came AFTER B's end: PeerLossWait is released by it within kLeaveWaitMs
+        { AfterRefusal w; w.start(62, 1000, expected_players(2, 0), need, 0);
+          CHECK(w.poll(62, 1100, 2, 0) && !w.released_by_quit);
+          CHECK(w.poll(62, 1200, 2, 0x01) && !w.released_by_quit);             // a Quit of a PC that is not the gone one does not count
+          CHECK(!w.poll(62, 1300, 2, 0x02) && w.released_by_quit && !w.released_by_leave && !w.on); }
+        { AfterRefusal w; w.start(62, 1000, 2, need, 0); CHECK(!w.poll(0, 1300, 99, 0x02) && w.released_by_quit); }   // in no room too (it is the stayer's win)
+        { AfterRefusal w; w.start(62, 1000, 2, need, 0);                       // a late Quit (after the wait) no longer releases: an ordinary refusal
+          CHECK(w.poll(62, 1000 + kLeaveWaitMs, 2, 0x02) && !w.released_by_quit && w.poll(62, 1000 + kLeaveWaitMs + 600000, 2, 0x02)); }
+        { AfterRefusal w; w.start(62, 1000, 2, 0, 0); CHECK(w.poll(62, 1100, 2, 0xFF)); }   // nobody to wait for: never by quit
+        // a forged / late / duplicate Quit of an OLDER match cannot release a newer one (Reports keeps the newest match; the glue also takes only
+        // the link's session id and its current match number)
+        { Reports rp; rp.got(1, 1, Report::Clean); rp.got(0, 1, Report::Quit); CHECK(rp.quit_of(1) == 0 && rp.quit_of(0) == 0 && rp.clean_of(1) == 0x02); }
+        { Reports rp; rp.got(3, 1, Report::Quit); CHECK(rp.quit_of(2) == 0 && rp.quit_of(3) == 0x02); }   // another match's Quit never reads as this one's
+        // a Quit report is no failure: an allowed end's hold counts it as a clean end (the glue passes clean | quit)
+        { Reports rp; rp.got(0, 1, Report::Quit); CHECK(watch_step(0x02, rp.clean_of(0) | rp.quit_of(0), rp.failed_of(0), 1100, 1000 + kWatchMs) == Watch::Allow); }
+        // after a confirmed KO nothing changes: a quit there is ResultConfirmed (Clean report), not a Quit
+        CHECK(report_of(end_kind(end_cause("Match ended"), false, true, false, true)) == Report::Clean);
+        // quit_needed: no slot gone yet (the room-close path) = every remote; owners outside the remotes do not count
+        CHECK(quit_needed(0, owner2, 0x02) == 0x02 && quit_needed(0x01, owner2, 0x02) == 0x02 && !quit_by(0, 0xFF));
+        const uint8_t owner4[4] = { 0, 1, 2, 3 };
+        CHECK(quit_needed(0x0C, owner4, 0x0E) == 0x0C && !quit_by(0x0C, 0x04) && quit_by(0x0C, 0x0C));
+        // 2v2: both opponents (c, d) gone; a / b get the win only when both reported Quit (or the room shows them gone)
+        const uint8_t team[4] = { 0, 0, 1, 1 };
+        CHECK(end_kind(end_cause("Connection lost"), false, true, false, false, quit_by(0x0C, 0x0C), gone_other_team(4, 0x0C, 0x01, team)) == EndKind::OpponentQuit);
+        CHECK(end_kind(end_cause("Connection lost"), false, true, false, false, quit_by(0x0C, 0x04), gone_other_team(4, 0x0C, 0x01, team)) == EndKind::PeerLossWait);
+    }
+    {   // R2-M1: 2v2, one leaver on EACH team: neither remaining PC may upload
+        const Policy rk = policy(Kind::Ranked, true);
+        const uint8_t team[4] = { 0, 0, 1, 1 };                   // team X = slots 0, 1 (a, b); team Y = 2, 3 (c, d)
+        const uint8_t unk[4] = { 0, 0, kTeamUnknown, 1 };
+        CHECK(gone_other_team(2, 0, 0x01, unk) && gone_other_team(2, 0x02, 0x01, team));   // 2 players: the other PC is the opponent, as before
+        CHECK(gone_other_team(4, 0x0C, 0x01, team) && gone_other_team(4, 0x0C, 0x02, team));  // both of team Y gone: a and b may win
+        CHECK(gone_other_team(4, 0x03, 0x04, team) && gone_other_team(4, 0x04, 0x01, team));
+        CHECK(!gone_other_team(4, 0x09, 0x02, team) && !gone_other_team(4, 0x09, 0x04, team)); // a and d gone: b (X) and c (Y) both refused
+        CHECK(!gone_other_team(4, 0x0C, 0x04, team));                                         // gone slots include this PC's own
+        CHECK(!gone_other_team(4, 0, 0x01, team) && !gone_other_team(4, 0x0C, 0, team));     // nothing known gone / no local slot: no guess
+        CHECK(!gone_other_team(4, 0x0C, 0x01, unk) && !gone_other_team(4, 0x02, 0x04, unk));  // a team not readable: refused
+        // the review's case: a leaves (GoOn, gone_ok 1), later d leaves: b and c end "Connection lost", the room shows 2 of 3 expected
+        const bool left = room_left(2, 62, 2, 62, expected_players(4, 1));
+        CHECK(left);   // before the fix both were OpponentQuit
+        const EndKind kb = end_kind(end_cause("Connection lost"), false, true, left, false, false, gone_other_team(4, 0x09, 0x02, team));
+        const EndKind kc = end_kind(end_cause("Connection lost"), false, true, left, false, false, gone_other_team(4, 0x09, 0x04, team));
+        CHECK(kb == EndKind::MixedLoss && kc == EndKind::MixedLoss && refuse_after(rk, kb) && refuse_after(rk, kc) && !watch_after(rk, kb));
+        CHECK(report_of(kb) == Report::Clean);                    // no failure claimed: nobody desynced
+        CHECK(end_kind(end_cause("Connection lost"), false, true, left, false, true, false) == EndKind::MixedLoss);   // Quit reports do not override it
+        CHECK(end_kind(end_cause("Connection lost"), false, true, left, true, false, false) == EndKind::ResultConfirmed); // a confirmed KO stands
+        // MixedLoss is refused without a release (no wait_players)
+        AfterRefusal w; w.start(62, 1000); CHECK(w.poll(62, 1100, 1, 0xFF) && !w.released_by_leave && !w.released_by_quit);
+        CHECK(std::strstr(end_kind_text(EndKind::MixedLoss), "refused") != nullptr);
+        CHECK(end_kind(EndCause::PeerLoss, false, true, true) == EndKind::OpponentQuit);   // the default (2 players) is unchanged
+    }
+    {   // R2-L2: an older match's straggler no longer wipes the current match's reports (a Failed one kept)
+        Reports rp; rp.got(1, 1, Report::Failed); rp.got(0, 1, Report::Clean);
+        CHECK(rp.failed_of(1) == 0x02 && rp.clean_of(0) == 0 && rp.clean_of(1) == 0);
+        CHECK(watch_step(0x02, rp.clean_of(1), rp.failed_of(1), 1100, 1000 + kWatchMs) == Watch::Refuse);
+        rp.got(2, 2, Report::Clean); CHECK(rp.failed_of(1) == 0 && rp.clean_of(2) == 0x04);     // a newer match starts over
+        Reports z; z.got(0, 1, Report::Clean); CHECK(z.clean_of(0) == 0x02);                     // match 0 is a real match (no sentinel trap)
     }
     {   // L3 / L6: the texts
         CHECK(std::strstr(off_text(), "JSP_ROLLBACK_RANKED=1 turns it on") && !std::strstr(off_text(), "DETECT"));
