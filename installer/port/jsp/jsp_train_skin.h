@@ -1955,7 +1955,8 @@ inline void ws5e_blit(Canvas& d, const Canvas& s, int ox, int oy, float al)
         if (p[3] > 0) d.over(ox + x, oy + y, p[0] * al, p[1] * al, p[2] * al, p[3] * al);
     }
 }
-// words fitted without cutting: the largest size from sc down to lo at which they wrap into maxl lines (else lo, as many lines as it takes)
+// words fitted without cutting: the largest size from sc down to lo at which they wrap into maxl lines (else lo, as many lines as it takes);
+// a last line of one short word (an orphan) takes a size a little smaller that pulls it up, when there is one within 12 %
 struct Ws5eLines { std::vector<std::string> l; float sc = 0; };
 inline Ws5eLines ws5e_fit_lines(const Set& S, const std::string& s, float w, float sc, float lo, int maxl)
 {
@@ -1964,14 +1965,21 @@ inline Ws5eLines ws5e_fit_lines(const Set& S, const std::string& s, float w, flo
     for (float k = sc;; k -= 0.02f) {
         const float kk = std::max(k, lo);
         o.l = ws_wrap(S, s, w, kk, 99); o.sc = kk;
-        if (int(o.l.size()) <= maxl || kk <= lo) return o;
+        if (int(o.l.size()) <= maxl || kk <= lo) break;
     }
+    if (o.l.size() > 1 && o.l.back().find(' ') == std::string::npos && ws_tw(S, o.l.back(), o.sc) < w * 0.25f)
+        for (float kk = o.sc - 0.02f; kk >= std::max(lo, o.sc * 0.88f); kk -= 0.02f) {
+            std::vector<std::string> t = ws_wrap(S, s, w, kk, 99);
+            if (t.size() < o.l.size()) { o.l = t; o.sc = kk; break; }
+        }
+    return o;
 }
-// Victory Road's chip (arrow-in cap, middle, arrow-out cap) at height h; tint t (1 = as painted)
-inline void ws5e_chip(Canvas& c, const Ws5eArt& w, float x, float y, float cw, float h, float al, float t)
+// Victory Road's chip (arrow-in cap, middle, arrow-out cap) at height h; tint t (1 = as painted; tg / tb: a coloured tint)
+inline void ws5e_chip(Canvas& c, const Ws5eArt& w, float x, float y, float cw, float h, float al, float t, float tg = -1, float tb = -1)
 {
     const float k = h / float(std::max(1, w.chip[0].h)), lw = w.chip[0].w * k, rw = w.chip[2].w * k;
-    auto one = [&](const Image& im, float dx, float dw) { c.image(im, 0, 0, float(im.w), float(im.h), dx, y, dw, h, al, jpskin::OVER, t, t, t); };
+    const float g = tg < 0 ? t : tg, b = tb < 0 ? t : tb;
+    auto one = [&](const Image& im, float dx, float dw) { c.image(im, 0, 0, float(im.w), float(im.h), dx, y, dw, h, al, jpskin::OVER, t, g, b); };
     one(w.chip[0], x, lw); one(w.chip[1], x + lw - 1, std::max(0.0f, cw - lw - rw) + 2); one(w.chip[2], x + cw - rw, rw);
 }
 // The setup's progress: one chip per step across the window under the heading rule, each with its brushed numeral; a done step carries
@@ -1992,8 +2000,9 @@ inline bool ws5e_track(Canvas& c, const Set& S, float x0, float x1, float y, int
     for (int i = 0; i < steps; i++) {
         const float x = x0 + i * (cw - ov);
         const bool done = i + 1 < at, now = i + 1 == at;
-        const float al = done ? 0.85f : now ? ws_lerp(0.45f, 1.0f, e) : 0.32f, t = done ? 0.78f : now ? 1.0f : 0.55f;
-        ws5e_chip(c, w, x, y, cw, h, al, t);
+        const float al = done ? 0.8f : now ? ws_lerp(0.45f, 1.0f, e) : 0.3f;
+        if (now) ws5e_chip(c, w, x, y, cw, h, al, 1.0f, 0.86f, 0.46f);   // this step: the chip lit gold
+        else ws5e_chip(c, w, x, y, cw, h, al, done ? 0.9f : 0.5f);
         if (now && a.cursorline.ok()) c.image(a.cursorline, 0, 0, float(a.cursorline.w), 26, x + 18, y + h - 12, cw - 36, 22, ws_lerp(1.0f, 0.55f, e), jpskin::GLOW);
         const float mx = x + cw - 30 - 22;   // the hexagon near the chip's arrow end
         if (w.mark.ok()) c.image(w.mark, mx, y + 3, 24, 22, done ? 1.0f : now ? 0.9f : 0.45f);
