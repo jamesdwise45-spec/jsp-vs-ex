@@ -12,8 +12,17 @@
 //   - the Why? card (screen 4) with the player's own two numbers, sample sizes and the one or two actions;
 //   - the 4-step guided setup (screen 5) the first time the player's own ghost is opened;
 //   - every word, help line and tooltip (ASCII, at most 90 letters: jgt::tip).
-// The Advanced pages (Style, Moves, Levels, Identity, Training data, Drills) are NOT shown in this version (never shown broken); screens 1-3
-// (alias grid, icon picker, rebuild progress) keep their numbers for the next version.
+// The Advanced pages (Style, Moves, Levels, Identity, Training data, Drills) are NOT shown in this version (never shown broken); screens 1-2
+// (alias grid, icon picker) keep their numbers for the next version.
+//
+// REBUILD MY GHOST (the owner 2026-11-30: "will players be able to turn their ghost recording data on for online battles ... can you try to
+// make it right now?"; design 2.4): a "Rebuild my ghost" row on the Simple page, ONLY for the player's own ghost and only where the glue
+// says it can run (Host::can_rebuild: offline, 1 Player Training; shown locked "After this match" in a ghost match). Cross opens a confirm
+// card (how many of the player's own matches, how many online); Cross again starts lane 3's builder on the glue's worker thread
+// (Host::rebuild); screen 3 is the progress card (Reading 12 of 31 matches / Counting / Checking / Done, the bar, Circle cancels: the old
+// ghost stays); then a result card in plain words: matches used (online ones too), how much the ghost changed, how much it answers itself.
+// Only the player's OWN side of a recording teaches their ghost (own_rec: never the opponent's _opp side, never another player's tag);
+// nothing is uploaded. Never a win / loss count anywhere (owner 2026-11-30).
 //
 // The rules every control follows (design 9): edits only re-weight the ghost's own choices (lane 2 does that); a change that would take
 // Still you under 60 % is refused here and the help line says "Your ghost would stop playing like you"; Full stays the player's best (it is
@@ -42,7 +51,7 @@ struct Host {
     virtual void ask_restart(const char* why) = 0; virtual jgh::Likeness likeness_now() = 0;
     struct PreviewOut { jgt::Think plain, edited; std::string situation; };
     virtual PreviewOut preview(const jgd::DrillSpec* situation) = 0;                         // nullptr = the live situation (pause)
-    virtual int rebuild(jgb::Progress** pr) = 0; virtual std::vector<jgp::RecInfo> recordings() = 0;
+    virtual int rebuild(jgb::Progress** pr) = 0; virtual std::vector<jgp::RecInfo> recordings() = 0;   // rebuild: kRb* below (0 started)
     virtual ~Host() {}
     // ---- additive (L.5, lane 5; every one has a default, so a Host written to L.2 alone still builds) ----
     virtual int level() { return jgt::kDefaultLevel; }                  // the level the ghost plays now (1-4), for Still you
@@ -63,7 +72,77 @@ struct Host {
         const int lv = level();
         return jgh::likeness(*g, house(), jgp::compile(p, lv), lv).still_you;
     }
+    // ---- additive (L.5, rebuild lane feat/ghost-cc-rb) ----
+    // the Rebuild row: 0 not shown (not the player's own ghost, online, 2 Players, no builder), 1 usable, 2 shown locked (a ghost match is on)
+    virtual int can_rebuild() { return 0; }
+    // the finished rebuild (after Progress step 3 or -1, or a cancel): the glue has swapped the new ghost in (or kept the old one) and fills
+    // this once; false = not finished yet. Plain numbers only (never a win / loss count).
+    struct Rebuilt { bool ok = false, cancelled = false; std::string why; uint32_t matches = 0, online = 0, before = 0;
+                     double changed = -1, coverage = 0, cpu_fill = 0; };
+    virtual bool rebuild_done(Rebuilt*) { return false; }
 };
+// Host::rebuild's answers
+enum RebuildStart : int { kRbStarted = 0, kRbBusy = -1, kRbNotNow = -2, kRbTooFew = -3, kRbNoGhost = -4, kRbFailed = -5 };
+
+// ---- the player's own matches (design 2.1): only the side the player played on their own pad, or under their own tag, teaches their
+// ghost. An _opp recording (the online peer's side, "# side opponent") never does; nor a slot tagged with another player's name; nor
+// another fighter; nor a quit (under 45 s). Online (_net, "# online 1") matches of the player's own side count like offline ones.
+inline bool own_rec(const jgp::RecInfo& r, int character, const std::string& tag)
+{
+    if (r.opp_side) return false;
+    if (r.local < 0 || r.local > 3 || character < 0 || r.chars[r.local] != character) return false;
+    if (!tag.empty() && !r.tag.empty() && r.tag != tag) return false;
+    if (r.secs > 0 && r.secs < jgt::kRebuildShortSecs) return false;
+    return true;
+}
+struct RecCount { int usable = 0, online = 0; };
+inline RecCount count_own(const std::vector<jgp::RecInfo>& v, int character, const std::string& tag)
+{
+    RecCount c;
+    for (const jgp::RecInfo& r : v) if (own_rec(r, character, tag)) { c.usable++; if (r.online) c.online++; }
+    return c;
+}
+inline std::vector<jgp::RecInfo> own_recs(const std::vector<jgp::RecInfo>& v, int character, const std::string& tag)
+{
+    std::vector<jgp::RecInfo> o;
+    for (const jgp::RecInfo& r : v) if (own_rec(r, character, tag)) o.push_back(r);
+    return o;
+}
+// How much a rebuilt ghost changed (0..1): at ladder level 2 (range, your state, its state), per situation the share of choices by move
+// family (stable across rebuilds, unlike action indexes), weighted by how often the NEW ghost meets that situation; a situation the old
+// ghost never had counts as all new. 1 - the overlap. -1 when either ghost is empty.
+inline double ghost_change(const jgh::Ghost& old_g, const jgh::Ghost& new_g)
+{
+    const int lv = !new_g.keys[2].empty() ? 2 : 3;
+    if (new_g.keys[lv].empty() || old_g.keys[lv].empty()) return -1;
+    auto shares = [](const jgh::Ghost& g, const jgh::KeyEnt& e, std::vector<std::pair<uint32_t, double>>* out) {
+        out->clear(); double sum = 0;
+        for (uint32_t j = 0; j < e.n && size_t(e.first) + j < g.choi.size(); j++) {
+            const jgh::Choice& c = g.choi[size_t(e.first) + j];
+            if (c.action >= g.act.size() || !c.count) continue;
+            const uint32_t fam = jgh::family_id(g.act[c.action]);
+            bool found = false; for (auto& p : *out) if (p.first == fam) { p.second += c.count; found = true; break; }
+            if (!found) out->push_back({ fam, double(c.count) });
+            sum += c.count;
+        }
+        if (sum > 0) for (auto& p : *out) p.second /= sum;
+        return sum;
+    };
+    double wsum = 0, same = 0;
+    std::vector<std::pair<uint32_t, double>> a, b;
+    for (const jgh::KeyEnt& e : new_g.keys[lv]) {
+        const double w = shares(new_g, e, &b);
+        if (w <= 0) continue;
+        wsum += w;
+        const jgh::KeyEnt* o = old_g.find(lv, e.key);
+        if (!o || shares(old_g, *o, &a) <= 0) continue;
+        double ov = 0;
+        for (const auto& q : b) for (const auto& p : a) if (p.first == q.first) ov += std::min(p.second, q.second);
+        same += w * ov;
+    }
+    if (wsum <= 0) return -1;
+    return std::clamp(1.0 - same / wsum, 0.0, 1.0);
+}
 
 // ---- the buttons (menu buttons, never the fight key config: design 10) ----------------------------------------------------------------
 // L.2 keys, plus (additive, L.5) Up / Down / Start for press()
@@ -74,7 +153,7 @@ enum CatId : int { kCatSimple = 0, kCatSuggested = 1, kCatsV1 = 2 };
 // the row kinds (the same numbers as jsp_ghost_menu_kind: 0 value, 1 action, 2 read-only, 3 locked)
 enum RowKind : int { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
 // what a row is (internal; stable while the model's gen() does not move)
-enum RowType : int { R_PRESET, R_SLIDER, R_STILL, R_PREVIEW, R_USE, R_RESET, R_PRACTICE, R_NEXT, R_ADVICE, R_WAIT, R_NONE, R_SUGG_USE };
+enum RowType : int { R_PRESET, R_SLIDER, R_STILL, R_PREVIEW, R_USE, R_RESET, R_PRACTICE, R_NEXT, R_ADVICE, R_WAIT, R_NONE, R_SUGG_USE, R_REBUILD };
 inline constexpr double kFloor = 0.60;   // Still you never under this in local play (design 9.2, owner ruling 13.R 5)
 inline constexpr int kSimpleSliders[3] = { jgh::kAggr, jgh::kDef, jgh::kCmbCont };   // "Combos" moves continuation and length together
 
@@ -87,13 +166,13 @@ inline const char* slider_tip(int s)
          : "Keeps attacking after a hit like your longer combos.";
 }
 inline std::string step_word(int st) { char b[8]; std::snprintf(b, sizeof b, st > 0 ? "+%d" : "%d", st); return b; }
-inline const char* kNextLine = "Next version: full style, moves, levels, name and icon, training data, drills.";
+inline const char* kNextLine = "Next version: full style, moves, levels, name and icon, picking matches, drills.";
 inline const char* const kNextCard[7] = {
     "Full style: combo length, variety, risk, zoner or rushdown",
     "Moves: ban or favour any move you used",
     "Levels: a style for Easy, Normal and Hard",
     "Your ghost's name and icon",
-    "Training data: pick your matches, rebuild in game",
+    "Training data: pick which matches your ghost learns from",
     "Your own drills: pick the spot, the goal, save them",
     "Wake-up and punish choices" };
 
@@ -111,7 +190,7 @@ public:
     std::string value(int row) const;
     std::string help(int row) const;
     void key(int row, Key k);
-    int screen() const { return card_on_ ? kScrWhy : setup_ ? kScrSetup : kScrRows; }
+    int screen() const { return rb_ == kRbRunning ? kScrProgress : card_on_ ? kScrWhy : setup_ ? kScrSetup : kScrRows; }
     struct Visual { int slider_step = 0, suggested_step = 0; bool suggested = false; double meter = -1; int toast = 0;
                     // additive (L.5): the value arrow that would cross the 60 % floor (or the end) is dimmed; dim = shown, not in use
                     bool floor_lo = false, floor_hi = false, dim = false; };
@@ -134,7 +213,7 @@ public:
     // the after-match panel's Advice rows (jgt::G_ADV1..3): Cross does it, Triangle opens its Why? card, Square the ghost part
     void advice_key(int i, Key k);
     // the Why? card (screen 4)
-    struct Card { int kind = 0;                    // 0 advice, 1 "Coming next"
+    struct Card { int kind = 0;                    // 0 advice, 1 "Coming next", 2 rebuild: sure?, 3 rebuild progress (screen 3), 4 rebuild result
                   std::string title, from, big_a, big_b, label_a, label_b, size_a, size_b, act1, act2;
                   double pa = 0, pb = 0; bool bars = false; std::vector<std::string> lines; };
     const Card& card() const { return card_; }
@@ -161,13 +240,21 @@ public:
         const RowSpec& r = rows_[size_t(row)]; int k = 0;
         const bool any = !advice_list().empty();
         k |= jgt::kKeySelect;   // Reset to suggested works from every row (then Cross)
-        if (r.cat == kCatSimple && any && r.t != R_RESET && r.t != R_NEXT) k |= jgt::kKeySquare;
+        if (r.cat == kCatSimple && any && r.t != R_RESET && r.t != R_NEXT && r.t != R_REBUILD) k |= jgt::kKeySquare;
         if (r.t == R_SLIDER && slider_advice(r.i)) k |= jgt::kKeyTriangle | jgt::kKeySquare;
         if (r.t == R_NEXT) k |= jgt::kKeyTriangle;
         if (r.t == R_ADVICE) { const jga::Advice* a = adv(r.i); k |= jgt::kKeyTriangle; if (a && a->slider >= 0) k |= jgt::kKeySquare; }
         return k;
     }
     bool reset_asked() const { return reset_ask_; }
+    // ---- Rebuild my ghost (screen 3 and its cards) ----
+    enum RebuildUi : int { kRbNone = 0, kRbConfirm = 1, kRbRunning = 2, kRbResult = 3 };
+    int rebuild_ui() const { return rb_; }
+    bool rebuilding() const { return rb_ == kRbRunning; }
+    // the glue calls this every pad read while a rebuild runs (press() does too): the progress card follows jgb::Progress; the result card
+    // comes once the Host has finished (the new ghost swapped in, or the old one kept)
+    void poll();
+    double rebuild_fill() const { return rb_fill_; }   // the progress bar, 0..1 (also card().pa)
     bool restart_due() const { return dirty_; }
     // the steps a profile would give, and its Still you (pure: lane 2's likeness on lane 3's compile)
     double still_if(const jgp::Profile& p) const;
@@ -205,6 +292,16 @@ private:
     Card card_; const jga::Advice* card_adv_ = nullptr; jga::Advice card_copy_{};
     int setup_ = 0, name_i_ = 0, style_i_ = 0;
     std::string toast_; int toast_n_ = 0;
+    // Rebuild my ghost
+    int rb_ = kRbNone; jgb::Progress* pr_ = nullptr; bool rb_stop_ = false; int rb_seen_[3] = { -9, -9, -9 }; double rb_fill_ = 0;
+    mutable bool rc_ok_ = false; mutable RecCount rc_;   // the player's own matches (read once per open, and after a rebuild)
+    const RecCount& rec_count() const;
+    int rb_state() const { return h_ ? h_->can_rebuild() : 0; }
+    std::string fighter() const { const jgh::Ghost* g = h_ ? h_->ghost() : nullptr; const char* n = g ? jnames::fighter_name(int(g->character)) : nullptr; return n ? n : ""; }
+    void rebuild_ask();
+    void rebuild_start();
+    void rebuild_card();
+    void rebuild_result(const Host::Rebuilt& r);
 };
 
 // ======================================================================================================================================
@@ -247,6 +344,7 @@ inline void Model::refresh()
     rows_.push_back({ R_USE, kCatSimple, 0 });
     rows_.push_back({ R_RESET, kCatSimple, 0 });
     if (!h_->own_ghost()) rows_.push_back({ R_PRACTICE, kCatSimple, 0 });
+    else if (rb_state()) rows_.push_back({ R_REBUILD, kCatSimple, 0 });   // the player's own ghost only, offline 1 Player Training (the glue)
     rows_.push_back({ R_NEXT, kCatSimple, 0 });
     // Suggested
     const std::vector<jga::Advice>& av = advice_list();
@@ -272,6 +370,7 @@ inline int Model::kind(int row) const
     case R_PRESET: case R_SLIDER: case R_PREVIEW: return kValue;
     case R_USE: case R_SUGG_USE: return advice_list().empty() ? kInfo : kAction;
     case R_RESET: case R_NEXT: case R_ADVICE: return kAction;
+    case R_REBUILD: return rb_state() == 2 ? kLocked : rec_count().usable >= jgt::kRebuildMin ? kAction : kInfo;
     default: return kInfo;
     }
 }
@@ -291,6 +390,7 @@ inline std::string Model::label(int row) const
     case R_ADVICE: { const jga::Advice* a = adv(r.i); return a ? jgt::advice_label(*a, r.i) : std::string("Advice"); }
     case R_WAIT: { const std::vector<jga::Waiting>& w = h_->advice().waiting; return r.i < (int)w.size() && w[size_t(r.i)].stat ? jgt::tip(std::string("Waiting: ") + w[size_t(r.i)].stat, 28) : std::string("Not enough data yet"); }
     case R_NONE: return "No suggestions yet";
+    case R_REBUILD: return jgt::rebuild_label();
     default: return "";
     }
 }
@@ -320,6 +420,7 @@ inline std::string Model::value(int row) const
     case R_WAIT: { const std::vector<jga::Waiting>& w = h_->advice().waiting; if (r.i >= (int)w.size()) return "";
                    return std::to_string(w[size_t(r.i)].have) + " of " + std::to_string(w[size_t(r.i)].need); }
     case R_NONE: return "-";
+    case R_REBUILD: return jgt::rebuild_value(rec_count().usable, rb_state() == 2);
     default: return "";
     }
 }
@@ -396,6 +497,7 @@ inline std::string Model::help(int row) const
     case R_ADVICE: { const jga::Advice* a = adv(r.i); return a ? jgt::tip(jgt::no_record(a->headline)) : std::string(); }
     case R_WAIT: { const std::vector<jga::Waiting>& w = h_->advice().waiting; return r.i < (int)w.size() ? jgt::tip(jgt::no_record(w[size_t(r.i)].text)) : std::string(); }
     case R_NONE: return "No suggestions yet. They come from your own ghost matches.";
+    case R_REBUILD: { const RecCount& c = rec_count(); return jgt::rebuild_help(c.usable, c.online, rb_state() == 2, fighter(), h_->recording_on()); }
     default: return "";
     }
 }
@@ -420,6 +522,7 @@ inline Model::Visual Model::visual(int row) const
     } else if (r.t == R_STILL) v.meter = still_you();
     else if (r.t == R_PRESET) v.dim = shown_preset() == 1 && !h_->advice().my_best_ok;
     else if (r.t == R_WAIT || r.t == R_NONE) v.dim = true;
+    else if (r.t == R_REBUILD) v.dim = kind(row) != kAction;
     return v;
 }
 
@@ -603,6 +706,7 @@ inline void Model::key(int row, Key k)
     case R_USE: case R_SUGG_USE: if (k == kCross || k == kSquare) use_suggested(true); return;
     case R_RESET: if (k == kCross) { reset_ask_ = true; gen_++; } return;
     case R_NEXT: if (k == kCross || k == kTriangle) { card_from_ws_ = true; open_card_next(); } return;
+    case R_REBUILD: if (k == kCross) rebuild_ask(); return;
     case R_ADVICE: {
         const jga::Advice* a = adv(r.i); if (!a) return;
         if (k == kCross) do_advice(*a, false);
@@ -633,6 +737,19 @@ inline void Model::move_sel(int dir)
 inline void Model::press(Key k)
 {
     if (!h_) return;
+    if (rb_ == kRbRunning) {   // the progress card: Circle cancels (the old ghost stays); nothing else, not even Start, leaves it
+        poll();
+        if (rb_ == kRbRunning && k == kCircle && pr_ && !rb_stop_) { pr_->cancel.store(true); rb_stop_ = true; rebuild_card(); }
+        return;
+    }
+    if (card_on_ && rb_ == kRbConfirm) {   // "Rebuild your ghost?": Cross starts it, anything else is a no
+        if (k == kCross) rebuild_start(); else { rb_ = kRbNone; card_on_ = false; gen_++; }
+        return;
+    }
+    if (card_on_ && rb_ == kRbResult) {     // the result: Cross, Circle or Triangle closes it
+        if (k == kCross || k == kCircle || k == kTriangle) { rb_ = kRbNone; card_on_ = false; gen_++; }
+        return;
+    }
     if (card_on_) {   // the Why? card: Cross the first action, Square the second, Circle / Triangle close
         const bool adv_card = card_.kind == 0 && card_adv_;
         if (k == kCircle || k == kTriangle || (k == kCross && !adv_card)) { card_on_ = false; gen_++; return; }
@@ -660,17 +777,22 @@ inline void Model::press(Key k)
 inline void Model::open()
 {
     if (!h_) return;
+    if (rb_ == kRbRunning) { open_ = true; gen_++; return; }   // a rebuild still runs: back to its progress card
     open_ = true; card_on_ = false; reset_ask_ = false; pending_preset_ = -2; floor_slider_ = -1; floor_dir_ = 0;
+    if (rb_ == kRbResult) card_on_ = true; else rb_ = kRbNone;   // a result not seen yet is shown first
+    rc_ok_ = false;
     cat_ = kCatSimple; focus_ = 1;
     refresh();
     sel_ = first_of(cat_);
-    setup_ = h_->own_ghost() && !h_->setup_done() ? 1 : 0;
+    setup_ = h_->own_ghost() && !h_->setup_done() && rb_ == kRbNone ? 1 : 0;
     name_i_ = 0; style_i_ = h_->advice().my_best_ok ? 1 : 0;
     gen_++;
 }
 inline void Model::close()
 {
+    if (rb_ == kRbRunning) return;   // the progress card stays until the rebuild ends (Circle cancels it)
     if (!open_ && !card_on_) return;
+    if (rb_ == kRbConfirm) rb_ = kRbNone;
     open_ = false; card_on_ = false; reset_ask_ = false; setup_ = 0; pending_preset_ = -2;
     if (dirty_ && h_ && h_->in_match()) h_->ask_restart("Restart the match with these changes?");
     dirty_ = false;
@@ -753,6 +875,100 @@ inline void Model::setup_key(Key k)
     if (setup_ == 2) { if (!h_->recording_on()) h_->set_recording(true); setup_ = 3; gen_++; return; }
     if (setup_ == 3) { apply_preset(style_i_ == 1 && !h_->advice().my_best_ok ? 0 : style_i_, false); setup_ = 4; gen_++; return; }
     if (setup_ == 4) { setup_finish(); h_->fight_normal(); close(); return; }
+}
+
+// ---- Rebuild my ghost ----
+inline const RecCount& Model::rec_count() const
+{
+    if (rc_ok_ || !h_) return rc_;
+    rc_ok_ = true; rc_ = RecCount();
+    const jgh::Ghost* g = h_->ghost();
+    if (g && h_->own_ghost() && h_->can_rebuild()) rc_ = count_own(h_->recordings(), int(g->character), h_->player_tag());
+    return rc_;
+}
+inline void Model::rebuild_ask()
+{
+    const int st = rb_state();
+    if (!st || !h_->own_ghost()) return;
+    if (st == 2) { say("Rebuild between matches: your ghost is playing this one"); return; }
+    rc_ok_ = false;
+    const RecCount c = rec_count();
+    if (c.usable < jgt::kRebuildMin) { say(jgt::rebuild_need_words(c.usable, fighter(), h_->recording_on())); return; }
+    const std::string f = fighter();
+    Card k; k.kind = 2; k.title = "Rebuild your ghost?";
+    k.lines.push_back(jgt::tip("It learns again from your " + jgt::count_word(c.usable, "match", "matches") + (f.empty() ? std::string() : " with " + f) +
+                               (c.online ? ", " + std::to_string(c.online) + " of them online." : std::string(".")), 120));
+    k.lines.push_back("Only your own side of each match. Nothing leaves this PC.");
+    k.lines.push_back("Your old ghost is kept as a backup, and your style edits stay.");
+    k.act1 = "Rebuild";
+    card_ = k; card_adv_ = nullptr; card_on_ = true; rb_ = kRbConfirm; gen_++;
+}
+inline void Model::rebuild_start()
+{
+    card_on_ = false; rb_ = kRbNone;
+    jgb::Progress* p = nullptr;
+    const int r = h_->rebuild(&p);
+    if (r == kRbStarted && p) {
+        pr_ = p; rb_ = kRbRunning; rb_stop_ = false; rb_fill_ = 0; rb_seen_[0] = rb_seen_[1] = rb_seen_[2] = -9;
+        rebuild_card(); return;
+    }
+    rc_ok_ = false;
+    const RecCount c = rec_count();
+    say(r == kRbBusy ? std::string("A rebuild is already running") : r == kRbNotNow ? std::string("Rebuild between matches, in 1 Player Training")
+        : r == kRbTooFew ? jgt::rebuild_need_words(c.usable, fighter(), h_->recording_on()) : r == kRbNoGhost ? std::string("Pick your own ghost first")
+        : std::string("Your ghost could not be rebuilt now. Your old ghost is kept"));
+    gen_++;
+}
+// the progress card (screen 3): the step's words, the bar (pa), and that Circle cancels
+inline void Model::rebuild_card()
+{
+    const int st = pr_ ? pr_->step.load() : 0, dn = pr_ ? pr_->done.load() : 0, tt = pr_ ? pr_->total.load() : 0;
+    rb_fill_ = jgt::rebuild_fill(st, dn, tt);
+    Card k; k.kind = 3; k.title = "Rebuilding your ghost";
+    const std::string w = jgt::rebuild_step_words(st, dn, tt, rb_stop_);
+    k.lines.push_back(w);
+    k.lines.push_back(rb_stop_ ? "Your old ghost stays as it was." : "Your old ghost stays until this is done. Circle: cancel.");
+    k.label_a = w; k.big_a = jgt::pct_word(rb_fill_); k.pa = rb_fill_; k.bars = true;
+    if (st == 0 && tt > 0) k.size_a = std::to_string(std::clamp(dn, 0, tt)) + " of " + std::to_string(tt);
+    card_ = k; card_adv_ = nullptr; gen_++;
+}
+inline void Model::poll()
+{
+    if (rb_ != kRbRunning || !h_) return;
+    Host::Rebuilt r;
+    if (h_->rebuild_done(&r)) { rebuild_result(r); return; }
+    if (!pr_) return;
+    const int s = pr_->step.load(), d = pr_->done.load(), t = pr_->total.load();
+    if (s != rb_seen_[0] || d != rb_seen_[1] || t != rb_seen_[2]) { rb_seen_[0] = s; rb_seen_[1] = d; rb_seen_[2] = t; rebuild_card(); }
+}
+// the result card in plain words: matches used (online ones too), how much the ghost changed, how much it answers itself. Never a win / loss.
+inline void Model::rebuild_result(const Host::Rebuilt& r)
+{
+    pr_ = nullptr; rb_stop_ = false; rb_ = kRbResult; rc_ok_ = false;
+    Card k; k.kind = 4; k.act1 = "OK";
+    if (r.ok) {
+        k.title = "Your ghost is rebuilt";
+        k.lines.push_back(jgt::rebuild_used_words(r.matches, r.online));
+        k.lines.push_back(jgt::rebuild_change_words(r.changed));
+        const std::string since = jgt::rebuild_since_words(r.before, r.matches), cover = jgt::rebuild_cover_words(r.coverage, r.cpu_fill);
+        if (!since.empty()) k.lines.push_back(since);
+        if (!cover.empty()) k.lines.push_back(cover);
+        k.lines.push_back("Your old ghost is kept as a backup. Your style edits stay.");
+        k.pa = 1; rb_fill_ = 1;
+        refresh();   // the ghost changed: Still you, the preview, the advice
+        say("Your ghost is rebuilt from " + jgt::count_word(int(r.matches), "match", "matches") + ". Still you " + jgt::pct_word(still_you()));
+    } else if (r.cancelled) {
+        k.title = "Rebuild stopped";
+        k.lines.push_back("Nothing changed: your old ghost is as it was.");
+        rb_fill_ = 0;
+    } else {
+        k.title = "Not rebuilt";
+        k.lines.push_back(jgt::rebuild_fail_words(r.why));
+        k.lines.push_back("Nothing changed: your old ghost is as it was.");
+        rb_fill_ = 0;
+    }
+    for (std::string& l : k.lines) l = jgt::tip(jgt::no_record(l), 120);
+    card_ = k; card_adv_ = nullptr; card_on_ = true; gen_++;
 }
 
 // ---- "Your ghost here" ----

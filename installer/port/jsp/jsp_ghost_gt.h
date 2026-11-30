@@ -948,4 +948,98 @@ inline std::string delete_value(int files, bool asked)
     return b;
 }
 
+// ---- REBUILD MY GHOST (the owner 2026-11-30: "can you try to make it right now?"; design 2.4): the words of the Workshop's Rebuild row,
+// its confirm card, the progress card (Model screen 3) and the result card. Plain numbers in, ASCII words out (help lines <= 90 letters).
+// Only the player's own play is ever counted here: matches used, how many were online, how much the ghost changed, how much of the game
+// it answers. NEVER a win / loss count or record (owner 2026-11-30): no result is taken in, so none can be shown.
+inline constexpr int kRebuildMin = 5;          // matches with the ghost's fighter before a rebuild (design 10A.5: "Needs 5 matches: 3 so far")
+inline constexpr int kRebuildShortSecs = 45;   // shorter matches are quits, left out (design 2.2's default = jgp::Selection::short_secs)
+inline const char* rebuild_label() { return "Rebuild my ghost"; }
+inline std::string count_word(int n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
+// the row's value (about 22 letters)
+inline std::string rebuild_value(int usable, bool locked)
+{
+    if (locked) return "After this match";
+    if (usable < kRebuildMin) return "Needs " + std::to_string(kRebuildMin - std::max(0, usable)) + " more";
+    return count_word(usable, "match", "matches");
+}
+// "Needs 5 matches with Goku: 3 so far. Play 2 more with Record my fights on."
+inline std::string rebuild_need_words(int usable, const std::string& fighter, bool recording_on)
+{
+    const int have = std::max(0, usable), more = std::max(0, kRebuildMin - have);
+    std::string s = "Needs " + std::to_string(kRebuildMin) + " matches" + (fighter.empty() ? std::string() : " with " + fighter) + ": " +
+                    std::to_string(have) + " so far. Play " + std::to_string(more) + " more";
+    s += recording_on ? "." : " with Record my fights on.";
+    return tip(s);
+}
+// the row's help line
+inline std::string rebuild_help(int usable, int online, bool locked, const std::string& fighter, bool recording_on)
+{
+    if (locked) return "Rebuild between matches: your ghost is playing this one.";
+    if (usable < kRebuildMin) return rebuild_need_words(usable, fighter, recording_on);
+    std::string s = "Learns again from your " + count_word(usable, "match", "matches");
+    if (online > 0) s += " (" + std::to_string(online) + " online)";
+    return tip(s + ". Your old ghost and your edits are kept.");
+}
+// the progress steps of jgb::Progress (0 read, 1 count, 2 check, 3 done, -1 failed)
+inline std::string rebuild_step_words(int step, int done, int total, bool stopping)
+{
+    if (stopping && step >= 0 && step < 3) return "Stopping...";
+    switch (step) {
+    case 0: return total > 0 ? "Reading " + std::to_string(std::clamp(done, 0, total)) + " of " + count_word(total, "match", "matches") : std::string("Reading your matches");
+    case 1: return "Counting your choices";
+    case 2: return "Checking your ghost";
+    case 3: return "Done";
+    default: return "Stopped";
+    }
+}
+// the bar's fill, 0..1, over the whole rebuild (reading takes most of the time)
+inline double rebuild_fill(int step, int done, int total)
+{
+    static const double from[4] = { 0.0, 0.60, 0.85, 1.0 };
+    if (step < 0) return 0;
+    if (step >= 3) return 1;
+    const double in = total > 0 ? std::clamp(double(done) / total, 0.0, 1.0) : 0.0;
+    return from[step] + (from[step + 1] - from[step]) * in;
+}
+// the result card's lines: "Learned from 31 of your matches, 12 of them online."
+inline std::string rebuild_used_words(uint32_t matches, uint32_t online)
+{
+    std::string s = "Learned from " + std::to_string(matches) + " of your matches";
+    if (online > 0 && online >= matches) s += matches == 1 ? ", online." : ", all online.";
+    else if (online > 0) s += ", " + std::to_string(online) + " of them online.";
+    else s += ".";
+    return tip(s);
+}
+// changed: 0..1, the share of its choices that are new (jgw::ghost_change); < 0 = no old ghost to compare
+inline std::string rebuild_change_words(double changed)
+{
+    if (changed < 0) return "Your ghost is new: there was no old one to compare.";
+    const std::string p = pct_word(changed);
+    if (changed < 0.05) return "It hardly changed: " + p + " of its choices are new.";
+    if (changed < 0.20) return "It changed a little: " + p + " of its choices are new.";
+    if (changed < 0.45) return "It changed a fair bit: " + p + " of its choices are new.";
+    return "It changed a lot: " + p + " of its choices are new.";
+}
+// "Since the last build: +6 matches." ("" when the old ghost's count is not known)
+inline std::string rebuild_since_words(uint32_t before, uint32_t after)
+{
+    if (!before) return "";
+    const int d = int(after) - int(before);
+    if (!d) return "The same number of matches as the last build.";
+    return "Since the last build: " + std::string(d > 0 ? "+" : "-") + count_word(std::abs(d), "match", "matches") + ".";
+}
+// design 2.4's eval line (coverage / cpu_fill 0..1; both 0 = the builder gave none: no line)
+inline std::string rebuild_cover_words(double coverage, double cpu_fill)
+{
+    if (coverage <= 0 && cpu_fill <= 0) return "";
+    return "It answers " + pct_word(coverage) + " of situations itself. The CPU fills in " + pct_word(cpu_fill) + ".";
+}
+// a failure, in plain words (why: the builder's own reason)
+inline std::string rebuild_fail_words(const std::string& why)
+{
+    if (why.empty()) return "Your ghost could not be rebuilt.";
+    return tip("Not rebuilt: " + why + (why.back() == '.' ? "" : "."));
+}
+
 }  // namespace jgt

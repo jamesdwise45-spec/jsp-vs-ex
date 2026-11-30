@@ -55,6 +55,20 @@ struct Fake : jgw::Host {
     void set_recording(bool on) override { rec = on; }
     void fight_normal() override { fights++; }
 };
+// rebuild: the glue's Rebuild row side (the recordings on this PC, the builder's Progress, the finished result)
+struct FakeRb : Fake {
+    int can = 1, starts = 0, code = jgw::kRbStarted; std::vector<jgp::RecInfo> recs; jgb::Progress pr; bool done = false; Rebuilt out; int scans = 0;
+    FakeRb() { setup = true; }
+    std::vector<jgp::RecInfo> recordings() override { scans++; return recs; }
+    int can_rebuild() override { return can; }
+    int rebuild(jgb::Progress** p) override { starts++; if (code != jgw::kRbStarted) { *p = nullptr; return code; } *p = &pr; return jgw::kRbStarted; }
+    bool rebuild_done(Rebuilt* o) override { if (!done) return false; *o = out; done = false; return true; }
+};
+static jgp::RecInfo rec(int ch, bool online = false, bool opp = false, const char* tag = "", int secs = 120, int local = 0)
+{
+    jgp::RecInfo r; r.file = "x.csv"; r.local = local; r.chars[local] = ch; r.chars[local ^ 2] = 3; r.online = online; r.opp_side = opp; r.tag = tag; r.secs = secs;
+    return r;
+}
 static jga::Advice slider_adv(int id, int slider, int step, const char* stat)
 {
     jga::Advice a{}; a.id = id; a.kind = jga::kGhost; a.act = jga::kActSlider; a.impact = 1;
@@ -390,6 +404,123 @@ int main(int argc, char** argv)
         for (int st = 1; st <= 4 && m.setup_step(); st++) { const Model::Setup s = m.setup(); CHECK(!later(s.body) && !later(s.body2) && !later(s.title)); m.press(kCross); if (st == 4) break; }
         Fake g; g.setup = true; Model n(&g); n.open();
         for (int r = 0; r < n.rows(); r++) if (n.row_type(r) != R_NEXT) CHECK(!later(n.label(r)) && !later(n.value(r)) && !later(n.help(r)));
+    }
+    // rebuild: Rebuild my ghost (the owner 2026-11-30). Only the player's own side of their recordings counts (online _net ones too, never
+    // the _opp side, another player's tag, another fighter or a quit); the row only for the player's own ghost where the glue allows it;
+    // confirm, progress (screen 3, Circle cancels), the result card in plain words, never a win / loss word
+    {
+        auto clean = [](const std::string& s) {
+            std::string l = s; for (char& c : l) c = char(std::tolower((unsigned char)c));
+            return ascii(s) && l.find(" win") == std::string::npos && l.find("won") == std::string::npos && l.find("loss") == std::string::npos && l.find("lost") == std::string::npos;
+        };
+        auto card_ok = [&](const Model& m) { const Model::Card& c = m.card(); bool ok = !c.title.empty() && clean(c.title) && !c.lines.empty();
+                                             for (const std::string& l : c.lines) ok = ok && clean(l) && l.size() <= 120; return ok; };
+        // who counts
+        const std::string tag = "Jim";
+        CHECK(own_rec(rec(7), 7, tag) && own_rec(rec(7, true), 7, tag) && own_rec(rec(7, false, false, "Jim"), 7, tag) && own_rec(rec(7, false, false, "", 0), 7, tag));
+        CHECK(!own_rec(rec(7, true, true), 7, tag) && !own_rec(rec(7, false, true), 7, tag));             // the online peer's side (_opp): never
+        CHECK(!own_rec(rec(7, false, false, "Ann"), 7, tag) && !own_rec(rec(8), 7, tag) && !own_rec(rec(7, false, false, "", 30), 7, tag));
+        CHECK(own_rec(rec(7, false, false, "", 120, 2), 7, tag) && !own_rec(rec(3, false, false, "", 120, 2), 7, tag) && !own_rec(rec(7), -1, tag));
+        { jgp::RecInfo bad = rec(7); bad.local = 5; CHECK(!own_rec(bad, 7, tag)); }
+        // the row only for the player's own ghost, and only where the glue allows it
+        { FakeRb f; f.can = 0; Model m(&f); m.open(); CHECK(find_row(m, R_REBUILD) < 0 && f.scans == 0); }
+        { FakeRb f; f.own = false; Model m(&f); m.open(); CHECK(find_row(m, R_REBUILD) < 0 && find_row(m, R_PRACTICE) >= 0); }
+        { Fake f; f.setup = true; Model m(&f); m.open(); CHECK(find_row(m, R_REBUILD) < 0); }   // a Host without the rebuild (the default)
+        // too few: plain words with how many more
+        {
+            FakeRb f; f.recs = { rec(7), rec(7, true), rec(7, false, false, "Jim"), rec(7, true, true), rec(7, false, true), rec(7, false, false, "Ann"), rec(8), rec(7, false, false, "", 20) };
+            Model m(&f); m.open();
+            const int r = find_row(m, R_REBUILD);
+            CHECK(r >= 0 && m.cat(r) == kCatSimple && m.label(r) == "Rebuild my ghost" && m.kind(r) == kInfo && m.value(r) == "Needs 2 more" && m.visual(r).dim);
+            const char* fn = jnames::fighter_name(7); const std::string fs = fn ? fn : "";
+            CHECK(m.help(r) == jgt::rebuild_need_words(3, fs, false) && m.help(r).find("3 so far") != std::string::npos);
+            strings_ok(m, "rebuild too few");
+            go_row(m, r); CHECK(m.sel_row() == r);
+            m.press(kCross);
+            CHECK(f.starts == 0 && m.screen() == kScrRows && m.toast_text().find("Play 2 more") != std::string::npos);
+            CHECK(!(m.row_keys(r) & jgt::kKeySquare));
+            f.rec = true; m.open(); CHECK(m.help(find_row(m, R_REBUILD)).find("Record my fights") == std::string::npos);
+        }
+        // locked in a ghost match
+        { FakeRb f; f.can = 2; for (int i = 0; i < 9; i++) f.recs.push_back(rec(7)); Model m(&f); m.open(); const int r = find_row(m, R_REBUILD);
+          CHECK(r >= 0 && m.kind(r) == kLocked && m.value(r) == "After this match" && m.help(r).find("between matches") != std::string::npos);
+          go_row(m, r); m.press(kCross); CHECK(f.starts == 0 && m.screen() == kScrRows && m.card().kind != 2); strings_ok(m, "rebuild locked"); }
+        // enough: confirm, No, confirm, Yes, progress, cancel
+        {
+            FakeRb f; for (int i = 0; i < 6; i++) f.recs.push_back(rec(7, i < 2)); f.recs.push_back(rec(7, true, true)); f.g.matches = 4;
+            Model m(&f); m.open();
+            const int r = find_row(m, R_REBUILD);
+            CHECK(m.kind(r) == kAction && m.value(r) == "6 matches" && m.help(r) == "Learns again from your 6 matches (2 online). Your old ghost and your edits are kept.");
+            strings_ok(m, "rebuild ready");
+            go_row(m, r); m.press(kCross);
+            CHECK(m.screen() == kScrWhy && m.card().kind == 2 && m.rebuild_ui() == Model::kRbConfirm && card_ok(m) && m.card().act1 == "Rebuild" && f.starts == 0);
+            CHECK(m.card().lines[0].find("6 matches") != std::string::npos && m.card().lines[0].find("2 of them online") != std::string::npos);
+            m.press(kCircle); CHECK(m.screen() == kScrRows && m.rebuild_ui() == Model::kRbNone && f.starts == 0 && m.is_open());
+            m.press(kCross); m.press(kSquare); CHECK(m.screen() == kScrRows && f.starts == 0);   // any other button is a no
+            m.press(kCross); CHECK(m.screen() == kScrWhy); m.press(kCross);
+            CHECK(f.starts == 1 && m.screen() == kScrProgress && m.rebuilding() && m.card().kind == 3 && card_ok(m));
+            CHECK(m.card().lines[0] == "Reading your matches" && m.rebuild_fill() == 0);
+            const int g0 = m.gen();
+            f.pr.total = 6; f.pr.done = 3; m.poll();
+            CHECK(m.gen() != g0 && m.card().lines[0] == "Reading 3 of 6 matches" && std::fabs(m.rebuild_fill() - 0.3) < 1e-9 && std::fabs(m.card().pa - 0.3) < 1e-9);
+            const int g1 = m.gen(); m.poll(); CHECK(m.gen() == g1);   // nothing moved: no repaint
+            f.pr.step = 1; m.poll(); CHECK(m.card().lines[0] == "Counting your choices" && m.rebuild_fill() >= 0.6);
+            f.pr.step = 2; m.poll(); CHECK(m.card().lines[0] == "Checking your ghost");
+            for (Key k : { kCross, kSquare, kTriangle, kStart, kUp, kDown, kL1, kR1, kLeft, kRight, kSelect }) m.press(k);
+            m.close(); CHECK(m.screen() == kScrProgress && m.is_open() && !f.pr.cancel.load());   // nothing but Circle leaves it
+            m.press(kCircle); CHECK(f.pr.cancel.load() && m.card().lines[0] == "Stopping..." && m.screen() == kScrProgress);
+            f.out = Host::Rebuilt(); f.out.cancelled = true; f.done = true; m.poll();
+            CHECK(m.screen() == kScrWhy && m.card().kind == 4 && m.card().title == "Rebuild stopped" && card_ok(m) && !m.rebuilding());
+            m.press(kCross); CHECK(m.screen() == kScrRows && m.rebuild_ui() == Model::kRbNone && m.is_open());
+        }
+        // a finished rebuild: the result card in plain words
+        {
+            FakeRb f; for (int i = 0; i < 31; i++) f.recs.push_back(rec(7, i < 12)); f.g.matches = 25;
+            Model m(&f); m.open(); go_row(m, find_row(m, R_REBUILD)); m.press(kCross); m.press(kCross);
+            CHECK(m.rebuilding());
+            f.pr.step = 3; f.pr.done = 31; f.pr.total = 31;
+            f.out = Host::Rebuilt(); f.out.ok = true; f.out.matches = 31; f.out.online = 12; f.out.before = 25; f.out.changed = 0.12; f.out.coverage = 0.93; f.out.cpu_fill = 0.04;
+            f.done = true; m.press(kTriangle);   // the press polls first: the result shows, the press itself does nothing more
+            const Model::Card& c = m.card();
+            CHECK(m.screen() == kScrWhy && c.kind == 4 && c.title == "Your ghost is rebuilt" && card_ok(m) && c.act1 == "OK");
+            CHECK(c.lines.size() == 5 && c.lines[0] == "Learned from 31 of your matches, 12 of them online." && c.lines[1].rfind("It changed a little: 12%", 0) == 0);
+            CHECK(c.lines[2] == "Since the last build: +6 matches." && c.lines[3] == "It answers 93% of situations itself. The CPU fills in 4%.");
+            CHECK(m.toast_text().rfind("Your ghost is rebuilt from 31 matches. Still you", 0) == 0);
+            m.close(); CHECK(!m.is_open());
+            m.open(); CHECK(m.screen() == kScrWhy && m.card().kind == 4 && m.setup_step() == 0);   // not seen yet: shown again on open
+            m.press(kCircle); CHECK(m.screen() == kScrRows);
+            m.open(); CHECK(m.screen() == kScrRows);
+        }
+        // the builder failed / the glue refused
+        {
+            FakeRb f; for (int i = 0; i < 5; i++) f.recs.push_back(rec(7));
+            Model m(&f); m.open(); go_row(m, find_row(m, R_REBUILD)); m.press(kCross); m.press(kCross);
+            f.out = Host::Rebuilt(); f.out.why = "no recordings of this character"; f.done = true; m.poll();
+            CHECK(m.card().title == "Not rebuilt" && m.card().lines[0] == "Not rebuilt: no recordings of this character." && card_ok(m));
+            m.press(kCross);
+            for (int code : { (int)kRbBusy, (int)kRbNotNow, (int)kRbTooFew, (int)kRbNoGhost, (int)kRbFailed }) {
+                f.code = code; const int n = m.toast_serial();
+                m.press(kCross); CHECK(m.screen() == kScrWhy); m.press(kCross);
+                CHECK(m.screen() == kScrRows && !m.rebuilding() && m.toast_serial() != n && clean(m.toast_text()) && m.toast_text().size() <= jgt::kTipMax);
+            }
+        }
+        // how much a ghost changed (by move family per situation, weighted by the new ghost's use)
+        {
+            jgh::Ghost a; a.act.resize(2); a.act[0].cls = jgh::kGuard; a.act[0].steps = 1; a.act[0].s[0] = jgh::Step{ 0, 0, 0, 8 };
+            a.act[1].cls = jgh::kLight; a.act[1].steps = 1; a.act[1].s[0] = jgh::Step{ 0x8000, 0, 0, 4 };
+            a.keys[2] = { jgh::KeyEnt{ 100, 0, 2, 10 } }; a.choi = { { 0, 5 }, { 1, 5 } };
+            CHECK(jgh::family_id(a.act[0]) != jgh::family_id(a.act[1]));
+            jgh::Ghost b = a; b.choi = { { 0, 9 }, { 1, 1 } };
+            jgh::Ghost c = a; c.keys[2] = { jgh::KeyEnt{ 100, 0, 2, 10 }, jgh::KeyEnt{ 200, 2, 1, 10 } }; c.choi = { { 0, 5 }, { 1, 5 }, { 1, 10 } };
+            jgh::Ghost e;
+            jgh::Ghost r = a; std::swap(r.act[0], r.act[1]); r.choi = { { 1, 5 }, { 0, 5 } };   // re-indexed actions, the same play
+            CHECK(std::fabs(ghost_change(a, a)) < 1e-12 && std::fabs(ghost_change(a, b) - 0.4) < 1e-9 && std::fabs(ghost_change(a, c) - 0.5) < 1e-9);
+            CHECK(ghost_change(e, a) < 0 && ghost_change(a, e) < 0 && std::fabs(ghost_change(a, r)) < 1e-12);
+            if (argc > 1) { std::vector<uint8_t> d; jgh::Ghost s; std::string why;
+                            if (read_file(argv[1], &d) && jgh::load(d.data(), d.size(), &s, &why)) { CHECK(std::fabs(ghost_change(s, s)) < 1e-12);
+                                std::printf("  rebuild: the synth ghost against itself changed %.0f%%\n", 100 * ghost_change(s, s)); } }
+        }
+        std::printf("  rebuild: own-side rules, row, confirm, progress, cancel, result and refusals checked\n");
     }
     std::printf("ghost_ui_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

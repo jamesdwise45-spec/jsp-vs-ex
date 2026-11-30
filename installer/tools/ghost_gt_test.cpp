@@ -419,6 +419,49 @@ int main(int argc, char** argv)
             jga::Advice y = a; y.drill_band = b; CHECK(jgd::place_kind(jgd::from_advice(y, 39).band) == drill_of(x).place); }
         std::printf("lane 4: stats feed = MatchLog (%u damage taken, worst spot %s), advice drill placed as Practice this\n", r.damage, lost_value(r).c_str());
     }
+    // rebuild (Rebuild my ghost, feat/ghost-cc-rb): the row, confirm, progress and result words. Plain words, ASCII, help lines <= 90,
+    // never a win / loss word (owner 2026-11-30), "how many more" said in numbers
+    {
+        auto clean = [](const std::string& s) {
+            std::string l = s; for (char& c : l) c = char(std::tolower((unsigned char)c));
+            const bool rec = l.find(" win") != std::string::npos || l.find("won") != std::string::npos || l.find("loss") != std::string::npos ||
+                             l.find("lost") != std::string::npos || (l.find("record") != std::string::npos && l.find("record my fights") == std::string::npos);
+            return ascii(s) && s.size() <= kTipMax && !rec;
+        };
+        CHECK(std::string(rebuild_label()) == "Rebuild my ghost");
+        CHECK(rebuild_value(3, false) == "Needs 2 more" && rebuild_value(0, false) == "Needs 5 more" && rebuild_value(5, false) == "5 matches");
+        CHECK(rebuild_value(1, false) == "Needs 4 more" && rebuild_value(31, true) == "After this match" && rebuild_value(-3, false) == "Needs 5 more");
+        CHECK(rebuild_need_words(3, "Goku", true) == "Needs 5 matches with Goku: 3 so far. Play 2 more.");
+        CHECK(rebuild_need_words(0, "", false) == "Needs 5 matches: 0 so far. Play 5 more with Record my fights on.");
+        CHECK(rebuild_help(12, 4, false, "Goku", true) == "Learns again from your 12 matches (4 online). Your old ghost and your edits are kept.");
+        CHECK(rebuild_help(12, 0, false, "Goku", true).find("online") == std::string::npos);
+        CHECK(rebuild_help(2, 1, false, "Goku", false) == rebuild_need_words(2, "Goku", false) && rebuild_help(30, 0, true, "", true).find("between matches") != std::string::npos);
+        CHECK(rebuild_step_words(0, 12, 31, false) == "Reading 12 of 31 matches" && rebuild_step_words(0, 0, 0, false) == "Reading your matches");
+        CHECK(rebuild_step_words(0, 40, 1, false) == "Reading 1 of 1 match" && rebuild_step_words(1, 0, 0, false) == "Counting your choices");
+        CHECK(rebuild_step_words(2, 0, 0, false) == "Checking your ghost" && rebuild_step_words(3, 0, 0, true) == "Done" && rebuild_step_words(-1, 0, 0, false) == "Stopped");
+        CHECK(rebuild_step_words(0, 3, 9, true) == "Stopping..." && rebuild_step_words(2, 3, 9, true) == "Stopping...");
+        double last = -1; bool mono = true;   // the bar never goes back while the steps go forward
+        for (int st = 0; st <= 3; st++) for (int d = 0; d <= 10; d++) { const double v = rebuild_fill(st, d, 10); if (v + 1e-12 < last || v < 0 || v > 1) mono = false; last = v; }
+        CHECK(mono && rebuild_fill(0, 0, 10) == 0 && rebuild_fill(3, 0, 0) == 1 && rebuild_fill(-1, 5, 10) == 0 && rebuild_fill(0, 5, 0) == 0);
+        CHECK(rebuild_used_words(31, 12) == "Learned from 31 of your matches, 12 of them online." && rebuild_used_words(31, 0) == "Learned from 31 of your matches.");
+        CHECK(rebuild_used_words(6, 6) == "Learned from 6 of your matches, all online." && rebuild_used_words(1, 1) == "Learned from 1 of your matches, online.");
+        CHECK(rebuild_change_words(0.02).rfind("It hardly changed: 2%", 0) == 0 && rebuild_change_words(0.12).rfind("It changed a little: 12%", 0) == 0);
+        CHECK(rebuild_change_words(0.3).rfind("It changed a fair bit", 0) == 0 && rebuild_change_words(0.7).rfind("It changed a lot: 70%", 0) == 0);
+        CHECK(rebuild_change_words(-1).find("no old one") != std::string::npos);
+        CHECK(rebuild_since_words(25, 31) == "Since the last build: +6 matches." && rebuild_since_words(31, 30) == "Since the last build: -1 match.");
+        CHECK(rebuild_since_words(0, 31).empty() && rebuild_since_words(31, 31).find("same number") != std::string::npos);
+        CHECK(rebuild_cover_words(0.93, 0.04) == "It answers 93% of situations itself. The CPU fills in 4%." && rebuild_cover_words(0, 0).empty());
+        CHECK(rebuild_fail_words("") == "Your ghost could not be rebuilt." && rebuild_fail_words("no recordings of this character") == "Not rebuilt: no recordings of this character.");
+        CHECK(rebuild_fail_words(std::string(300, 'x')).size() <= kTipMax);
+        std::vector<std::string> all = { rebuild_value(3, false), rebuild_value(40, false), rebuild_value(9, true), rebuild_need_words(4, "Pegasus Seiya", false),
+            rebuild_help(4000, 3999, false, "Pegasus Seiya", true), rebuild_help(9, 0, true, "", false), rebuild_used_words(4000, 3999), rebuild_since_words(1, 4000),
+            rebuild_cover_words(1, 1), rebuild_fail_words("the new ghost file could not be read") };
+        for (int st = -1; st <= 3; st++) all.push_back(rebuild_step_words(st, 4000, 4000, false));
+        for (double c : { -1.0, 0.0, 0.049, 0.05, 0.199, 0.2, 0.449, 0.45, 1.0 }) all.push_back(rebuild_change_words(c));
+        int bad = 0; for (const std::string& s : all) if (!clean(s)) { bad++; std::printf("  rebuild words: \"%s\"\n", s.c_str()); }
+        CHECK(bad == 0);
+        std::printf("rebuild: %zu row / card words checked (ASCII, <= 90, no win / loss words)\n", all.size());
+    }
     std::printf("ghost_gt_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }
