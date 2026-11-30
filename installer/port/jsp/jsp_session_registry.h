@@ -128,12 +128,12 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "PRESENT_TEAR", "video: presentation only (toolkit 7940, tearing-allowed present)" },
     { "WAITABLE_SC", "video: presentation only (toolkit 7940, frame-latency waitable swap chain)" },
     // anchor gfx-autores (port/launcher settings)
+    // anchor t16-menuauto
+    { "JSP_MENU_AUTO", "menu only: the port's after-match menu presses on this PC (jsp_menu_auto.h; no peer reads it, the rollback agreement is the same by hand)" },
     // anchor hdtex 7990-7999
     { "HD_TEXTURES", "video: presentation only (HD textures P3: the disc-locked pack, jsp_hdtex.cpp + toolkit 7996; never writes guest memory)" },
     { "HDTEX_RAM_MB", "video: presentation only (toolkit 7996, RAM cache of decrypted HD textures)" },
     // anchor gt-native-ui
-    // anchor t16-menuauto
-    { "JSP_MENU_AUTO", "menu only: the port's after-match menu presses on this PC (jsp_menu_auto.h; no peer reads it, the rollback agreement is the same by hand)" },
     // end of lane anchors
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
     { "BOOST_OFF_ON_EXIT", "machine power plan" }, { "CPU_BOOST", "machine power plan" },
