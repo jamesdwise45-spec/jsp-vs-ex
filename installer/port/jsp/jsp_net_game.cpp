@@ -892,6 +892,8 @@ extern "C" int (*g_ps3_usleep_hook)(ppu_context* ctx, uint64_t usec);
 uint64_t g_regs_saved = 0, g_regs_restored = 0, g_regs_skipped = 0, g_regs_allow = 0;
 uint64_t g_regs_hold_fail = 0, g_regs_raced = 0;   // FIX (test16): helper threads that could not be held; DIAGNOSTIC: copies during which the marker changed (only without the hold)
 bool regs_hold_on();   // below
+std::atomic<bool> g_net_quit{false};   // FIX (test16 review): the window is closing (jsp_net_quitting): waits that keep the PCs in step stop at once
+void regs_prime();    // below
 double g_hold_ms = 0; uint64_t g_holds = 0, g_hold_renders = 0;   // FIX (hold at the boundary while no tick may run): totals for the end line   // helper thread registers (regs_save / regs_restore below)
 std::atomic<bool> g_cri_on{false}; std::atomic<uint32_t> g_cri_go{0}, g_cri_ack{0}; std::atomic<int> g_cri_parked{0}; std::atomic<DWORD> g_cri_tid{0};
 HANDLE g_cri_ev = nullptr; uint64_t g_cri_cycles = 0, g_cri_timeouts = 0; double g_cri_wait_ms = 0;
@@ -937,6 +939,7 @@ void fs_find_threads()
 {
     g_fs_n = 0;
     g_regs_allow = 0;
+    regs_prime();   // FIX (test16 review): the hold's settings are read here, never first inside a hold
     for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char nm[64] = {}; if (!ps3_ppu_thread_view(t, o, nm)) continue;
         if (!std::strncmp(nm, "CRI", 3)) g_regs_allow |= jtb::thread_bit(t);   // the register save / restore covers the sound library's threads only (a shared wait wrapper)
         if (!std::strncmp(nm, "CRI FS", 6) && g_fs_n < 16) g_fs_tids[g_fs_n++] = t; }
@@ -1136,16 +1139,21 @@ bool regs_hold_on() { static const bool v = [] { char b[8] = {}; const char* g =
 // TEST (repro, only with JSP_ROLLBACK_ALLOW_DEBUG=1): JSP_NET_REGS_RACE_US=N waits N us between the census and the copy (save and write-back). With the hold off
 // a CRI thread can leave its wait inside the gap (the race of the t15-e crash, minutes instead of days); with the hold on it cannot move.
 uint32_t regs_race_us() { static const uint32_t v = [] { char b[16] = {}; const char* g = gated_get("JSP_NET_REGS_RACE_US", b, sizeof b); const long n = g && *g ? std::atol(g) : 0; return (uint32_t)(n < 0 ? 0 : n > 20000 ? 20000 : n); }(); return v; }
-void regs_race_gap() { const uint32_t us = regs_race_us(); if (!us) return; const int64_t t0 = qpc_now(); while (qpc_ms(t0, qpc_now()) * 1000.0 < (double)us) YieldProcessor(); }
+// FIX (test16 review, blocker): every setting is read BEFORE the hold. The two above are function-local statics whose first call reads a setting (settings
+// mutex, heap, getenv); a held CRI thread can own one of those locks, and the sim thread would then wait forever inside the hold. regs_prime() runs them at
+// the match start (fs_find_threads), and regs_save / regs_restore read them again into locals before jth::Hold; the hold region uses only those locals,
+// the toolkit's lock-free tables (ps3_ppu_thread_view / _ctx, ps3_hle_thread_census), QueryPerformanceCounter and static PODs.
+void regs_prime() { (void)regs_hold_on(); (void)regs_race_us(); (void)thread_regs_on(); (void)qpc_ms(0, 0); }
+void regs_race_gap(uint32_t us) { if (!us) return; const int64_t t0 = qpc_now(); while (qpc_ms(t0, qpc_now()) * 1000.0 < (double)us) YieldProcessor(); }
 // Suspends the alive guest threads of `mask` (bit tid - 1 set in *held for each one held). No stdio, no allocation.
-void regs_hold(jth::Hold& h, uint64_t mask, uint64_t* held)
+void regs_hold(jth::Hold& h, uint64_t mask, uint64_t* held, bool hold_on)
 {
     *held = 0;
     for (uint32_t t = 1; t < 65; t++) {
         if (!jtb::has_thread(mask, t)) continue;
         uint64_t o[5] = {}; char nm[64];
         if (!ps3_ppu_thread_view(t, o, nm)) continue;
-        if (!regs_hold_on()) { *held |= jtb::thread_bit(t); continue; }   // the test15 way: counted as held, nothing suspended
+        if (!hold_on) { *held |= jtb::thread_bit(t); continue; }   // the test15 way: counted as held, nothing suspended
         if (h.add((DWORD)o[0])) *held |= jtb::thread_bit(t); else g_regs_hold_fail++;
     }
 }
@@ -1157,9 +1165,10 @@ void regs_save(uint32_t tick)
     if (!g_regs) g_regs = new TickRegs[kRegRing];
     TickRegs& R = g_regs[tick % kRegRing]; R.tick = tick; R.mask = 0;
     static RegsCensus C, C2; uint64_t held = 0;
-    jth::Hold h; regs_hold(h, g_regs_allow, &held);   // nothing below may print or allocate until h.release()
+    const bool hold_on = regs_hold_on(); const uint32_t race_us = regs_race_us();   // FIX (test16 review): settings are read before the hold, never inside it
+    jth::Hold h; regs_hold(h, g_regs_allow, &held, hold_on);   // nothing below may print, allocate, lock or read a setting until h.release()
     regs_census(&C);
-    regs_race_gap();
+    regs_race_gap(race_us);
     for (uint32_t t = 1; t < 65; t++) {
         if (!jtb::has_thread(g_regs_allow, t) || !jrg::regs_save_ok(jtb::has_thread(held, t), C.alive[t] != 0, C.kind[t], C.unrel[t] != 0)) continue;   // running guest code, unreliable or not held: nothing safe to take
         ppu_context* c = ps3_ppu_thread_ctx(t); if (!c) continue;
@@ -1193,16 +1202,17 @@ uint32_t regs_restore(uint32_t tick)   // returns the write-backs skipped by thi
     static RegsCensus C, C2; uint64_t held = 0;
     struct Skip { uint32_t t, kind, lr; uint64_t sp; jrg::RegSkip why; };
     static Skip sk[65]; int nsk = 0; uint64_t wrote = 0; uint32_t raced = 0;
+    const bool hold_on = regs_hold_on(); const uint32_t race_us = regs_race_us();   // FIX (test16 review): settings are read before the hold, never inside it
     {
-        jth::Hold h; regs_hold(h, R.mask, &held);   // FIX (test16): nothing below may print or allocate until h.release()
+        jth::Hold h; regs_hold(h, R.mask, &held, hold_on);   // FIX (test16): nothing below may print, allocate, lock or read a setting until h.release()
         regs_census(&C);
-        regs_race_gap();
+        regs_race_gap(race_us);
         for (uint32_t t = 1; t < 65; t++) {
             if (!jtb::has_thread(R.mask, t)) continue;
             const ThrRegs& r = R.t[t];
             ppu_context* c = ps3_ppu_thread_ctx(t);
             const uint64_t sp_now = c ? c->gpr[1] : 0;
-            jrg::RegSkip why = regs_hold_on() ? jrg::regs_skip_kind(true, C.alive[t] != 0 && c, jtb::has_thread(held, t), r.kind, r.lr, r.gpr[1], C.kind[t], C.lr[t], sp_now)
+            jrg::RegSkip why = hold_on ? jrg::regs_skip_kind(true, C.alive[t] != 0 && c, jtb::has_thread(held, t), r.kind, r.lr, r.gpr[1], C.kind[t], C.lr[t], sp_now)
                                               : jrg::regs_skip_kind(true, C.alive[t] != 0, r.kind, r.lr, C.kind[t], C.lr[t]);   // the test15 rule (JSP_NET_REGS_HOLD=0)
             if (why == jrg::RegSkip::None && !c) why = jrg::RegSkip::Ended;
             if (why != jrg::RegSkip::None) { if (nsk < 65) sk[nsk++] = {t, C.kind[t], C.lr[t], sp_now, why}; continue; }   // not parked in the same wait: leave it
@@ -1313,13 +1323,14 @@ bool nullcall_tick()
 extern "C" int ps3_ppu_thread_regs(uint32_t tid, uint64_t* io, int set);   // patch 7916: io[0..17] = r14..r31, io[18] lr, io[19] ctr, io[20] cr, io[21] r1
 uint32_t g_ld_tid = 0; jrg::LoaderGate g_ld; double g_ld_wait_ms = 0, g_ld_wait_max = 0;
 uint64_t g_ld_word_unknown = 0, g_ld_posted = 0;   // FIX (test16): looks without a readable job word; looks that found a job posted in the idle wait
+double g_ld_spent_ms = 0; uint64_t g_ld_budget_out = 0, g_ld_stopped = 0;   // FIX (test16 review): this iteration's loader waits; waits skipped on a used-up budget; waits stopped by a failure / quit
 // FIX (test16, ON by default now; JSP_NET_LOADER_WAIT=0 turns it off): int16-proof-b and crifs-2b-fix each ended on a site refusal of the loader (tid 18 idle at the
 // save and in a job at the restore, and the reverse). With the wait the saves see the loader idle, so "busy at the save" cannot happen while the wait is on, and
 // the other direction gets the long site wait (jsy::Cfg::idle_lr). The off switch after jrg::kLoaderMissesOff timeouts keeps a loader that never idles from costing every tick.
 bool loader_wait_on() { static const bool v = [] { char b[8] = {}; return !(jsp_setting_get("JSP_NET_LOADER_WAIT", b, sizeof b) && b[0] == '0'); }(); return v; }
 void loader_start()
 {
-    g_ld_tid = 0; g_ld = jrg::LoaderGate(); g_ld_wait_ms = g_ld_wait_max = 0; g_ld_word_unknown = g_ld_posted = 0;
+    g_ld_tid = 0; g_ld = jrg::LoaderGate(); g_ld_wait_ms = g_ld_wait_max = 0; g_ld_word_unknown = g_ld_posted = 0; g_ld_spent_ms = 0; g_ld_budget_out = g_ld_stopped = 0;
     if (!loader_wait_on() || g.bench) return;
     for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char nm[64] = {}; if (ps3_ppu_thread_view(t, o, nm) && !std::strcmp(nm, "sp_file_server_load_thread")) { g_ld_tid = t; break; } }
     std::fprintf(stderr, "[net] loader boundary wait (on; JSP_NET_LOADER_WAIT=0 turns it off): %s\n", g_ld_tid ? ("guest tid " + std::to_string(g_ld_tid)).c_str() : "the loader thread was not found, no wait");
@@ -1329,37 +1340,46 @@ bool loader_idle_once()
     static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
     ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
     // FIX (test16, the exact test, jrg::loader_idle_exact): the job word [r24 + 0x34] of a loader in its idle wait (r24 = io[10]: io[0..17] = r14..r31, patch 7916)
-    bool known = false; uint32_t word = 0;
-    if (alive[g_ld_tid] && kind[g_ld_tid] != 0 && lr[g_ld_tid] == jrg::kLoaderIdleLr) {
+    bool known = false; uint32_t word = 0; const bool at_idle = alive[g_ld_tid] && kind[g_ld_tid] != 0 && lr[g_ld_tid] == jrg::kLoaderIdleLr;
+    if (at_idle) {
         uint64_t io[22] = {};
         if (ps3_ppu_thread_regs(g_ld_tid, io, 0)) {
             const uint32_t obj24 = (uint32_t)io[10];
             if (obj24 >= 0x10000u && guest_word_readable(obj24 + jrg::kLoaderJobWord)) { word = vm_read32(obj24 + jrg::kLoaderJobWord); known = true; }
         }
     }
-    if (!known) g_ld_word_unknown++;
+    if (at_idle && !known) g_ld_word_unknown++;   // FIX (test16 review): only a look at the idle site that could not read the word (busy looks never read it)
     if (known && word) g_ld_posted++;
     return jrg::loader_idle_exact(alive[g_ld_tid] != 0, kind[g_ld_tid], lr[g_ld_tid], known, word);
 }
+// FIX (test16 review, should-fix a): the loader waits of one main-loop iteration share one budget (jrg::kLoaderTickBudgetMs, g_ld_spent_ms); loader_iteration_begin() starts it.
+void loader_iteration_begin() { g_ld_spent_ms = 0; }
 void loader_wait()
 {
     if (!g_ld_tid || g_ld.off) return;
-    const int64_t t0 = qpc_now(); bool idle = false;
+    const double bound = jrg::loader_bound_ms(g_ld_spent_ms);
+    if (bound <= 0.0) { g_ld_budget_out++; return; }   // this iteration's budget is used up (a give-up was already said)
+    const int64_t t0 = qpc_now(); bool idle = false, stopped = false;
     for (int spins = 0;; spins++) {
         if (loader_idle_once()) { YieldProcessor(); if (loader_idle_once()) { idle = true; break; } }
-        if (qpc_ms(t0, qpc_now()) > jrg::kLoaderWaitMs) break;
-        if (spins > 20) { Sleep(0); if ((spins & 63) == 0) g.sess.poll(); }
+        if (qpc_ms(t0, qpc_now()) > bound) break;
+        if (spins > 20) {
+            Sleep(0); if ((spins & 63) == 0) g.sess.poll();
+            // FIX (test16 review, should-fix b): a failed session or a closing window ends the wait at once (the boundary then ends the match / the process quits)
+            if (jrg::loader_wait_stop(g.sess.failed(), g_net_quit.load(std::memory_order_relaxed))) { stopped = true; break; }
+        }
     }
-    const double ms = qpc_ms(t0, qpc_now()); g_ld_wait_ms += ms; if (ms > g_ld_wait_max) g_ld_wait_max = ms;
+    const double ms = qpc_ms(t0, qpc_now()); g_ld_spent_ms += ms; g_ld_wait_ms += ms; if (ms > g_ld_wait_max) g_ld_wait_max = ms;
+    if (stopped) { g_ld_stopped++; return; }   // not a timeout: the gate's count and its off switch are untouched
     if (!idle && g_ld.timeouts < 20)   // FIX (test16): the barrier's give-up is a determinism risk: said plainly
-        std::fprintf(stderr, "[net] loader barrier: the file loader is still busy after %.0f ms at tick %u; the tick runs anyway (its load may land on a different tick on the other PC)\n", jrg::kLoaderWaitMs, g.done_now);
+        std::fprintf(stderr, "[net] loader barrier: the file loader is still busy after %.0f ms at tick %u; the tick runs anyway (its load may land on a different tick on the other PC)\n", ms, g.done_now);
     if (g_ld.result(idle)) std::fprintf(stderr, "[net] loader boundary wait off for this match: %d timeouts in a row\n", jrg::kLoaderMissesOff);
 }
 void loader_end()
 {
     if (!g_ld_tid) return;
-    std::fprintf(stderr, "[net] loader boundary waits: %llu, mean %.3f ms, max %.1f ms, %llu timeouts%s; job posted in the idle wait %llu looks, job word unreadable %llu looks\n", (unsigned long long)g_ld.waits, g_ld.waits ? g_ld_wait_ms / (double)g_ld.waits : 0.0,
-                 g_ld_wait_max, (unsigned long long)g_ld.timeouts, g_ld.off ? " (turned off)" : "", (unsigned long long)g_ld_posted, (unsigned long long)g_ld_word_unknown);
+    std::fprintf(stderr, "[net] loader boundary waits: %llu, mean %.3f ms, max %.1f ms, %llu timeouts%s; skipped (iteration budget used up) %llu, stopped (session failed / quitting) %llu; job posted in the idle wait %llu looks, job word unreadable at the idle site %llu looks\n", (unsigned long long)g_ld.waits, g_ld.waits ? g_ld_wait_ms / (double)g_ld.waits : 0.0,
+                 g_ld_wait_max, (unsigned long long)g_ld.timeouts, g_ld.off ? " (turned off)" : "", (unsigned long long)g_ld_budget_out, (unsigned long long)g_ld_stopped, (unsigned long long)g_ld_posted, (unsigned long long)g_ld_word_unknown);
     g_ld_tid = 0;
 }
 // DIAGNOSTIC (JSP_NET_PAGE_DUMP=N, test runs only): every N session ticks of a CONFIRMED tick (a save of a final frame, hash_only), a fingerprint of every committed
@@ -2586,6 +2606,7 @@ void start_session(ppu_context* c)
     audio_lock_start();
     jsp_stepper_lockstep_start(g.sess.host_abort_handle());   // FIX (rollback determinism): 2 vblanks per flip in the live ticks too (jsp_stepper.cpp); the frame clock's failure goes to this session's keepalive worker
     guest_clock_start();
+    regs_prime();   // FIX (test16 review): the register hold's settings, read before any hold (also when the sound barrier is off)
     cri_lock_start();
     nullcall_start();   // FIX (test13): the NULL-call loop guard (JSP_NET_NULLCALL_GUARD)
     loader_start();     // STRUCTURAL (test13): the loader boundary wait (FIX test16: on unless JSP_NET_LOADER_WAIT=0)
@@ -2806,6 +2827,7 @@ void boundary(ppu_context* c)
     }
     // FIX (test13, room 34): a guest thread loops on NULL calls (the guest state is broken): end now, the other PCs are told why (the gate gave up on it already)
     if (nullcall_tick()) { g.sess.abort(kNullCallEnd); send_failure_cancel(); end_with(std::string("Match ended: ") + kNullCallEnd); return; }
+    loader_iteration_begin();   // FIX (test16 review): one loader-wait budget for this iteration
     if (loader_wait_on() && !g.bench) loader_wait();   // STRUCTURAL (test13; on by default since test16): the saves / restores of this iteration see the loader idle
     const int64_t hz_s0 = hz.armed ? qpc_now() : 0;   // DIAGNOSTIC (per-hitch line): the session part (GekkoNet update, the save or restore it calls, the time-sync stretch)
     const uint64_t u0 = g.glue->updates();
@@ -4078,6 +4100,15 @@ extern "C" void jsp_net_game_install(void)
                                               jfi::switch_text(fm, wake, cpt).c_str(), net_build, folded);
         net_build = folded;
     }
+    // FIX (test16 review, should-fix c): the loader barrier and the snapshot site rule's idle-site wait, folded the same way (jrg::fold_guard_build; defaults: unchanged).
+    // JSP_SNAPSHOT_SITE_IDLE is read as jsp_snapshot.cpp reads it (the environment).
+    {
+        const char* si = std::getenv("JSP_SNAPSHOT_SITE_IDLE"); const bool site_idle = !(si && si[0] == '0'); const bool ld = loader_wait_on();
+        const uint32_t folded = jrg::fold_guard_build(net_build, ld, site_idle);
+        if (folded != net_build) std::fprintf(stderr, "[net] rollback guard switches not at their defaults (JSP_NET_LOADER_WAIT=%d JSP_SNAPSHOT_SITE_IDLE=%d): build word %08x -> %08x (the other PCs need the same values)\n",
+                                              ld ? 1 : 0, site_idle ? 1 : 0, net_build, folded);
+        net_build = folded;
+    }
     g_net_build = net_build;
     jsp_sound_preload_install();   // FIX (test8 sound-barrier hitches): before the guest opens the sound archive; the barrier (fs_wait) is unchanged
     {   // ENHANCEMENT (rollback bench): no socket, no handshake; armed at once, the first fight tick starts the local stress session (start_bench)
@@ -4281,6 +4312,7 @@ extern "C" int jsp_pick_pressing(void)
 // for the first datagrams to leave the socket. A fight in progress is left to the session's own disconnect. JSP_PICK_QUIT_TELL=0: as before (nothing).
 extern "C" void jsp_net_quitting(void)
 {
+    g_net_quit.store(true);   // FIX (test16 review): the loader barrier stops waiting (any phase)
     if (!g_installed || g.bench || !pick_on() || !pick_quit_tell_on()) return;
     bool told = false; int n = 2;
     {
