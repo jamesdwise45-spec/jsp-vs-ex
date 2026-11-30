@@ -131,6 +131,10 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "PACE", "video: presentation only (toolkit 8031, when Present is called; the flip/vblank ticks are untouched)" },
     { "PRESENT_TEAR", "video: presentation only (toolkit 7940, tearing-allowed present)" },
     { "WAITABLE_SC", "video: presentation only (toolkit 7940, frame-latency waitable swap chain)" },
+    // anchor gfx-stutter 8041-8049
+    { "STUTTER_CSV", "video: diagnostic (toolkit 8041, per-batch timing CSV; host timers and a log file only)" },
+    // anchor gfx-refresh 8051-8059
+    // anchor gfx-atmos 8061-8069
     // anchor gfx-autores (port/launcher settings)
     // anchor t16-menuauto
     { "JSP_MENU_AUTO", "menu only: the port's after-match menu presses on this PC (jsp_menu_auto.h; no peer reads it, the rollback agreement is the same by hand)" },

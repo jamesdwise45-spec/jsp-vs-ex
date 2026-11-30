@@ -208,3 +208,7 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8029 | anchor | end of the gfx-fx range 8021-8029: its rows go above this line |  |  |  | - |
 | 8031 | fix | Patch 8031 (experiment, present path): PACE_LOG=1 measures present pacing and input-to-present delay; PACE=1 puts each 30 Hz present just before a display vblank. Both off by default. | rsx_d3d12_backend.c, cellGcmSys.c, cellPad.c | rf_batch_reset, rf_detach, gcm_rsx_process_fifo_unlocked, gcm_flip_request, ps3_pad_peek_record | PACE_LOG, PACE, PACE_GUARD_MS, PACE_MAX_MS ... | J-Stars |
 | 8039 | anchor | end of the gfx-pace range 8031-8039: its rows go above this line |  |  |  | - |
+| 8041 | fix | Patch 8041 (diagnostic, after 8005): STUTTER_CSV=<file>, one row per presented batch with where its time went (off by default). | rsx_d3d12_backend.c, cellGcmSys.c | perf_now, init_d3d12, psow_worker, sc_pipeline_warm, sc_pipeline_hz_impl, fp_async_on ... | PERF, STUTTER_CSV, HITCH | J-Stars |
+| 8049 | anchor | end of the gfx-stutter range 8041-8049: its rows go above this line |  |  |  | - |
+| 8059 | anchor | end of the gfx-refresh range 8051-8059: its rows go above this line |  |  |  | - |
+| 8069 | anchor | end of the gfx-atmos range 8061-8069: its rows go above this line |  |  |  | - |
