@@ -24,6 +24,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX   // windows.h's min / max macros break std::min / std::max (VS LLVM clang)
+#endif
 #include <windows.h>
 #endif
 
@@ -146,7 +149,7 @@ std::vector<Pad> pad_from_action_words(const std::vector<Pad>& pad, const std::v
     const int64_t n = (int64_t)pad.size(); int64_t best = -1; int shift = 0;
     for (int sh : shifts) {
         int64_t agree = 0;
-        for (int64_t t = std::max<int64_t>(0, -sh); t < n - std::max(0, sh); t++)
+        for (int64_t t = (std::max<int64_t>)(0, -sh); t < n - (std::max)(0, sh); t++)
             if (aw[t + sh] >= 0 && (aw[t + sh] & STICK_BITS) == stick_bits(pad[t].lx, pad[t].ly)) agree++;
         if (agree > best) { best = agree; shift = sh; }
     }
@@ -291,7 +294,7 @@ bool read_rec(const std::string& path, Rec* r, std::string* why)
     for (int64_t t = 1; t < r->n; t++)
         for (const Fighter& F : r->f)
             if (F.x[t] != F.x[t - 1] || F.z[t] != F.z[t - 1] || F.act[t] != F.act[t - 1] || F.hp[t] != F.hp[t - 1]) { last = t; break; }
-    const int64_t cut = std::min(r->n, last + 30);
+    const int64_t cut = (std::min)(r->n, last + 30);
     r->trimmed = r->n - cut;
     if (r->trimmed > 0) {
         r->n = cut; r->pad.resize(cut); r->vg.resize(cut);
@@ -428,14 +431,14 @@ Chunk chunk_norm(const Chunk& steps, int64_t cap = MAX_TICKS)
         s.b &= FIGHT_BUTTONS;
         if (s.d == 0) s.m = 0;
         if (s.m == 0) s.d = 0;
-        s.n = std::max<int64_t>(1, std::min<int64_t>(MAX_TICKS, s.n));
+        s.n = (std::max<int64_t>)(1, (std::min<int64_t>)(MAX_TICKS, s.n));
         if (!out.empty() && out.back().b == s.b && out.back().d == s.d && out.back().m == s.m && out.back().n + s.n <= MAX_TICKS) out.back().n += s.n;
         else out.push_back(s);
     }
     int64_t tot = 0; Chunk res;
     for (size_t i = 0; i < out.size() && i < (size_t)MAX_STEPS; i++) {
         if (tot >= cap) break;
-        const int64_t n = std::min(out[i].n, cap - tot);
+        const int64_t n = (std::min)(out[i].n, cap - tot);
         res.push_back(Step{ out[i].b, out[i].d, out[i].m, n }); tot += n;
     }
     return res;
@@ -461,7 +464,7 @@ Dec strings(const Dec& dec, int64_t gap = STRING_GAP, int64_t cap = STRING_TICKS
             Chunk keep; int64_t tot = 0;
             for (const Step& st : steps) {
                 if (tot >= t2 - t) break;
-                const int64_t n = std::min(st.n, t2 - t - tot); keep.push_back(Step{ st.b, st.d, st.m, n }); tot += n;
+                const int64_t n = (std::min)(st.n, t2 - t - tot); keep.push_back(Step{ st.b, st.d, st.m, n }); tot += n;
             }
             if (tot < t2 - t) keep.push_back(Step{ 0, 0, 0, t2 - t - tot });
             keep.insert(keep.end(), c2.begin(), c2.end());
@@ -491,7 +494,7 @@ Dec pad_decisions(const Rec& rec)
     cuts.push_back(rec.n);
     Dec out;
     for (size_t i = 0; i + 1 < cuts.size(); i++) {
-        const int64_t t = cuts[i], t2 = std::min(cuts[i + 1], cuts[i] + MAX_TICKS);
+        const int64_t t = cuts[i], t2 = (std::min)(cuts[i + 1], cuts[i] + MAX_TICKS);
         Chunk steps;
         for (int64_t u = t; u < t2; u++) { const auto a = norm(u); steps.push_back(Step{ a[0], a[1] ? (int)a[1] : 0, (int)a[2], 1 }); }
         out.push_back({ t, chunk_norm(steps) });
@@ -561,7 +564,7 @@ Eval evaluate(const Table tabs[4], const std::vector<DecRow>& rd, const std::vec
     const double n = (double)e.n;
     for (int i = 0; i < 4; i++) e.cov[i] = cov[i] / n;
     e.any = anyc / n;
-    const double a = (double)std::max<int64_t>(1, anyc);
+    const double a = (double)(std::max<int64_t>)(1, anyc);
     e.top1 = top1 / a; e.top3 = top3 / a; e.cls1 = cls1 / a;
     return e;
 }
@@ -650,7 +653,7 @@ BuildResult build_files(const std::vector<std::string>& files, int character, co
             for (auto& d : dec) rows.push_back(Row{ (int)ri, k, d.first, d.second });
             if (rec.opp_side) opp_side_dec += (int64_t)dec.size();
             bool vh = false;
-            for (int j = 0; j < std::min(4, (int)rec.slots.size()); j++) vh |= rec.slots[j][1] == 0 && rec.team(j) != rec.team(k);
+            for (int j = 0; j < (std::min)(4, (int)rec.slots.size()); j++) vh |= rec.slots[j][1] == 0 && rec.team(j) != rec.team(k);
             if (vh) vs_human.insert((int)ri);
             std::vector<int64_t> dt; for (auto& d : dec) dt.push_back(d.first);
             const auto rs = reaction_samples(rec, k, mm, dt); reac.insert(reac.end(), rs.begin(), rs.end());
@@ -666,7 +669,7 @@ BuildResult build_files(const std::vector<std::string>& files, int character, co
     std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ri != b.ri ? a.ri < b.ri : a.k != b.k ? a.k < b.k : a.t < b.t; });
     std::vector<DecRow> rd; std::map<std::pair<int, int>, int> prev_by;
     for (const Row& r : rows) {
-        const Rec& rec = recs[r.ri]; const int64_t tt = std::max<int64_t>(0, r.t - 1);
+        const Rec& rec = recs[r.ri]; const int64_t tt = (std::max<int64_t>)(0, r.t - 1);
         const int j = rec.opponent(r.k, tt);
         const Obs me = rec.obs(r.k, tt), op = j >= 0 ? rec.obs(j, tt) : Obs{ 0, 0, 0, 0, 0, 0, 0, -1 };
         const int64_t tm = rec.team(r.k);
@@ -695,7 +698,7 @@ BuildResult build_files(const std::vector<std::string>& files, int character, co
     if (have_ev) ev = evaluate(tabs, rd, held, keep);
     if (o.eval && have_ev) build_tables(rd, all, tabs);
     int64_t hist[32] = {};
-    for (int64_t d : reac) hist[std::min<int64_t>(31, d)]++;
+    for (int64_t d : reac) hist[(std::min<int64_t>)(31, d)]++;
     if (reac.empty()) hist[6] = 1;
     int64_t st[16] = {};
     if (have_ev) {
@@ -708,11 +711,11 @@ BuildResult build_files(const std::vector<std::string>& files, int character, co
     if (o.ngram) {
         std::map<std::pair<int64_t, int64_t>, Counter<int64_t>> m; std::map<std::pair<int, int>, int64_t> lastact;
         for (const DecRow& r : rd) {
-            const Rec& rec = recs[r.ri]; const int j = rec.opponent(r.k, std::max<int64_t>(0, r.t - 1));
+            const Rec& rec = recs[r.ri]; const int j = rec.opponent(r.k, (std::max<int64_t>)(0, r.t - 1));
             int64_t hit = 0;
             if (j >= 0) {
                 const Fighter& F = rec.f[j];
-                const int64_t t0 = std::max<int64_t>(0, r.t - NGRAM_HIT_WINDOW), t1 = std::min<int64_t>((int64_t)F.hp.size() - 1, r.t);
+                const int64_t t0 = (std::max<int64_t>)(0, r.t - NGRAM_HIT_WINDOW), t1 = (std::min<int64_t>)((int64_t)F.hp.size() - 1, r.t);
                 hit = (t1 > t0 && F.ok[t0] && F.ok[t1] && F.hp[t1] < F.hp[t0]) ? 1 : 0;
                 if (rec.has_combo && r.t > 0 && rec.combo[r.t - 1] > 0) hit = 1;
             }
@@ -724,7 +727,7 @@ BuildResult build_files(const std::vector<std::string>& files, int character, co
         }
         for (auto& [key, c] : m) {
             if (key.second != 1 || c.total() < NGRAM_MIN) continue;
-            for (auto& p : c.items) ngram.push_back({ key.first, p.first, std::min<int64_t>(65535, p.second) });
+            for (auto& p : c.items) ngram.push_back({ key.first, p.first, (std::min<int64_t>)(65535, p.second) });
         }
         std::sort(ngram.begin(), ngram.end());
     }
@@ -750,13 +753,13 @@ BuildResult build_files(const std::vector<std::string>& files, int character, co
         std::sort(ks.begin(), ks.end());
         for (uint64_t key : ks) {
             const Counter<int>& c = tabs[lv].at(key); const auto top = c.most_common(16);
-            keyb[lv].u64(key); keyb[lv].u32(nchoi); keyb[lv].u16(top.size()); keyb[lv].u16(std::min<int64_t>(65535, c.total()));
-            for (auto& p : top) { choi.u16(p.first); choi.u16(std::min<int64_t>(65535, p.second)); nchoi++; }
+            keyb[lv].u64(key); keyb[lv].u32(nchoi); keyb[lv].u16(top.size()); keyb[lv].u16((std::min<int64_t>)(65535, c.total()));
+            for (auto& p : top) { choi.u16(p.first); choi.u16((std::min<int64_t>)(65535, p.second)); nchoi++; }
         }
     }
-    Buf reacb; for (int64_t h : hist) reacb.u16(std::min<int64_t>(65535, h));
+    Buf reacb; for (int64_t h : hist) reacb.u16((std::min<int64_t>)(65535, h));
     Buf levl; for (const LevelRow& l : LEVELS) { levl.u16(pyround(l.temp * 100)); levl.u8(l.delay_add); levl.u8(l.delay_mode); levl.u16(l.mistakes); levl.u8(l.punish); levl.u8(0); }
-    Buf stat; for (int64_t v : st) stat.u16(std::max<int64_t>(0, std::min<int64_t>(65535, v)));
+    Buf stat; for (int64_t v : st) stat.u16((std::max<int64_t>)(0, (std::min<int64_t>)(65535, v)));
     Buf ngrm; for (auto& g : ngram) { ngrm.u16(g[0]); ngrm.u16(g[1]); ngrm.u16(g[2]); ngrm.u16(0); }
     // header flags, created time
     const int hflags = (o.house ? 1 : 0) | (o.share ? 2 : 0) | (o.credit ? 4 : 0);
@@ -778,11 +781,11 @@ BuildResult build_files(const std::vector<std::string>& files, int character, co
         if (o.ghost_version < 1 || o.ghost_version > 65535) return fail("idnt: the ghost version is 1..65535");
         if ((o.ghost_version == 1) != pz) return fail("idnt: version 1 has no parent; a later version must name its parent body SHA-256");
         const int flags = (o.in_game ? I_IN_GAME : I_OWNER_TOOL) | (opp_side_dec ? I_OPPONENT_SIDE : 0);
-        const int64_t mix = pyround(255.0 * (double)vs_human.size() / (double)std::max<size_t>(1, recs.size()));
-        const int64_t day = std::max<int64_t>(0, std::min<int64_t>(65535, floordiv(created - DAY0, 86400)));
+        const int64_t mix = pyround(255.0 * (double)vs_human.size() / (double)(std::max<size_t>)(1, recs.size()));
+        const int64_t day = (std::max<int64_t>)(0, (std::min<int64_t>)(65535, floordiv(created - DAY0, 86400)));
         idnt.u16(1); idnt.u16(o.ghost_version); idnt.bytes(gid, 16); idnt.bytes(parent, 32); idnt.bytes(cre, 8);
         idnt.u16(o.avatar_char < 0 ? character : o.avatar_char); idnt.u16(o.avatar_costume); idnt.u8(flags & 0x1F);
-        idnt.u8(std::max<int64_t>(0, std::min<int64_t>(255, mix))); idnt.u16(day);
+        idnt.u8((std::max<int64_t>)(0, (std::min<int64_t>)(255, mix))); idnt.u16(day);
         idnt.zeros(96 - idnt.d.size());
     }
     std::vector<std::pair<std::string, const Buf*>> secs = { { "BAND", &band }, { "MOVE", &move }, { "ACTN", &actn }, { "KEY0", &keyb[0] }, { "KEY1", &keyb[1] },
