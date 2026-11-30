@@ -482,7 +482,8 @@ extern "C" void jsp_gt_icall(uint32_t target, const uint64_t* gpr)
         if (plausible(o) && vm_read32(o) == 0x00875198u) {
             const int n = g_nhealth.load();
             bool have = false; for (int i = 0; i < n && i < 8; i++) if (g_health[i] == o) have = true;
-            if (!have) { const int k = n < 8 ? n : 0; g_health[k] = o; g_nhealth.store(k + 1); }   // full: start the list again (a restart's new objects)
+            if (!have) { const int k = n < 8 ? n : 0; g_health[k] = o; g_nhealth.store(k + 1);
+                         static unsigned said = 0; if (said++ < 4) { std::printf("[ghostgt] TEST JSP_GT_TEST_LOWHP: health object %08X (hp %d of %d)\n", o, (int)vm_read32(o + 0x90), (int)vm_read32(o + 0x98)); std::fflush(stdout); } }   // full: start the list again (a restart's new objects)
         }
         return;
     }
