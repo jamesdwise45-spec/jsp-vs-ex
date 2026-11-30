@@ -6,6 +6,8 @@
 //   ghost_gt_test <synth.jghost>
 #include <cstring>
 #include "../port/jsp/jsp_ghost_gt.h"
+#include "../port/jsp/jsp_ghost_drill.h"   // lane 4: from_advice / place_kind (the glue's advice drills)
+#include "../port/jsp/jsp_ghost_stats.h"   // lane 1: the per-match counts the glue feeds beside MatchLog
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -239,7 +241,7 @@ int main(int argc, char** argv)
         CHECK(q.rows.size() == 2 && q.find("synth test", 39, 2) && q.find("synth test", 39, 2)->best == 2);
         CHECK(q.other.size() >= 2 && q.text().find("garbage line") != std::string::npos);   // unknown lines are kept
         CHECK(Progress::parse(q.text()).rows.size() == 2);
-        CHECK(vs_value(nullptr) == "No matches yet" && vs_value(r).find("3 - 1") == 0);
+        // (no vs_value: the owner 2026-11-30 wants no win / loss shown; the counts stay in ghost_progress.txt)
         Progress big; for (int i = 0; i < 600; i++) big.add("a" + std::to_string(i), 1, 1, 1);
         CHECK(big.rows.size() == kMaxProgress);
         Confirm c;
@@ -362,6 +364,37 @@ int main(int argc, char** argv)
         CHECK(on.press(-1) && !on.on());                                                     // one press off
         on.press(1); on.forget_ask(); CHECK(!on.on());                                      // the menu closed: not agreed
         CHECK(std::string(kOnlineConsentHelp).find("never uploaded") != std::string::npos && std::string(kOnlineConsentHelp).find("opponent") != std::string::npos && ascii(kOnlineConsentHelp) && ascii(kOnlineHelp));
+    }
+    // lane 4 (ghost creative control glue, feat_ghost_training.cpp): the per-match counts ride the after-match panel's own feed, so they
+    // must see the same damage and hit runs as jgt::MatchLog; an advice drill on the panel's worst spot is placed as gt0's Practice this
+    {
+        MatchLog lg; jgs::MatchStats ms;
+        uint32_t seed = 99; auto rnd = [&seed]() { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7FFF; };
+        int32_t hp = 10000, ghp = 10000;
+        for (int t = 0; t < 6000; t++) {
+            uint8_t f[jgh::kFeats]; for (int i = 0; i < jgh::kFeats; i++) f[i] = jgh::kU;
+            f[jgh::fD] = uint8_t(rnd() % 6); const int pc = int(rnd() % 8), gc = int(rnd() % 8); f[jgh::fO] = uint8_t(pc);
+            if (rnd() % 40 == 0) hp -= int32_t(20 + rnd() % 200);
+            if (rnd() % 50 == 0) ghp -= int32_t(20 + rnd() % 200);
+            if (hp < 1) hp = 10000;   // a refill (practice): neither feed counts it as a hit
+            lg.tick(f, nullptr, hp);
+            jgs::Tick k; std::memcpy(k.f, f, sizeof k.f); k.player_cls = pc; k.ghost_cls = gc;
+            k.player_hp = hp; k.player_hp_max = 10000; k.ghost_hp = ghp; k.ghost_hp_max = 10000;
+            ms.tick(k);
+        }
+        ms.finish();
+        const Report r = lg.report();
+        CHECK(r.have && ms.dmg_taken == r.damage);
+        CHECK(r.band >= 0 && ms.dmg_taken_spot[r.band][r.doing & 15] == r.spot_damage);
+        const Drill d = drill_of(r);
+        jga::Advice a{}; a.ev = jga::Evidence{ "spot", 0, 0, 0, 0, 0, 0, "", "" }; a.act = jga::kActDrill;
+        a.drill_band = r.band; a.drill_doing = r.doing; a.drill_goal = jga::kGoalNoHit;
+        const jgd::DrillSpec s = jgd::from_advice(a, 39);
+        CHECK(d.ok && jgd::place_kind(s.band) == d.place && jgd::d3_of_band(s.band) == r.band);
+        CHECK(ascii(jgd::words(s)) && jgd::words(s).size() <= 90 && jgd::name_ok(s.name));
+        for (int b = 0; b < 3; b++) { Report x; x.have = true; x.band = b; x.doing = jgh::kLight; x.spot_damage = 1; x.damage = 1;
+            jga::Advice y = a; y.drill_band = b; CHECK(jgd::place_kind(jgd::from_advice(y, 39).band) == drill_of(x).place); }
+        std::printf("lane 4: stats feed = MatchLog (%u damage taken, worst spot %s), advice drill placed as Practice this\n", r.damage, lost_value(r).c_str());
     }
     std::printf("ghost_gt_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
