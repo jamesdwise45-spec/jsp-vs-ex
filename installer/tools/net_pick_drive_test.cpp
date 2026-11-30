@@ -513,6 +513,10 @@ static void test_leave_gate()
     CHECK(!jspm4::leave_wait_applies(4, Act::LeaveClose, jspg::R_LINK_LOST) && !jspm4::leave_wait_applies(4, Act::Lost, jspg::R_NONE));
     CHECK(!jspm4::leave_wait_applies(4, Act::LeaveGiveUp, jspg::R_SELF) && !jspm4::leave_wait_applies(4, Act::LeaveGiveUp, jspg::R_IDLE));
     CHECK(jspm4::leave_wait_applies(3, Act::Froze, jspg::R_NONE) && !jspm4::leave_wait_applies(2, Act::Froze, jspg::R_NONE));   // REVIEW-MENU4 2: Froze holds like PeerFroze
+    // FIX (test15 field): this PC's own Leave gives the room up only with 3-4 players; with 2 the room is paired again (no delay 2 vs 2 fallback)
+    CHECK(!jspm4::leave_gives_room_up(2, Act::LeaveGiveUp) && !jspm4::leave_gives_room_up(2, Act::LeaveClose) && !jspm4::leave_gives_room_up(2, Act::Froze));
+    CHECK(jspm4::leave_gives_room_up(3, Act::LeaveGiveUp) && jspm4::leave_gives_room_up(4, Act::LeaveGiveUp));
+    CHECK(!jspm4::leave_gives_room_up(4, Act::LeaveClose) && !jspm4::leave_gives_room_up(4, Act::PeerFroze) && !jspm4::leave_gives_room_up(4, Act::Lost));
     jspm4::LeaveWait w;
     CHECK(jspm4::leave_gate(w, 55, 4, 0) == jspm4::Gate::None);   // nothing to wait for
     w = jspm4::leave_wait(55, 4, 1000);

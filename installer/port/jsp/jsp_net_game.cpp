@@ -3904,7 +3904,10 @@ void pick_frame()
         if (g_nat.link) {
             const uint64_t room = g_nat.room;
             native_close(self ? "post-game: this player left" : "post-game: the round ended without this link");
-            if (self) g_nat.given_up = room;
+            // FIX (test15 field): with 2 players this PC's own Leave no longer gives the room up (jspm4::leave_gives_room_up): the room is paired again
+            // (fresh tries: this link worked), so a fight that still starts in it is rollback with the 1 vs 1 agreement, never the delay 2 vs 2
+            if (jspm4::leave_gives_room_up(nplayers, act)) g_nat.given_up = room;
+            else if (nplayers <= 2) { g_nat.tries = 0; log("native room", "post-game leave: the room is paired again while this game is still in it (rollback and 1 vs 1 stay)"); }
             // ENHANCEMENT (test13, 3-4 players): another player chose to go (or its game froze / its window closed): the room goes on for the others, and the
             // link is planned again for them once the leaver is out of the room (native_poll, jspm4::leave_gate; at most jspm4::kLeaveWaitMs)
             else if (jspm4::leave_wait_applies(nplayers, act, pg_reason)) {
