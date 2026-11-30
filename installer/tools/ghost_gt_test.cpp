@@ -4,6 +4,7 @@
 // installed, no "L0..L3" words, "Record my fights" off by default with its consent step), the ghost list, and "What would they do here?"
 // against the policy's own key. Uses the builder's synthetic ghost (ghost_build.py synth). No game, no GPU.
 //   ghost_gt_test <synth.jghost>
+#include <cstring>
 #include "../port/jsp/jsp_ghost_gt.h"
 #include <cstdio>
 #include <fstream>
@@ -185,6 +186,33 @@ int main(int argc, char** argv)
         CHECK(!c.press(2) && !c.press(1) && !c.asked());               // anything else: the ask is gone
         c.press(2); c.forget(); CHECK(!c.asked());
         CHECK(delete_value(0, false) == "None on this PC" && delete_value(1, false) == "1 recording" && delete_value(14, true) == "Delete 14? Cross");
+    }
+    // ---- GT1: style tags, the explainer, the first-time flow's box nudge, the "Fight <alias>" label
+    {
+        const std::vector<uint8_t> d = slurp(argv[1]);
+        jgh::Ghost g; std::string why; CHECK(jgh::load(d.data(), d.size(), &g, &why));
+        const std::vector<std::string> t = style_tags(g);
+        CHECK(!t.empty() && t.size() <= 2);
+        if (g.matches < kLearnMatches) CHECK(t.size() == 1 && t[0].rfind("Learning (", 0) == 0);
+        jgh::Ghost g2 = g; g2.matches = 50;
+        const std::vector<std::string> t2 = style_tags(g2);
+        static const char* known[] = { "Rushdown", "Zoner", "Defensive", "Aerial", "Combo", "Wild", "All-round" };
+        CHECK(!t2.empty() && t2.size() <= 2);
+        for (const std::string& x : t2) { bool k = false; for (const char* n : known) k |= x == n; CHECK(k); }
+        CHECK(style_counts(g2).total > 0 && style_counts(g2).keys > 0);
+        CHECK(style_tags(g2) == t2);                                         // the same tables, the same tags
+        Entry e; CHECK(entry_of("x.jghost", d.data(), d.size(), 39, &e, &why) && e.tags == t);   // the list carries them
+        CHECK(tags_text({}).empty() && tags_text({ "A", "B" }) == "A, B");
+        Progress p; CHECK(!explainer_seen(p));
+        mark_explainer_seen(&p); mark_explainer_seen(&p); CHECK(explainer_seen(p) && p.other.size() == 1);
+        CHECK(explainer_seen(Progress::parse(p.text())));                   // kept in ghost_progress.txt
+        for (const char* l : kExplain) CHECK(ascii(l) && std::strlen(l) < 90);
+        int ups = 0; for (int i = 0; i < 40; i++) if (box_nudge(i)) { ups++; CHECK(box_nudge(i) == 0x0010); }
+        CHECK(ups == 2 && !box_nudge(0) && !box_nudge(1));                  // one Up, held two polls, then nothing
+        CHECK(fight_label("synth test", 2) == std::string("Fight synth test (") + level_name(2) + ")");
+        CHECK(fight_label("a very long alias name", 1).find("a very long ") != std::string::npos && fight_label("a very long alias name", 1).find("alias") == std::string::npos);
+        Panel pn; CHECK(!pn.match && pn.level == kDefaultLevel && !pn.have_vs);
+        std::printf("style tags of the synth ghost: %s (as if from 50 matches: %s)\n", tags_text(t).c_str(), tags_text(t2).c_str());
     }
     std::printf("ghost_gt_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

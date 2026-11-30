@@ -89,14 +89,16 @@ private:
     TrainState saved_;
 };
 
+inline std::vector<std::string> style_tags(const jgh::Ghost& g);   // below (GT1)
 // ---- the ghost list --------------------------------------------------------------------------------------------------------------------
-struct Entry { std::string path, alias; int character = -1, level = 4; uint32_t matches = 0; bool house = false; };
+struct Entry { std::string path, alias; int character = -1, level = 4; uint32_t matches = 0; bool house = false; std::vector<std::string> tags; };
 // From a file's bytes: a valid ghost of this game (jgh::load, the whole file checked) of the character `ch` (< 0: any). false + why.
 inline bool entry_of(const std::string& path, const uint8_t* d, size_t n, int ch, Entry* e, std::string* why)
 {
     jgh::Ghost g;
     if (!jgh::load(d, n, &g, why, jgh::kGameplayId, ch)) return false;
     e->path = path; e->alias = g.alias; e->character = g.character; e->level = g.level; e->matches = g.matches; e->house = (g.flags & 1) != 0;
+    e->tags = style_tags(g);
     return true;
 }
 // sorted: player ghosts first, then by alias, then path (a stable order for the menu)
@@ -331,7 +333,7 @@ enum Kind { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
 inline std::vector<int> rows_for(bool match)
 {
     if (match) return { G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, G_VS };
-    return { G_GHOST, G_LEVEL, G_VS, G_START, G_RECORD, G_DELETE };
+    return { G_START, G_GHOST, G_LEVEL, G_VS, G_RECORD, G_DELETE };   // the first row starts a match: Start, Down, Cross, Cross, Up, Cross
 }
 inline int cat_of(int id, bool match = true)
 {
@@ -368,7 +370,7 @@ inline const char* row_help(int id)
     switch (id) {
     case G_GHOST: return "The installed ghosts of the opponent's fighter (the ghosts folder beside the game).";
     case G_LEVEL: return "Easy, Normal, Hard or Full.";
-    case G_START: return "Restarts this fight as a standard match: real KOs, a timer, no refill, practice settings off.";
+    case G_START: return "A ghost fights like a real player: it learned from their matches. Cross: a real match against it (KOs, timer).";
     case G_RECORD: return kRecordHelp;
     case G_BACK: return "Restarts this fight with the practice rules and your settings as they were.";
     case G_SURE: return "How much of the ghost's play this answer comes from.";
@@ -444,6 +446,95 @@ inline std::string vs_value(const Progress::Row* r)
     char b[64]; std::snprintf(b, sizeof b, "%u - %u, best run %u", r->wins, r->losses, r->best);
     return b;
 }
+
+// ---- GT1: style tags, worked out from the ghost's own tables when it loads (GHOST_SMART_PLAN.md 4.3; no file format change) -------------
+// Counts every choice of the most exact table (L0, else L1; distance band = nibble 0 of the key) by its chunk's class, direction and presses. Up to two
+// tags, the strongest first; a ghost from under kLearnMatches matches says "Learning (N matches)" instead.
+inline constexpr uint32_t kLearnMatches = 10;
+struct StyleCounts { double total = 0, closemid = 0, toward = 0, away = 0, far = 0, far_special = 0, guard = 0, air = 0, presses = 0; uint32_t keys = 0, flat_keys = 0; };
+inline StyleCounts style_counts(const jgh::Ghost& g)
+{
+    StyleCounts c;
+    const int lv = !g.keys[0].empty() ? 0 : 1;   // the most exact table with the full distance band (a small ghost has no L0 rows)
+    for (const jgh::KeyEnt& e : g.keys[lv]) {
+        const uint8_t dband = uint8_t(e.key & 0xF);
+        uint32_t sum = 0, top = 0;
+        for (unsigned j = 0; j < e.n; j++) {
+            const jgh::Choice& ch = g.choi[e.first + j];
+            if (ch.action >= g.act.size()) continue;
+            const jgh::Action& a = g.act[ch.action];
+            const double w = ch.count;
+            sum += ch.count; if (ch.count > top) top = ch.count;
+            c.total += w;
+            if (dband <= 2) c.closemid += w;
+            if (dband >= 4 && dband != jgh::kU) { c.far += w; if (a.cls == jgh::kSpecial) c.far_special += w; }
+            const uint8_t dir = main_dir(a);
+            if (dir == 1 || dir == 2 || dir == 8) c.toward += w; else if (dir >= 4 && dir <= 6) c.away += w;
+            if (a.cls == jgh::kGuard) c.guard += w;
+            if (a.cls == jgh::kAir) c.air += w;
+            int pr = 0; uint16_t prev = 0;
+            for (int i = 0; i < a.steps && i < jgh::kMaxSteps; i++) { if (a.s[i].buttons & ~prev) pr++; prev = a.s[i].buttons; }
+            c.presses += w * pr;
+        }
+        if (sum) { c.keys++; if (top * 10 <= sum * 3) c.flat_keys++; }
+    }
+    return c;
+}
+inline std::vector<std::string> style_tags(const jgh::Ghost& g)
+{
+    std::vector<std::string> out;
+    if (g.matches < kLearnMatches) { char b[40]; std::snprintf(b, sizeof b, "Learning (%u matches)", g.matches); out.push_back(b); return out; }
+    const StyleCounts c = style_counts(g);
+    if (c.total <= 0) return out;
+    struct T { const char* name; double margin; };
+    std::vector<T> t;   // margin = how far over its line (a share), so the strongest comes first
+    if (c.closemid / c.total > 0.55 && c.toward > 1.5 * c.away) t.push_back({ "Rushdown", c.closemid / c.total - 0.55 });
+    if (c.far > 0 && c.far_special / c.far > 0.35) t.push_back({ "Zoner", c.far_special / c.far - 0.35 });
+    if (c.guard / c.total > 0.20) t.push_back({ "Defensive", c.guard / c.total - 0.20 });
+    if (c.air / c.total > 0.15) t.push_back({ "Aerial", c.air / c.total - 0.15 });
+    if (c.presses / c.total > 3.0) t.push_back({ "Combo", (c.presses / c.total - 3.0) / 3.0 });
+    if (c.keys && double(c.flat_keys) / c.keys > 0.5) t.push_back({ "Wild", double(c.flat_keys) / c.keys - 0.5 });
+    std::stable_sort(t.begin(), t.end(), [](const T& a, const T& b) { return a.margin > b.margin; });
+    for (size_t i = 0; i < t.size() && i < 2; i++) out.push_back(t[i].name);
+    if (out.empty()) out.push_back("All-round");
+    return out;
+}
+inline std::string tags_text(const std::vector<std::string>& v) { std::string s; for (const std::string& x : v) { if (!s.empty()) s += ", "; s += x; } return s; }
+
+// ---- GT1: the one-card explainer (GHOST_SMART_PLAN.md 4.2): shown the first time the Ghost category is opened, then on its Help row --------
+inline constexpr const char* kExplain[3] = {
+    "A ghost plays like a real player. It learned from their recorded fights.",
+    "It reacts like a person: it can be late, it has habits, and it learns what you punish.",
+    "Ghosts run offline only. Nothing is uploaded." };
+inline constexpr const char* kExplainSeen = "# explainer seen";   // a line in ghost_progress.txt (kept by Progress as an "other" line)
+inline bool explainer_seen(const Progress& p)
+{
+    for (std::string l : p.other) { while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back(); if (l == kExplainSeen) return true; }
+    return false;
+}
+inline void mark_explainer_seen(Progress* p) { if (!explainer_seen(*p)) p->other.push_back(kExplainSeen); }
+
+// ---- GT1: the first-time flow (GHOST_SMART_PLAN.md 4.1): Start, then Cross on Ghost (the menu opens on it the first time), Cross on
+// "Fight <alias> (Normal)", Cross on the game's Restart box: GT0 moves that box's cursor from No to Yes once for a ghost request ---------
+inline std::string fight_label(const std::string& alias, int level)
+{
+    std::string a = alias.substr(0, 12);
+    return "Fight " + a + " (" + level_name(level) + ")";
+}
+// polls of the game's box seen so far -> the button to add this poll (0x0010 Up once, on the 3rd and 4th poll the box is up)
+inline uint16_t box_nudge(int polls_seen) { return (polls_seen == 3 || polls_seen == 4) ? uint16_t(0x0010) : uint16_t(0); }
+
+// ---- GT1: the ghost screens' data in one place, for the menu painter (lane menu-a) ----------------------------------------------------------
+struct Panel {
+    bool match = false;             // a ghost match is on
+    std::string alias; int level = kDefaultLevel; uint32_t matches = 0; bool house = false;
+    std::vector<std::string> tags;  // style tags (or "Learning (N matches)")
+    Think think;                    // "What would they do here?" now
+    jgh::Stats stats;               // this match's numbers
+    bool have_vs = false; Progress::Row vs;   // your record against this ghost at this level
+    bool explainer_due = false;     // show the one-card explainer now (first time)
+    std::string fight_label;        // "Fight <alias> (Normal)"
+};
 
 // ---- GT1: a two-press confirm (Delete my recordings): the first Cross asks, a second Cross does it; anything else forgets the ask -------
 class Confirm {
