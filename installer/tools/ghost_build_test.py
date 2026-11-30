@@ -127,6 +127,16 @@ else:
 # "# side opponent": the online peer's recording
 ps = os.path.join(d, "rs.csv"); open(ps, "w").write(rec_text(True).replace("# player 2 Bob\n", "# player 2 Bob\n# online 1\n# side opponent\n"))
 check(gb.Rec(ps).opp_side and not gb.Rec(p2).opp_side, "the opponent-side marker is read")
+# the sequence layer: only right after my hit, only from the (prev, hit) context with 3+ samples, beta 2, never a new move
+from collections import Counter as _C
+ng = {(5, 1): _C({7: 3, 8: 1}), (5, 0): _C({9: 10}), (5, 2): _C({7: 3, 8: 1, 9: 10}), (6, 1): _C({7: 2})}
+cnt = _C({7: 2, 8: 2, 9: 2})
+check(gb.ngram_weights(cnt, ng, 5, 1, 2.0, "hit") == {7: 2 * 16.0, 8: 2 * 4.0, 9: 2.0}, "n-gram: after a hit, (1 + n)^2 on the key's own choices")
+check(gb.ngram_weights(cnt, ng, 5, 0, 2.0, "hit") == {7: 2.0, 8: 2.0, 9: 2.0}, "n-gram: no hit, no change (the default mode)")
+check(gb.ngram_weights(cnt, ng, 6, 1, 2.0, "hit") == {7: 2.0, 8: 2.0, 9: 2.0}, "n-gram: a context under 3 samples changes nothing")
+check(gb.ngram_weights(cnt, ng, 5, 1, 0.0, "hit") == {7: 2.0, 8: 2.0, 9: 2.0} and set(gb.ngram_weights(_C({1: 1}), ng, 5, 1, 2.0, "hit")) == {1}, "n-gram: beta 0 off; no new moves")
+check(gb.ngram_after_hit(ng) == [(5, 7, 3), (5, 8, 1)], "n-gram: the file keeps only hit contexts with 3+ samples")
+check(gb.NGRAM_BETA == 2.0 and gb.NGRAM_MIN == 3 and gb.NGRAM_HIT_WINDOW == 12, "n-gram constants match jsp_ghost_core.h")
 import ghost_eval as ge
 check(ge.ks([1, 2, 3], [1, 2, 3]) == 0 and ge.ks([1, 1], [5, 5]) == 1 and abs(ge.ks([1, 2, 3, 4], [3, 4, 5, 6]) - 0.5) < 1e-9 and ge.ks([], [1]) is None,
       "eval v2: the KS distance")
