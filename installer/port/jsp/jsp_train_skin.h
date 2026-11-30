@@ -726,7 +726,7 @@ constexpr int kWsPanX = 452, kWsPanY = 150, kWsPanW = 792, kWsPanH = 402;
 constexpr int kWsRowY = 66, kWsRowPitch = 42, kWsBandH = 38;          // the panel's rows (panel coordinates)
 constexpr int kWsRowsAll = 7, kWsRowsBars = 5;                        // visible rows without / with the "Your ghost here" block
 constexpr int kWsSlotW = 30, kWsSlotPitch = 34, kWsStripX = 232;      // the 7 chevron slots (-3..+3) of a slider row
-constexpr int kWsLabelX = 36, kWsLabelW = 176;                        // a row's words
+constexpr int kWsLabelX = 36, kWsLabelW = 164;                        // a row's words
 constexpr int kWsValX = 506;                                          // a slider's value words (left aligned, after the strip and its arrow)
 constexpr int kWsValCX = kWsPanW - 170, kWsValW = 270;                // other rows: the value column's centre and width
 constexpr int kWsBarX = 270, kWsBarW = 300, kWsBarH = 14;             // the reply bars' tracks (panel coordinates)
@@ -923,11 +923,26 @@ inline void ws_fit_image(Canvas& c, const Image& im, float x, float y, float W, 
     const float k = std::min(W / im.w, H / im.h), w = im.w * k, h = im.h * k;
     c.image(im, 0, 0, float(im.w), float(im.h), x + (W - w) * 0.5f, y + (H - h) * 0.5f, w, h, al, md);
 }
+// Which way a chevron picture points, read from the picture itself (the disc's level_00x is taken as it is, not assumed): a ">" has its
+// middle rows further right than its top and bottom rows. true = right (or no shape to tell).
+inline bool ws_points_right(const Image& im)
+{
+    if (!im.ok()) return true;
+    double mid = 0, mn = 0, out = 0, on = 0;
+    for (int y = 0; y < im.h; y++) for (int x = 0; x < im.w; x++) {
+        const int al = im.px[(size_t(y) * im.w + x) * 4 + 3]; if (al < 100) continue;
+        const bool m = y >= im.h / 3 && y < im.h - im.h / 3;
+        (m ? mid : out) += x; (m ? mn : on) += 1;
+    }
+    if (mn < 1 || on < 1) return true;
+    return mid / mn >= out / on;
+}
 inline Pic ws_chevron(const Set& S, int i, bool unlit)
 {
     Pic p; const Image* src = ws_level_src(S, i);
     if (!src) return p;
-    const Image im = i < 3 ? mirror_x(*src) : *src;
+    const bool want_right = i >= 3;   // the right half (and the centre) points right, the left half left, whatever way the disc's picture faces
+    const Image im = ws_points_right(*src) == want_right ? *src : mirror_x(*src);
     Canvas c; c.make(kWsSlotW, kWsSlotW);
     ws_fit_image(c, unlit ? ws_grey(im) : im, 1, 1, kWsSlotW - 2.0f, kWsSlotW - 2.0f, 1.0f);
     return finish(c, 0, 0);
@@ -1055,8 +1070,8 @@ inline Pic paint_ws_card(const Set& S, const WsView& v)
     {   const float lx = kWsInfoX, ly = 112, lw = 16, lh = 20;
         static const int pick[4] = { 1, 3, 5, 8 };
         for (int i = 0; i < 4; i++) {
-            const Image& src = m.level[pick[i]];
-            if (!src.ok()) continue;
+            if (!m.level[pick[i]].ok()) continue;
+            const Image src = ws_points_right(m.level[pick[i]]) ? m.level[pick[i]] : mirror_x(m.level[pick[i]]);   // pointing right
             const bool lit = i < std::clamp(v.level, 1, 4);
             ws_fit_image(c, lit ? src : ws_grey(src), lx + i * (lw + 2), ly, lw, lh, 1.0f);
         }
