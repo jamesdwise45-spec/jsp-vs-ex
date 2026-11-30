@@ -553,6 +553,7 @@ namespace JStarsLauncher
             LoadSettings();
             LoadOnline();
             loading = false;
+            PresetInit();   // the Remaster look box follows what was loaded (block "Remaster preset (form)")
             if (autoResNote == null) autoResNote = AutoRes.SafeNote(otherLines);   // the last start stepped an automatic resolution down
             if (autoResNote != null) Status(autoResNote);
             RefreshKeyBoxes();
@@ -975,6 +976,7 @@ namespace JStarsLauncher
         {
             var p = new TabPage("Graphics") { Padding = new Padding(12), AutoScroll = true };
             int y = 16;
+            y = PresetRow(p, y);   // the Remaster look preset (block "Remaster preset (form)" below)
             p.Controls.Add(new Label { Text = "Shadows", Location = P(16, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
             y += 22;
             shadowBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = P(16, y), Width = S(360) };
@@ -1024,6 +1026,62 @@ namespace JStarsLauncher
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             return p;
         }
+
+        // ---- Remaster preset (form): one box on the Graphics tab that turns the approved remaster look on or back to stock
+        // (graphics lane 1). The keys and the on/stock/custom rule are in RemasterPreset (after the AutoRes block). The preset's
+        // own keys live in otherLines; it also makes sure of the two window options it needs (Full-size effects on, Shadows
+        // Medium or higher) but never lowers or clears them on the way back to stock. Changing either shows "Custom".
+        CheckBox presetBox;
+        Label presetNote;
+        int PresetRow(TabPage p, int y)
+        {
+            p.Controls.Add(new Label { Text = "Look", Location = P(16, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
+            y += 22;
+            presetBox = new CheckBox { Text = "Remaster (recommended)", Location = P(16, y), AutoSize = true, AutoCheck = false };
+            presetBox.Click += delegate {
+                if (loading) return;
+                bool on = PresetState() != RemasterPreset.On;   // Stock or Custom: one click turns the whole preset on; On: back to stock
+                foreach (string k in RemasterPreset.Keys) OtherSet(k, on ? RemasterPreset.Value(k) : null);
+                if (on)
+                {
+                    loading = true;   // one save below, not one per box
+                    fxFullBox.Checked = true;
+                    if (shadowBox.SelectedIndex + 1 < RemasterPreset.MinShadowScale) shadowBox.SelectedIndex = RemasterPreset.MinShadowScale - 1;
+                    loading = false;
+                }
+                SaveSettings();
+                PresetShow();
+            };
+            p.Controls.Add(presetBox);
+            y += 24;
+            presetNote = new Label { Location = P(16, y), Size = Z(560, 36), ForeColor = SystemColors.GrayText };
+            p.Controls.Add(presetNote);
+            return y + 44;
+        }
+        void PresetInit()   // after LoadSettings: show the state, and follow the two window options the preset needs
+        {
+            fxFullBox.CheckedChanged += delegate { PresetShow(); };
+            shadowBox.SelectedIndexChanged += delegate { PresetShow(); };
+            PresetShow();
+        }
+        int PresetState()
+        {
+            return RemasterPreset.State(delegate(string k) {
+                string v = null;
+                foreach (string l in otherLines) if (l.StartsWith(k + "=", StringComparison.OrdinalIgnoreCase)) v = l.Substring(k.Length + 1).Trim();
+                return v;
+            }, fxFullBox.Checked, shadowBox.SelectedIndex + 1);
+        }
+        void PresetShow()
+        {
+            if (presetBox == null) return;
+            int st = PresetState();
+            presetBox.CheckState = st == RemasterPreset.On ? CheckState.Checked : st == RemasterPreset.Custom ? CheckState.Indeterminate : CheckState.Unchecked;
+            presetNote.Text = st == RemasterPreset.On ? "On: smoother edges and cel shading, soft effects and shadows. Click to go back to the game's own look."
+                            : st == RemasterPreset.Custom ? "Custom: some of its options were changed. Click to turn the whole preset on."
+                            : "Off: the game's own look. Click to turn on smoother edges and cel shading, soft effects and shadows.";
+        }
+        // ---- end Remaster preset (form)
 
         TabPage BuildControlsTab()
         {
@@ -2684,4 +2742,36 @@ namespace JStarsLauncher
         }
     }
     // ---- end AutoRes
+
+    // ---- RemasterPreset: the "Remaster" look (owner 2026-11-29: "Yes, add the preset (Recommended)"). Off by default: nothing is
+    // written until the player ticks it. Presentation-only keys only (each one is "presentation only" in jsp_session_registry.h, so
+    // it never blocks or desyncs rollback); no *_LOG diagnostics. PACE is left out: the pacing lane found it worse at 60 Hz and only
+    // an opt-in for 120/240 Hz screens (GFX_PACE_RESULTS.md). installer/tools/preset_test.py checks this block.
+    static class RemasterPreset
+    {
+        public const int Stock = 0, On = 1, Custom = 2;
+        public static readonly string[] Keys = { "DOWNSAMPLE", "CEL_SMOOTH", "FX_SOFT", "SHADOW_PCF" };
+        static readonly string[] Values = { "1", "1", "1", "1" };
+        public const int MinShadowScale = 2;   // SHADOW_PCF needs SHADOW_SCALE 2 or more; FX_SOFT needs FX_FULL (the window's Full-size effects box)
+        public static string Value(string key) { int i = Array.IndexOf(Keys, key); return i < 0 ? null : Values[i]; }
+        // What the key does when it is unset (the game's own look): DOWNSAMPLE is already 1 by default when RES_SCALE > 1.
+        static bool IsStock(string key, string v)
+        {
+            if (v == null || v == "") return true;
+            return key == "DOWNSAMPLE" ? v == "1" : v == "0";   // DOWNSAMPLE=0 is the old DXGI stretch, not the default
+        }
+        // On: every key at its preset value and both window options as the preset needs them. Stock: no key changes the look. Else Custom.
+        public static int State(Func<string, string> get, bool fxFull, int shadowScale)
+        {
+            bool on = fxFull && shadowScale >= MinShadowScale, stock = true;
+            for (int i = 0; i < Keys.Length; i++)
+            {
+                string v = get(Keys[i]);
+                if (v != Values[i]) on = false;
+                if (!IsStock(Keys[i], v)) stock = false;
+            }
+            return on ? On : stock ? Stock : Custom;
+        }
+    }
+    // ---- end RemasterPreset
 }

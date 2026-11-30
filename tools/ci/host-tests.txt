@@ -20,6 +20,7 @@ all     | installer/tools/repsn_app_bundle_test.py
 all     | installer/tools/launcher_repsn_app_test.py
 all     | installer/tools/menu_option_test.py
 all     | installer/tools/autores_test.py
+all     | installer/tools/preset_test.py
 all     | tools/test_features.py
 all     | tools/test_release.py
 all     | tools/test_contributors.py
