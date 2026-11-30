@@ -655,7 +655,7 @@ def build(a):
         meta["idnt"] = dict(version=a.ghost_version, ghost_id=bytes.fromhex(a.ghost_id) if a.ghost_id else os.urandom(16),
                             parent=bytes.fromhex(a.parent) if a.parent else bytes(32), creator=bytes.fromhex(a.creator) if a.creator else bytes(8),
                             avatar_char=a.char if a.avatar_char is None else a.avatar_char, avatar_costume=a.avatar_costume,
-                            flags=I_OWNER_TOOL | (I_OPPONENT_SIDE if stats.get("opp_side_decisions") else 0),
+                            flags=(I_IN_GAME if getattr(a, "in_game", False) else I_OWNER_TOOL) | (I_OPPONENT_SIDE if stats.get("opp_side_decisions") else 0),
                             source_mix=int(round(255 * len(stats.get("vs_human_recs", ())) / max(1, len(recs)))))
     st = [0] * 16
     if ev:
@@ -668,7 +668,7 @@ def build(a):
         meta["ngram"] = ngram_after_hit(ngram_tables(recs_dec, range(len(recs_dec)), ctx))
     data = write(a.out, meta, mm, keep, tables, hist, st, style=json.load(open(a.style)) if a.style else None)
     rep = dict(out=a.out, bytes=len(data), recordings=len(recs), builds=builds, trimmed_still_ticks=trimmed, decisions=len(recs_dec), actions=len(keep),
-               keys=[len(t) for t in tables], source_stats={k: (dict(v.most_common(12)) if isinstance(v, Counter) else v) for k, v in stats.items()},
+               keys=[len(t) for t in tables], source_stats={k: (dict(v.most_common(12)) if isinstance(v, Counter) else sorted(v) if isinstance(v, set) else v) for k, v in stats.items()},
                reaction=dict(n=len(reac), median=sorted(reac)[len(reac) // 2] if reac else None), eval=ev,
                class_mix={CLS_NAME[c]: n for c, n in sorted(Counter(chunk_class(keep[r[4]]) for r in recs_dec).items())},
                movemap=len(mm))
@@ -1002,6 +1002,7 @@ def main(argv=None):
     b.add_argument("--parent", help="idnt: 64 hex digits, the parent version's body SHA-256 (version 2+)")
     b.add_argument("--creator", help="idnt: 16 hex digits, the creator key id (ghostnet crypto.key_id)"); b.add_argument("--avatar-char", type=int)
     b.add_argument("--avatar-costume", type=int, default=0)
+    b.add_argument("--in-game", dest="in_game", action="store_true", help="idnt: flag 'built in game' (2) instead of 'owner tool' (4); the C++ builder's default (jsp_ghost_build.cpp)")
     b.add_argument("--created", type=int, help="the header's created time (Unix s) for a reproducible whole file; default SOURCE_DATE_EPOCH, else today")
     b.add_argument("recs", nargs="+")
     d = sp.add_parser("dict"); d.add_argument("--out", required=True); d.add_argument("recs", nargs="+")
