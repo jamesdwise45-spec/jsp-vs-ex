@@ -196,5 +196,7 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8011 | fix | Patch 8011 (after 8002): CEL_LOG=1, a diagnostic that finds the toon passes (the outline hulls and the two-tone lighting programs). | rsx_d3d12_backend.c | vp_get_vs, vp_get_vs_lookup, vp_record_cb | CEL_LOG | J-Stars |
 | 8012 | fix | Patch 8012 (after 8011): CEL_SMOOTH=<w>, a smooth two-tone terminator (presentation only, off by default). | rsx_d3d12_backend.c | vp_shadow_pack, vp_fp_compile_blob | CEL_SMOOTH | J-Stars |
 | 8019 | anchor | end of the gfx-cel range 8011-8019: its rows go above this line |  |  |  | - |
+| 8021 | fix | Patch 8021 (after 8011): effect layers. FX_FULL=auto (full-size effect layers from RES_SCALE 2 up), FX_SOFT=1 (soft | rsx_d3d12_backend.c | vp_shadow_pack, vp_fp_compile_blob, vp_record_cb, rtread_finish, render_frame_prepare | FX_SOFT_RANGE, FX_SOFT, FXSH_LOG, FXSH_DIR ... | J-Stars |
+| 8022 | fix | Patch 8022 (after 8021): shadows. SHADOW_SCALE=auto and SHADOW_PCF=1, both off by default. | rsx_d3d12_backend.c, rsx_fp_decompiler.c | fxsh_path, vp_fp_compile_blob, shadow_bias_txt, fp_shadow_helper | SHADOW_SCALE, SHADOW_TAP_SCALE, RES_SCALE, SHADOW_PCF ... | J-Stars |
 | 8029 | anchor | end of the gfx-fx range 8021-8029: its rows go above this line |  |  |  | - |
 | 8039 | anchor | end of the gfx-pace range 8031-8039: its rows go above this line |  |  |  | - |

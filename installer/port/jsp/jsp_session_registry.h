@@ -121,6 +121,8 @@ inline constexpr LocalSetting kLocalOnly[] = {
     // anchor gfx-cel 8011-8019
     { "CEL_SMOOTH", "video: presentation only (toolkit 8012, smooth two-tone terminator; off until its sheet is approved)" },
     // anchor gfx-fx 8021-8029
+    { "FX_SOFT", "video: presentation only (toolkit 8021, soft effect edges; off until its before/after sheet is approved)" },
+    { "SHADOW_PCF", "video: presentation only (toolkit 8022, filtered shadow edges; off until its before/after sheet is approved)" },
     // anchor gfx-pace 8031-8039
     // anchor gfx-autores (port/launcher settings)
     // anchor hdtex 7990-7999
