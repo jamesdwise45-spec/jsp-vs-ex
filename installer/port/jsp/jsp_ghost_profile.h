@@ -37,7 +37,6 @@ inline constexpr int kTuneVersion = 1;
 inline constexpr size_t kMaxFam = 1024;        // move families with a rule (a ghost has at most 1024 actions)
 inline constexpr size_t kMaxRejected = 256;
 inline constexpr size_t kMaxOther = 512;       // unknown lines kept (a hand-edited file cannot grow without end)
-inline constexpr double kStepMul = 1.4;        // design 3: one slider step = x1.4 (+3 about x2.7, -3 about x0.36)
 
 // slider ids in file order (jgh::Slider order)
 inline const char* const kSliderKey[jgh::kSliders] = { "aggr", "def", "cmb_cont", "cmb_len", "var", "risk", "range" };
@@ -313,76 +312,37 @@ inline std::string save(const Profile& p)
 }
 
 // ---- compile: presets + steps + level -> the runtime Tune (design 3; lane 2's tune_weight applies it) ----
-inline float step_mul(int s) { return (float)std::pow(kStepMul, s); }
 
-// The steps that play at a level (1-4): the level's own preset when it has one, else the style's steps
+// The steps that play at a level (1-4). Full (4) is locked to "My best" (owner ruling 13.R.3): the data-driven best.* steps (all 0 until
+// there is data), whatever the style or lvl.4.preset say. Easy / Normal / Hard: the level's own preset when it has one, else the style.
+inline constexpr int kLevelFull = 4;
 inline void level_steps(const Profile& p, int level, int8_t out[jgh::kSliders])
 {
-    const int li = level >= 1 && level <= 4 ? level - 1 : -1;
+    if (level == kLevelFull) { preset_steps("my_best", p.best_ok ? p.best : nullptr, out); return; }
+    const int li = level >= 1 && level <= 3 ? level - 1 : -1;
     if (li >= 0 && !p.lvl_preset[li].empty() && find_preset(p.lvl_preset[li])) preset_steps(p.lvl_preset[li], p.best_ok ? p.best : nullptr, out);
     else for (int i = 0; i < jgh::kSliders; i++) out[i] = clamp_step(p.step[i]);
 }
 
-// Classes (jgh::Cls) and the direction buckets of dir_band: 0 toward, 1 side, 2 away. Bands: 0 close, 1 mid, 2 far (jgh::d3).
-inline jgh::Tune compile(const Profile& p, int level)
+// The slider fields come from lane 2's jgh::tune_from_steps (the one place that maps steps to multipliers, so the runtime and the Workshop
+// cannot drift); compile() only picks the steps for the level and copies the family rules and level overrides. Like me (every step,
+// rule and override neutral) is off: the Policy plays exactly as with no tune.
+inline jgh::Tune compile(const Profile& p, int level, const jgh::Ghost* g)
 {
-    using namespace jgh;
-    Tune t;
-    for (auto& r : t.cls_band) for (float& v : r) v = 1.0f;
-    for (auto& r : t.dir_band) for (float& v : r) v = 1.0f;
-    int8_t s[kSliders];
-    level_steps(p, level, s);
-    for (int i = 0; i < kSliders; i++) t.step[i] = s[i];
-    static const int kAttack[] = { kLight, kHeavy, kSpecial, kAir };
-    // Aggression: attack classes x m, Neutral x 1/m; toward x sqrt(m), away x 1/m
-    if (s[kAggr]) {
-        const float m = step_mul(s[kAggr]);
-        for (int b = 0; b < 3; b++) {
-            for (int c : kAttack) t.cls_band[b][c] *= m;
-            t.cls_band[b][kNeutral] /= m;
-            t.dir_band[b][0] *= std::sqrt(m);
-            t.dir_band[b][2] /= m;
-        }
-    }
-    // Defence: guard x m only while the opponent attacks (lane 2 applies the context)
-    t.guard_when_attacked = step_mul(s[kDef]);
-    // Combo continuation: ngram beta 2 + 0.66 per step (0..4); at +2 and over the hit window grows from 12 to 18 ticks
-    t.ngram_beta = (float)(kNgramBeta + 0.66 * s[kCmbCont]);
-    if (t.ngram_beta < 0) t.ngram_beta = 0;
-    if (t.ngram_beta > 4) t.ngram_beta = 4;
-    t.ngram_window = s[kCmbCont] >= 2 ? 18 : kNgramHitWindow;
-    // Combo length: 3+ press chunks x m, single presses x 1/sqrt(m)
-    t.presses3 = step_mul(s[kCmbLen]);
-    t.single = 1.0f / std::sqrt(t.presses3);
-    // Variety: + no-repeat 4 / 3 / 2 with close 0.6 / 0.5 / 0.4; - temperature x0.9 a step (lane 2 floors the temperature at 0.8)
-    if (s[kVar] > 0) { static const int kN[] = { 4, 3, 2 }; static const float kC[] = { 0.6f, 0.5f, 0.4f }; t.no_repeat = kN[s[kVar] - 1]; t.repeat_close = kC[s[kVar] - 1]; }
-    else if (s[kVar] < 0) t.temp_mul = (float)std::pow(0.9, -s[kVar]);
-    // Risk: Bold = temperature +10 % a step, punish learning 10 points less strict a step (x100 units), Heavy and Special at close x m
-    if (s[kRisk]) {
-        t.temp_mul *= 1.0f + 0.1f * s[kRisk];
-        t.punish_shift = (int8_t)(10 * s[kRisk]);
-        t.close_heavy = step_mul(s[kRisk]);
-    }
-    // Range: > 0 Rushdown (toward at mid and far x m, attacks at close x m); < 0 Zoner (far: Special, side and away x m; close: away x m)
-    if (s[kRange]) {
-        const float m = step_mul(s[kRange] < 0 ? -s[kRange] : s[kRange]);
-        if (s[kRange] > 0) {
-            t.dir_band[1][0] *= m; t.dir_band[2][0] *= m;
-            for (int c : kAttack) t.cls_band[0][c] *= m;
-        } else {
-            t.cls_band[2][kSpecial] *= m; t.dir_band[2][1] *= m; t.dir_band[2][2] *= m;
-            t.dir_band[0][2] *= m;
-        }
-    }
+    jgh::Tune t;
+    level_steps(p, level, t.step);
     for (int i = 0; i < 4; i++) t.lvl[i] = p.lvl[i];
-    for (const FamilyRule& r : p.fam) if (r.family && !detail::rule_default(r)) t.fam.push_back(r);
+    for (const jgh::FamilyRule& r : p.fam) if (r.family && !detail::rule_default(r)) t.fam.push_back(r);
+    jgh::tune_from_steps(&t);   // keeps fam and lvl, sets on
     bool any = !t.fam.empty();
-    for (int i = 0; i < kSliders; i++) any |= s[i] != 0;
+    for (int i = 0; i < jgh::kSliders; i++) any |= t.step[i] != 0;
     for (int i = 0; i < 4; i++) any |= !level_default(p.lvl[i]);
-    t.on = any;   // all neutral: off, the Policy plays exactly as with no tune
-    tune_clamp(&t);
+    t.on = any;
+    if (g) jgh::tune_clamp(&t, *g);   // + the 30 % ban cap on this ghost (drops the rarest bans first)
+    else jgh::tune_clamp(&t);
     return t;
 }
+inline jgh::Tune compile(const Profile& p, int level) { return compile(p, level, nullptr); }
 
 // ---- NEXT VERSION (types only, so other lanes' interfaces compile; no logic yet) ----
 // The .jgsel training-data selection (design 2.2 / 11.2). parse_sel / save_sel arrive with the C++ builder.

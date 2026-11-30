@@ -2,6 +2,7 @@
 // lines kept, bad values dropped with a log line, the presets, compile() to jgh::Tune per slider and level, and profile_id on real builder
 // files (format 1: the body SHA; format 2: the idnt ghost id). Run by ghost_profile_test.sh.
 //   ghost_profile_test <synth.jghost> <format2.jghost> <format2 ghost id hex>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -99,37 +100,46 @@ int main(int argc, char** argv)
         jgp::apply_preset(&r, "nonsense", nullptr); check(r.preset == "my_best", "an unknown preset changes nothing"); }
 
     // ---- compile ----
-    {   jgp::Profile r; Tune t = jgp::compile(r, 4);
+    {   jgp::Profile r; Tune t = jgp::compile(r, 3);
         bool ones = true; for (auto& a : t.cls_band) for (float v : a) ones &= v == 1.0f; for (auto& a : t.dir_band) for (float v : a) ones &= v == 1.0f;
         check(!t.on && ones && t.ngram_beta == 2.0f && t.ngram_window == 12 && t.no_repeat == 0 && t.temp_mul == 1.0f && t.punish_shift == 0 &&
               t.guard_when_attacked == 1.0f && t.presses3 == 1.0f && t.single == 1.0f && t.close_heavy == 1.0f && t.fam.empty(), "Like me compiles to a neutral tune that is off"); }
-    {   jgp::Profile r; r.step[kAggr] = 2; Tune t = jgp::compile(r, 4); const double m = 1.96;
+    {   jgp::Profile r; r.step[kAggr] = 2; Tune t = jgp::compile(r, 3); const double m = 1.96;
         check(t.on && near(t.cls_band[0][kLight], m) && near(t.cls_band[2][kAir], m) && near(t.cls_band[1][kNeutral], 1 / m) && near(t.cls_band[1][kGuard], 1) &&
               near(t.dir_band[0][0], std::sqrt(m)) && near(t.dir_band[2][2], 1 / m) && near(t.dir_band[1][1], 1), "Aggression +2: attacks x1.96, neutral and away x1/1.96, toward x1.4"); }
-    {   jgp::Profile r; r.step[kDef] = 3; Tune t = jgp::compile(r, 4); check(near(t.guard_when_attacked, 2.744) && near(t.cls_band[0][kGuard], 1), "Defence +3: guard when attacked x2.74 (context only)"); }
-    {   jgp::Profile r; r.step[kDef] = -3; Tune t = jgp::compile(r, 4); check(near(t.guard_when_attacked, 1 / 2.744), "Defence -3: x0.36"); }
-    {   jgp::Profile r; r.step[kCmbCont] = 3; r.step[kCmbLen] = 2; Tune t = jgp::compile(r, 4);
+    {   jgp::Profile r; r.step[kDef] = 3; Tune t = jgp::compile(r, 3); check(near(t.guard_when_attacked, 2.744) && near(t.cls_band[0][kGuard], 1), "Defence +3: guard when attacked x2.74 (context only)"); }
+    {   jgp::Profile r; r.step[kDef] = -3; Tune t = jgp::compile(r, 3); check(near(t.guard_when_attacked, 1 / 2.744), "Defence -3: x0.36"); }
+    {   jgp::Profile r; r.step[kCmbCont] = 3; r.step[kCmbLen] = 2; Tune t = jgp::compile(r, 3);
         check(near(t.ngram_beta, 3.98) && t.ngram_window == 18 && near(t.presses3, 1.96) && near(t.single, 1 / 1.4), "Combos: beta 3.98, window 18, 3+ presses x1.96, singles x0.71"); }
-    {   jgp::Profile r; r.step[kCmbCont] = 1; Tune t = jgp::compile(r, 4); check(near(t.ngram_beta, 2.66) && t.ngram_window == 12, "Combo continuation +1: window stays 12"); }
-    {   jgp::Profile r; r.step[kCmbCont] = -3; Tune t = jgp::compile(r, 4); check(near(t.ngram_beta, 0.02), "Combo continuation -3: beta near 0"); }
-    {   jgp::Profile r; r.step[kVar] = 2; Tune t = jgp::compile(r, 4); check(t.no_repeat == 3 && near(t.repeat_close, 0.5) && t.temp_mul == 1.0f, "Variety +2: no-repeat 3, close 0.5");
-        r.step[kVar] = 3; t = jgp::compile(r, 4); check(t.no_repeat == 2 && near(t.repeat_close, 0.4), "Variety +3: no-repeat 2, close 0.4");
-        r.step[kVar] = -2; t = jgp::compile(r, 4); check(t.no_repeat == 0 && near(t.temp_mul, 0.81) && t.temp_mul >= 0.8f, "Variety -2: temperature x0.81"); }
-    {   jgp::Profile r; r.step[kRisk] = 3; Tune t = jgp::compile(r, 4); check(near(t.temp_mul, 1.3) && t.punish_shift == 30 && near(t.close_heavy, 2.744), "Risk Bold +3: temp x1.3, punish +30, close heavy x2.74");
-        r.step[kRisk] = -1; t = jgp::compile(r, 4); check(near(t.temp_mul, 0.9) && t.punish_shift == -10 && near(t.close_heavy, 1 / 1.4), "Risk Safe -1: the reverse"); }
-    {   jgp::Profile r; r.step[kRange] = 2; Tune t = jgp::compile(r, 4);
+    {   jgp::Profile r; r.step[kCmbCont] = 1; Tune t = jgp::compile(r, 3); check(near(t.ngram_beta, 2.66) && t.ngram_window == 12, "Combo continuation +1: window stays 12"); }
+    {   jgp::Profile r; r.step[kCmbCont] = -3; Tune t = jgp::compile(r, 3); check(near(t.ngram_beta, 0.02), "Combo continuation -3: beta near 0"); }
+    {   jgp::Profile r; r.step[kVar] = 2; Tune t = jgp::compile(r, 3); check(t.no_repeat == 3 && near(t.repeat_close, 0.5) && t.temp_mul == 1.0f, "Variety +2: no-repeat 3, close 0.5");
+        r.step[kVar] = 3; t = jgp::compile(r, 3); check(t.no_repeat == 2 && near(t.repeat_close, 0.4), "Variety +3: no-repeat 2, close 0.4");
+        r.step[kVar] = -2; t = jgp::compile(r, 3); check(t.no_repeat == 0 && near(t.temp_mul, 0.81) && t.temp_mul >= 0.8f, "Variety -2: temperature x0.81"); }
+    {   jgp::Profile r; r.step[kRisk] = 3; Tune t = jgp::compile(r, 3); check(near(t.temp_mul, 1.3) && t.punish_shift == 30 && near(t.close_heavy, 2.744), "Risk Bold +3: temp x1.3, punish +30, close heavy x2.74");
+        r.step[kRisk] = -1; t = jgp::compile(r, 3); check(near(t.temp_mul, 0.9) && t.punish_shift == -5 && near(t.close_heavy, 1 / 1.4), "Risk Safe -1: temp x0.9, punish -5 (stricter), close heavy x0.71"); }
+    {   jgp::Profile r; r.step[kRange] = 2; Tune t = jgp::compile(r, 3);
         check(near(t.dir_band[1][0], 1.96) && near(t.dir_band[2][0], 1.96) && near(t.dir_band[0][0], 1) && near(t.cls_band[0][kHeavy], 1.96) && near(t.cls_band[2][kSpecial], 1),
               "Range +2 Rushdown: toward at mid and far, attacks at close");
-        r.step[kRange] = -2; t = jgp::compile(r, 4);
+        r.step[kRange] = -2; t = jgp::compile(r, 3);
         check(near(t.cls_band[2][kSpecial], 1.96) && near(t.dir_band[2][1], 1.96) && near(t.dir_band[2][2], 1.96) && near(t.dir_band[0][2], 1.96) && near(t.cls_band[0][kLight], 1) &&
               near(t.dir_band[1][0], 1), "Range -2 Zoner: far specials, far side / away, close away"); }
-    {   jgp::Profile r; r.step[kAggr] = 3; r.step[kRange] = 3; Tune t = jgp::compile(r, 4);
+    {   jgp::Profile r; r.step[kAggr] = 3; r.step[kRange] = 3; Tune t = jgp::compile(r, 3);
         check(near(t.cls_band[0][kLight], 4.0) && near(t.cls_band[0][kNeutral], 1 / 2.744), "stacked edits are clamped to 0.25..4 (tune_clamp)"); }
-    {   jgp::Profile r; r.step[kAggr] = 1; r.lvl_preset[0] = "defensive"; r.lvl_preset[3] = "my_best"; r.best_ok = true; r.best[kCmbCont] = 2;
+    {   jgp::Profile r; r.step[kAggr] = 1; r.lvl_preset[0] = "defensive"; r.best_ok = true; r.best[kCmbCont] = 2;
         Tune e = jgp::compile(r, 1), n = jgp::compile(r, 2), f = jgp::compile(r, 4);
         check(e.step[kDef] == 2 && e.step[kAggr] == -1 && near(e.guard_when_attacked, 1.96), "Easy with its own preset: Defensive plays there");
         check(n.step[kAggr] == 1 && n.step[kDef] == 0, "Normal without one: the style");
-        check(f.step[kCmbCont] == 2 && f.step[kAggr] == 0 && f.ngram_window == 18, "Full = My best: the saved best.* steps"); }
+        check(f.step[kCmbCont] == 2 && f.step[kAggr] == 0 && f.ngram_window == 18, "Full = My best: the saved best.* steps, not the style (no lvl.4.preset set)"); }
+    {   // owner ruling 13.R.3: Full is locked to My best, whatever the profile says
+        jgp::Profile r; jgp::apply_preset(&r, "more_aggressive", nullptr); r.step[kRange] = -3; r.lvl_preset[3] = "combo_heavy";
+        r.best_ok = true; const int8_t b[kSliders] = { -1, 1, 0, 2, 3, 0, 1 }; for (int i = 0; i < kSliders; i++) r.best[i] = b[i];
+        Tune f = jgp::compile(r, 4), h = jgp::compile(r, 3);
+        bool lock = true; for (int i = 0; i < kSliders; i++) lock &= f.step[i] == (i == kVar ? 0 : b[i]);
+        check(lock && f.on && h.step[kAggr] == 2 && h.step[kRange] == -3, "Full ignores style edits and lvl.4.preset: My best steps (Variety 0); Hard keeps the style");
+        r.best_ok = false; f = jgp::compile(r, 4);
+        bool zero = true; for (int8_t v : f.step) zero &= v == 0;
+        check(zero && !f.on, "Full with no My best data yet: Like me (off), never the style edits"); }
     {   jgp::Profile r; r.lvl[2].react = 3; r.lvl[2].punish = 50; Tune t = jgp::compile(r, 3);
         check(t.on && t.lvl[2].react == 3 && t.lvl[2].punish == 50 && t.lvl[0].punish == 0xFF, "level overrides reach the tune (and turn it on)"); }
     {   jgp::Profile r; FamilyRule a; a.family = 7; a.use = kUseNever; r.fam.push_back(a); FamilyRule b; b.family = 9; r.fam.push_back(b);
@@ -139,9 +149,9 @@ int main(int argc, char** argv)
             jgp::Profile r; jgp::apply_preset(&r, jgp::kPresets[i].id, mb); Tune t = jgp::compile(r, lv);
             for (auto& a : t.cls_band) for (float v : a) all &= v >= 0.25f && v <= 4.0f;
             for (auto& a : t.dir_band) for (float v : a) all &= v >= 0.25f && v <= 4.0f;
-            all &= t.ngram_beta >= 0 && t.ngram_beta <= 4 && t.temp_mul >= 0.8f && (t.on == (i != 0));
+            all &= t.ngram_beta >= 0 && t.ngram_beta <= 4 && t.temp_mul >= 0.8f && (t.on == (lv != 4 && i != 0));
         }
-        check(all, "every preset at every level: multipliers 0.25..4, beta 0..4, temperature >= 0.8; only Like me is off"); }
+        check(all, "every preset at every level: multipliers 0.25..4, beta 0..4, temperature >= 0.8; only Like me (and Full, with no My best data) is off"); }
 
     // ---- profile id on real builder files ----
     if (argc >= 4) {
@@ -151,6 +161,15 @@ int main(int argc, char** argv)
         check(jgp::profile_id(g1) == jgp::hex_of(f1.data() + 84, 16) && jgp::profile_id(f1.data(), f1.size()) == jgp::profile_id(g1) && jgp::profile_id(g1).size() == 32,
               "format 1: the id is the first 16 bytes of the body SHA-256 (" + jgp::profile_id(g1) + ")");
         check(jgp::profile_id(f2.data(), f2.size()) == argv[3], "format 2: the id is the idnt ghost id (" + jgp::profile_id(f2.data(), f2.size()) + ")");
+        {   // the ban cap on a real ghost: banning every family leaves at most 30 % of the decisions banned (lane 2's tune_clamp(t, ghost))
+            jgp::Profile r;
+            for (const Action& a : g1.act) { FamilyRule fr; fr.family = family_id(a); fr.use = kUseNever; r.fam.push_back(fr); }
+            std::sort(r.fam.begin(), r.fam.end(), [](const FamilyRule& x, const FamilyRule& y) { return x.family < y.family; });
+            r.fam.erase(std::unique(r.fam.begin(), r.fam.end(), [](const FamilyRule& x, const FamilyRule& y) { return x.family == y.family; }), r.fam.end());
+            const Tune all = jgp::compile(r, 4), capped = jgp::compile(r, 4, &g1);
+            check(ban_share(g1, all) > 0.30 && ban_share(g1, capped) <= 0.30 + 1e-9 && !capped.fam.empty(),
+                  "ban cap: all " + std::to_string(r.fam.size()) + " families banned -> " + std::to_string(ban_share(g1, capped)) + " of decisions with the ghost given");
+        }
         check(jgp::profile_id(g2) == jgp::hex_of(g2.sha, 16), "format 2 from the loaded Ghost alone: the body SHA id (no idnt bytes kept)");
         check(jgp::profile_id(f1.data(), 100).empty() && jgp::profile_id(nullptr, 0).empty(), "a short file has no id");
         std::vector<uint8_t> cut(f2.begin(), f2.begin() + 170);
