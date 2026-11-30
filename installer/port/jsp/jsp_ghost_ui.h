@@ -94,14 +94,23 @@ inline const char* slider_tip(int s)
 }
 inline std::string step_word(int st) { char b[8]; std::snprintf(b, sizeof b, st > 0 ? "+%d" : "%d", st); return b; }
 inline const char* kNextLine = "Next version: full style, moves, levels, any name and icon, training data, drills.";
-inline const char* const kNextCard[7] = {
-    "Full style: combo length, variety, risk, zoner or rushdown",
-    "Moves: ban or favour any move you used",
-    "Levels: a style for Easy, Normal and Hard",
-    "Type any name and pick any icon for your ghost",
-    "Training data: pick your matches, rebuild in game",
-    "Your own drills: pick the spot, the goal, save them",
-    "Wake-up and punish choices" };
+// The "Coming next" card: one "Label: detail" line per thing still to come. The Training data line depends on whether this build has the
+// "Rebuild my ghost" row (lane feat/ghost-cc-rb): with it, rebuilding is here already and what is still to come is picking the matches.
+inline constexpr int kNextCount = 7;
+inline const char* const kRebuildRowLabel = "Rebuild my ghost";   // the rebuild lane's row label (jgt::rebuild_label())
+inline const char* next_card_line(int i, bool rebuild_row)
+{
+    static const char* const t[kNextCount] = {
+        "Full style: combo length, variety, risk, zoner or rushdown",
+        "Moves: ban or favour any move you used",
+        "Levels: a style for Easy, Normal and Hard",
+        "Name and icon: type any name, pick any icon for your ghost",
+        "",
+        "Drills: pick the spot and the goal, save your own",
+        "Wake-up and punish: what it does on wake-up and after a block" };
+    if (i == 4) return rebuild_row ? "Training data: pick exactly which matches it learns from" : "Training data: pick your matches, rebuild in game";
+    return i >= 0 && i < kNextCount ? t[i] : "";
+}
 
 class Model {
 public:
@@ -174,6 +183,10 @@ public:
         return k;
     }
     bool reset_asked() const { return reset_ask_; }
+    // the guide strip: only the buttons that do something on this screen. glyph: 0 Cross, 1 Circle, 2 L1, 3 Left / Right, 4 Square,
+    // 5 Triangle, 6 Select, 7 R1 (jptskin::WsKey's numbers)
+    struct GuideKey { int glyph; std::string word; };
+    std::vector<GuideKey> guide() const;
     bool restart_due() const { return dirty_; }
     // the steps a profile would give, and its Still you (pure: lane 2's likeness on lane 3's compile)
     double still_if(const jgp::Profile& p) const;
@@ -393,7 +406,7 @@ inline std::string Model::help(int row) const
         if (floor_slider_ == r.i && floor_dir_) return "That would take Original play under 60%.";
         return jgt::tip(std::string(slider_tip(r.i)) + (slider_advice(r.i) ? " Triangle: Why?" : ""));
     case R_STILL: return "How much of this ghost's play is still its player's own. Edits stop at 60%.";
-    case R_PREVIEW: return "Its top 3 replies in this spot, before and after your edits. Left / Right: next spot.";
+    case R_PREVIEW: return "How often your ghost picks each move here, now and after edits. Left/Right: next spot.";
     case R_USE: case R_SUGG_USE: return advice_list().empty() ? "No suggestions yet: they need more of your ghost matches." : "Sets each slider to its suggested step, worked out from your own matches.";
     case R_RESET: return reset_ask_ ? "Cross: set every slider to its suggested step. Any other button: cancel."
                                     : "Sets every slider to its suggested step, and 0 where there is none.";
@@ -571,10 +584,46 @@ inline void Model::open_card_advice(const jga::Advice& a)
     c.act1 = jgt::tip(c.act1, 34); c.act2 = jgt::tip(c.act2, 34);
     card_ = c; card_on_ = true; gen_++;
 }
+inline std::vector<Model::GuideKey> Model::guide() const
+{
+    const int scr = screen();
+    if (scr == kScrProgress || (scr == kScrWhy && card_.kind == 3)) return { { 1, "Cancel" } };              // rebuild progress: Circle cancels, nothing else
+    if (scr == kScrWhy) {
+        const Card& c = card_;
+        if (c.kind == 1) return { { 0, "OK" }, { 1, "Back" } };                                             // Coming next: Cross / Circle close it
+        if (c.kind == 2) return { { 0, jgt::tip(c.act1.empty() ? std::string("Rebuild") : c.act1, 30) }, { 1, "Cancel" } };   // rebuild, sure?
+        if (c.kind == 4) return { { 0, "OK" }, { 1, "Close" } };                                            // the rebuild result
+        std::vector<GuideKey> k;                                                                            // the Why? card
+        k.push_back({ 0, jgt::tip(c.act1.empty() ? std::string("OK") : c.act1, 30) });
+        if (!c.act2.empty()) k.push_back({ 4, jgt::tip(c.act2, 30) });
+        k.push_back({ 1, "Close" });
+        return k;
+    }
+    if (scr == kScrSetup) {                                                                                 // the setup step's own buttons
+        const Setup s = setup();
+        std::vector<GuideKey> k{ { 0, s.take } };
+        if (!s.change.empty()) k.push_back({ 4, s.change });
+        if (!s.back.empty()) k.push_back({ 1, s.back });
+        return k;
+    }
+    if (focus() == 0) return { { 2, "Page" }, { 0, "Pick" }, { 7, "Page" }, { 1, "Close" } };
+    const int r = sel_row(), kd = kind(r), xk = row_keys(r);
+    std::vector<GuideKey> k;
+    if (kd == kValue) k.push_back({ 3, "Change" });
+    if (kd == kAction) k.push_back({ 0, reset_asked() ? std::string("Yes, reset") : "Pick" });
+    if (xk & jgt::kKeySquare) k.push_back({ 4, "Use suggested" });
+    if (xk & jgt::kKeyTriangle) k.push_back({ 5, "Why?" });
+    if ((xk & jgt::kKeySelect) && !reset_asked()) k.push_back({ 6, "Reset" });
+    k.push_back({ 7, "Page" });
+    k.push_back({ 1, "Back" });
+    return k;
+}
 inline void Model::open_card_next()
 {
     Card c; c.kind = 1; c.title = "Coming next"; c.act1 = "OK";
-    for (const char* l : kNextCard) c.lines.push_back(l);
+    bool rebuild = false;   // the rebuild row is in this build (it is listed whenever the glue allows a rebuild)
+    for (int r = 0; r < rows(); r++) if (label(r) == kRebuildRowLabel) rebuild = true;
+    for (int i = 0; i < kNextCount; i++) c.lines.push_back(next_card_line(i, rebuild));
     card_ = c; card_adv_ = nullptr; card_on_ = true; gen_++;
 }
 
