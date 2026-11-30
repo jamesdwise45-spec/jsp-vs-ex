@@ -1222,7 +1222,7 @@ static WsView next_view()
 {
     WsView nx; nx.screen = 4; nx.card.kind = 1; nx.card.title = "Coming next"; nx.card.act1 = "OK";
     nx.card.lines = { "Full style: combo length, variety, risk, zoner or rushdown", "Moves: ban or favour any move you used", "Levels: a style for Easy, Normal and Hard",
-                      "Your ghost's name and icon", "Training data: pick your matches, rebuild in game", "Your own drills: pick the spot, the goal, save them", "Wake-up and punish choices" };
+                      "Type any name and pick any icon for your ghost", "Training data: pick your matches, rebuild in game", "Your own drills: pick the spot, the goal, save them", "Wake-up and punish choices" };   // lane 5's kNextCard (427cfa3)
     return nx;
 }
 static const char* const kW90 = "Your ghost KAZE plays like you: guards up close, long combos, dashes in when you are open.";
@@ -1261,6 +1261,13 @@ static void check_all(const Set& S, const char* tag)
     for (const std::string& w : sink) CHECK(!lane5c::has_record(w));
     CHECK(a.px == paint_ws_dialog(S, nx, 1.0f).px && paint_ws_dialog(S, nx, 0.3f).px == paint_ws_dialog(S, nx, 0.3f).px);
     CHECK(a.px != paint_ws_dialog(S, nx, 0.0f).px);
+    // every row inside the window's inner panel (between the rule and the button row), in order, none overlapping; the stock list and the long one
+    for (const WsView& q : { next_view(), nx }) {
+        const std::vector<Ws5eNextRow> rows = ws5e_next_layout(S, q.card, float(d.w));
+        CHECK(rows.size() == std::min<size_t>(7, q.card.lines.size()));
+        float prev = kWs5eNextTop;
+        for (const Ws5eNextRow& r : rows) { CHECK(r.y >= prev - 0.01f && r.y + r.h <= kWs5eNextBot + 0.01f && r.h > 0 && r.f.sc >= 0.5f); prev = r.y + r.h; }
+    }
     std::printf("lane 5e checks (%s): done\n", tag);
 }
 static void sheet5e(const Ws5eArt& w, const std::string& path)
