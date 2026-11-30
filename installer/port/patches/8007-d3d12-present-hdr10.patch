@@ -1,0 +1,197 @@
+Patch 8007 (after 8006): HDR10 output in the present pass (off by default).
+
+HDR=1: when the window's display is in HDR mode (Windows "Use HDR" on: IDXGIOutput6 colour space G2084/P2020) the swap chain is
+R10G10B10A2 with colour space RGB_FULL_G2084_NONE_P2020 and 8001's present pass writes PQ: the finished picture (after DOWNSAMPLE,
+BLOOM, GRADE, LIGHT) in linear Rec.709, SDR white at HDR_PAPER_WHITE nits (default 200, 80..500), the brightest parts (max
+channel above 0.75) expanded toward HDR_PEAK nits (default the display's peak, at most 1000; equal to paper white = no
+expansion), Rec.709 -> Rec.2020, SMPTE ST 2084. The game's own targets stay 8-bit (8001 keeps them apart from the swap chain).
+A display not in HDR mode: the swap chain goes back to 8-bit, "[HDR] the display is not in HDR mode ...: SDR output" (the
+picture as without HDR). The present pass's root constants grow from 12 to 16. WARP host test: PQ(100/1000/10000 nits) exact,
+the shader matches a CPU reference within 0.5/255, white at peak 1000 = PQ 0.7518. Log: "[HDR] on: HDR10 (PQ, Rec.2020), paper
+white .., peak .. (display max ..)". Presentation only: nothing the guest reads changes.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index d145e33..74f3fcf 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -683,6 +683,9 @@ static int s_bloom_on = 0;                          /* 8004 BLOOM */
+ static float s_bloom[2] = { 0.3f, 0.75f };          /* 8004: strength, threshold (linear luma of the finished picture) */
+ static int s_light_on = 0;                          /* 8005 LIGHT */
+ static float s_light[2] = { 0.25f, 0.8f };          /* 8005: shadow lift (0..1), highlight shoulder knee (linear luma; 1 = no shoulder) */
++static int s_hdr_on = 0;                            /* 8007 HDR (HDR10 output) */
++static float s_hdr[2] = { 200.0f, 0.0f };           /* 8007: paper white (nits), peak (nits; 0 = the display's, at most 1000) */
++static DXGI_FORMAT s_ds_sc_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;   /* 8007: the swap chain's format (R10G10B10A2 for HDR10) */
+ static ID3D12Resource* s_bl_rt[2];                  /* 8004: bloom targets, guest size / 4, RGBA16F, kept in PIXEL_SHADER_RESOURCE */
+ static u32 s_bl_w, s_bl_h;
+ static ID3D12DescriptorHeap* s_bl_rtv;              /* 8004: their 2 RTVs (their SRVs are slots FRAME_COUNT, +1 of s_ds_srv) */
+@@ -1355,7 +1358,7 @@ static int ds_init(u32 w, u32 h, UINT sc_flags)
+         "  return float4(t * float2(2, -2) + float2(-1, 1), 0, 1); }\n";
+     static const char ps[] =
+         "Texture2D<float4> t0 : register(t0); Texture2D<float4> t1 : register(t1); SamplerState s0 : register(s0);\n"
+-        "cbuffer C : register(b0) { float2 dst; float2 dir; float4 g; float4 b; };\n"   /* 8003 g: exposure, contrast, saturation, warmth; 8004 dir: blur step, b: bloom strength, threshold */
++        "cbuffer C : register(b0) { float2 dst; float2 dir; float4 g; float4 b; float4 h; };\n"   /* 8007 h: paper white, peak (nits) */   /* 8003 g: exposure, contrast, saturation, warmth; 8004 dir: blur step, b: bloom strength, threshold */
+         "float3 lin(float3 c) { return c <= 0.04045 ? c / 12.92 : pow(abs((c + 0.055) / 1.055), 2.4); }\n"
+         "float3 enc(float3 c) { c = saturate(c); return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }\n"
+         "float lz(float x) { x = abs(x); if (x < 1e-4) return 1.0; if (x >= 2.0) return 0.0;\n"
+@@ -1411,18 +1414,27 @@ static int ds_init(u32 w, u32 h, UINT sc_flags)
+         "  const float l = dot(o, float3(0.2126, 0.7152, 0.0722));\n"
+         "  o = max(lerp(l.xxx, o, g.z), 0.0);\n"
+         "  o *= 1.0 + g.w * float3(1.0, 0.25, -1.0) * (2.0 * saturate(sqrt(l)) - 1.0);\n"
+-        "  return float4(saturate((enc(o) - 0.5) * g.y + 0.5), 1.0);\n"
++        "  float3 e = saturate((enc(o) - 0.5) * g.y + 0.5);\n"
+         "#else\n"
+-        "  return float4(enc(o), 1.0);\n"
++        "  float3 e = enc(o);\n"
+         "#endif\n"
++        "#if HDR\n"   /* 8007: the finished SDR picture to HDR10: linear 709, paper white in nits, highlights (max channel above 0.75)
++                         expanded toward the peak, 709 -> 2020, PQ (SMPTE ST 2084) */
++        "  { float3 L = lin(e); const float m = max(L.r, max(L.g, L.b)); float3 n = L * h.x;\n"
++        "    if (m > 0.75) { const float t = (m - 0.75) / 0.25; n *= 1.0 + (h.y / h.x - 1.0) * t * t; }\n"
++        "    const float3x3 M = { 0.627404, 0.329283, 0.043313, 0.069097, 0.919540, 0.011362, 0.016391, 0.088013, 0.895595 };\n"
++        "    const float3 Y = pow(saturate(mul(M, n) / 10000.0), 0.1593017578125);\n"
++        "    e = pow((0.8359375 + 18.8515625 * Y) / (1.0 + 18.6875 * Y), 78.84375); }\n"
++        "#endif\n"
++        "  return float4(e, 1.0);\n"
+         "#endif\n"   /* STAGE == 1 */
+         "#endif\n"   /* STAGE == 2 */
+         "}\n";
+     /* stage 0: the present pass (filter, 8004 bloom add, 8003 grade); 8004 stages 1 (bright pass into a float target) and 2 (blur) */
+-    const D3D_SHADER_MACRO defs[3][6] = {   /* 8005: + LIGHT */
+-        { { "DS_MODE", s_ds_mode == 2 ? "2" : "1" }, { "GRADE", s_grade_on ? "1" : "0" }, { "BLOOM", s_bloom_on ? "1" : "0" }, { "LIGHT", s_light_on ? "1" : "0" }, { "STAGE", "0" }, { NULL, NULL } },
+-        { { "DS_MODE", "1" }, { "GRADE", "0" }, { "BLOOM", "0" }, { "LIGHT", "0" }, { "STAGE", "1" }, { NULL, NULL } },
+-        { { "DS_MODE", "1" }, { "GRADE", "0" }, { "BLOOM", "0" }, { "LIGHT", "0" }, { "STAGE", "2" }, { NULL, NULL } } };
++    const D3D_SHADER_MACRO defs[3][7] = {   /* 8005: + LIGHT; 8007: + HDR */
++        { { "DS_MODE", s_ds_mode == 2 ? "2" : "1" }, { "GRADE", s_grade_on ? "1" : "0" }, { "BLOOM", s_bloom_on ? "1" : "0" }, { "LIGHT", s_light_on ? "1" : "0" }, { "HDR", s_hdr_on ? "1" : "0" }, { "STAGE", "0" }, { NULL, NULL } },
++        { { "DS_MODE", "1" }, { "GRADE", "0" }, { "BLOOM", "0" }, { "LIGHT", "0" }, { "HDR", "0" }, { "STAGE", "1" }, { NULL, NULL } },
++        { { "DS_MODE", "1" }, { "GRADE", "0" }, { "BLOOM", "0" }, { "LIGHT", "0" }, { "HDR", "0" }, { "STAGE", "2" }, { NULL, NULL } } };
+     ID3DBlob *vb = NULL, *pb[3] = { NULL, NULL, NULL }, *err = NULL, *sig = NULL;
+     HRESULT hr = D3DCompile(vs, sizeof vs - 1, "ds_vs", NULL, NULL, "main", "vs_5_0", 0, 0, &vb, &err);
+     if (err) { err->lpVtbl->Release(err); err = NULL; }
+@@ -1439,7 +1451,7 @@ static int ds_init(u32 w, u32 h, UINT sc_flags)
+         rp[0].DescriptorTable.NumDescriptorRanges = 1; rp[0].DescriptorTable.pDescriptorRanges = &rg[0];
+         rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+         rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+-        rp[1].Constants.ShaderRegister = 0; rp[1].Constants.Num32BitValues = 12;   /* 8003: + the grade; 8004: + blur step, bloom */
++        rp[1].Constants.ShaderRegister = 0; rp[1].Constants.Num32BitValues = 16;   /* 8003: + the grade; 8004: + blur step, bloom; 8007: + HDR */
+         rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+         rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;   /* 8004: the bloom texture */
+         rp[2].DescriptorTable.NumDescriptorRanges = 1; rp[2].DescriptorTable.pDescriptorRanges = &rg[1];
+@@ -1465,7 +1477,7 @@ static int ds_init(u32 w, u32 h, UINT sc_flags)
+         pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+         pd.SampleMask = UINT_MAX; pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+         pd.NumRenderTargets = 1; pd.SampleDesc.Count = 1;
+-        pd.RTVFormats[0] = st ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
++        pd.RTVFormats[0] = st ? DXGI_FORMAT_R16G16B16A16_FLOAT : s_ds_sc_fmt;   /* 8007: the swap chain's format */
+         hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device, &pd, &IID_ID3D12PipelineState,
+                                                                st ? (void**)&s_bl_pso[st - 1] : (void**)&s_ds_pso);
+     }
+@@ -1522,7 +1534,7 @@ static void ds_resize(u32 w, u32 h)
+ {
+     ds_wait_idle();
+     for (u32 i = 0; i < FRAME_COUNT; i++) if (s_ds_sc_buf[i]) { s_ds_sc_buf[i]->lpVtbl->Release(s_ds_sc_buf[i]); s_ds_sc_buf[i] = NULL; }
+-    const HRESULT hr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(s_d3d.swap_chain, FRAME_COUNT, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, s_ds_sc_flags);
++    const HRESULT hr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(s_d3d.swap_chain, FRAME_COUNT, w, h, s_ds_sc_fmt, s_ds_sc_flags);   /* 8007 */
+     if (SUCCEEDED(hr)) { s_ds_sc_w = w; s_ds_sc_h = h; }
+     else { s_ds_noresize = 1; fprintf(stderr, "[DOWNSAMPLE] ResizeBuffers %ux%u failed (0x%08lX): keeps %ux%u%c", w, h, (long)hr, s_ds_sc_w, s_ds_sc_h, 10); }
+     ds_take_buffers();
+@@ -1547,7 +1559,7 @@ static void ds_present(u32 fi)
+     ID3D12Resource* rt = s_d3d.render_targets[fi];
+     if (!sb) return;
+     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+-    const int copy = (s_ds_sc_w == s_d3d.bb_w && s_ds_sc_h == s_d3d.bb_h && !s_grade_on && !s_bloom_on && !s_light_on) || !s_ds_pso;   /* 8003/8004/8005: a grade, bloom or light always draws */
++    const int copy = (s_ds_sc_w == s_d3d.bb_w && s_ds_sc_h == s_d3d.bb_h && !s_grade_on && !s_bloom_on && !s_light_on && !s_hdr_on) || !s_ds_pso;   /* 8003/8004/8005/8007: a grade, bloom, light or HDR always draws */
+     D3D12_RESOURCE_BARRIER b[2]; memset(b, 0, sizeof b);
+     for (int i = 0; i < 2; i++) { b[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b[i].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
+     b[0].Transition.pResource = rt; b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+@@ -1563,7 +1575,8 @@ static void ds_present(u32 fi)
+         D3D12_GPU_DESCRIPTOR_HANDLE gfi = g0; gfi.ptr += (u64)fi * sinc;                  /* the frame */
+         D3D12_GPU_DESCRIPTOR_HANDLE gbl[2] = { g0, g0 };                                   /* 8004: the bloom targets */
+         gbl[0].ptr += (u64)FRAME_COUNT * sinc; gbl[1].ptr += (u64)(FRAME_COUNT + 1) * sinc;
+-        float k[12] = { 0, 0, 0, 0, s_grade[0], s_grade[1], s_grade[2], s_grade[3], s_bloom[0], s_bloom[1], s_light[0], s_light[1] };   /* 8003, 8004, 8005 */
++        float k[16] = { 0, 0, 0, 0, s_grade[0], s_grade[1], s_grade[2], s_grade[3], s_bloom[0], s_bloom[1], s_light[0], s_light[1],
++                        s_hdr[0], s_hdr[1], 0, 0 };   /* 8003, 8004, 8005, 8007 */
+         cl->lpVtbl->SetGraphicsRootSignature(cl, s_ds_rs);
+         ID3D12DescriptorHeap* hp[] = { s_ds_srv };
+         cl->lpVtbl->SetDescriptorHeaps(cl, 1, hp);
+@@ -1589,7 +1602,7 @@ static void ds_present(u32 fi)
+                 cl->lpVtbl->SetPipelineState(cl, s_bl_pso[p ? 1 : 0]);
+                 cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 0, p == 0 ? gfi : gbl[p == 1 ? 0 : 1]);
+                 k[0] = (float)s_bl_w; k[1] = (float)s_bl_h; k[2] = p == 1 ? 1.0f : 0.0f; k[3] = p == 2 ? 1.0f : 0.0f;
+-                cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 1, 12, k, 0);
++                cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 1, 16, k, 0);
+                 cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
+                 bb.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; bb.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                 cl->lpVtbl->ResourceBarrier(cl, 1, &bb);
+@@ -1606,7 +1619,7 @@ static void ds_present(u32 fi)
+         cl->lpVtbl->SetPipelineState(cl, s_ds_pso);
+         cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 0, gfi);
+         k[0] = (float)s_ds_sc_w; k[1] = (float)s_ds_sc_h; k[2] = 0.0f; k[3] = 0.0f;
+-        cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 1, 12, k, 0);
++        cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 1, 16, k, 0);
+         cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
+     }
+     for (int i = 0; i < 2; i++) { const D3D12_RESOURCE_STATES t = b[i].Transition.StateAfter;
+@@ -1699,7 +1712,7 @@ static int init_d3d12(u32 width, u32 height)
+     DXGI_SWAP_CHAIN_DESC1 sc_desc = {0};
+     sc_desc.Width = width;
+     sc_desc.Height = height;
+-    sc_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++    sc_desc.Format = s_hdr_on ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;   /* 8007: 10 bits for HDR10 */
+     sc_desc.SampleDesc.Count = 1;
+     sc_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+     sc_desc.BufferCount = FRAME_COUNT;
+@@ -1746,6 +1759,36 @@ static int init_d3d12(u32 width, u32 height)
+         return -1;
+     }
+ 
++    /* 8007 HDR: HDR10 (PQ, Rec.2020) only when the window's display is in HDR mode (Windows "Use HDR" on); otherwise the
++     * swap chain goes back to 8-bit and the picture is SDR as before. */
++    if (s_hdr_on) {
++        IDXGIOutput* o = NULL; IDXGIOutput6* o6 = NULL; DXGI_OUTPUT_DESC1 od; int hdr_disp = 0; float maxl = 0.0f; UINT sup = 0;
++        memset(&od, 0, sizeof od);
++        if (SUCCEEDED(s_d3d.swap_chain->lpVtbl->GetContainingOutput(s_d3d.swap_chain, &o)) && o) {
++            if (SUCCEEDED(o->lpVtbl->QueryInterface(o, &IID_IDXGIOutput6, (void**)&o6)) && o6) {
++                if (SUCCEEDED(o6->lpVtbl->GetDesc1(o6, &od))) {
++                    hdr_disp = od.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020; maxl = od.MaxLuminance; }
++                o6->lpVtbl->Release(o6);
++            }
++            o->lpVtbl->Release(o);
++        }
++        if (hdr_disp &&
++            SUCCEEDED(s_d3d.swap_chain->lpVtbl->CheckColorSpaceSupport(s_d3d.swap_chain, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, &sup)) &&
++            (sup & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) &&
++            SUCCEEDED(s_d3d.swap_chain->lpVtbl->SetColorSpace1(s_d3d.swap_chain, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020))) {
++            s_ds_sc_fmt = DXGI_FORMAT_R10G10B10A2_UNORM;
++            if (s_hdr[1] <= 0.0f) s_hdr[1] = maxl > 0.0f ? (maxl < 1000.0f ? maxl : 1000.0f) : 600.0f;
++            if (s_hdr[1] < s_hdr[0]) s_hdr[1] = s_hdr[0];
++            fprintf(stderr, "[HDR] on: HDR10 (PQ, Rec.2020), paper white %.0f nits, peak %.0f nits (display max %.0f)%c",
++                    (double)s_hdr[0], (double)s_hdr[1], (double)maxl, 10);
++        } else {
++            s_hdr_on = 0;
++            const HRESULT rr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(s_d3d.swap_chain, FRAME_COUNT, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, sc_desc.Flags);
++            fprintf(stderr, "[HDR] the display is not in HDR mode (Windows HDR off or not supported): SDR output%s%c",
++                    SUCCEEDED(rr) ? "" : " (8-bit swap chain failed)", 10);
++        }
++    }
++
+     /* 7940: the flags the swap chain really has decide what Present may pass (ALLOW_TEARING on a chain made without it is
+      * DXGI_ERROR_INVALID_CALL), and the frame-latency object. */
+     {
+@@ -14163,6 +14206,17 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
+             if (!s_ds_mode) s_ds_mode = 1;
+             fprintf(stderr, "[LIGHT] on: shadows %.2f, shoulder %.2f%c", (double)s_light[0], (double)s_light[1], 10);
+         }
++        /* 8007 HDR=1: HDR10 output when the display is in HDR mode (else SDR, logged). The finished picture (after DOWNSAMPLE,
++         * BLOOM, GRADE, LIGHT) is shown with SDR white at HDR_PAPER_WHITE nits (default 200, 80..500) and its brightest parts
++         * expanded toward HDR_PEAK nits (default the display's peak, at most 1000; = paper white: no expansion). */
++        const char* hd = getenv("HDR");
++        if (hd && *hd && *hd != '0') {
++            s_hdr_on = 1;
++            const char* hp = getenv("HDR_PAPER_WHITE"); const char* hk = getenv("HDR_PEAK");
++            if (hp && *hp) { float x = (float)atof(hp); s_hdr[0] = x < 80 ? 80 : x > 500 ? 500 : x; }
++            if (hk && *hk) { float x = (float)atof(hk); s_hdr[1] = x <= 0 ? 0 : x < 80 ? 80 : x > 4000 ? 4000 : x; }
++            if (!s_ds_mode) s_ds_mode = 1;
++        }
+     }
+     s_d3d.bb_w = RSZ(width, s_rs);
+     s_d3d.bb_h = RSZ(height, s_rs);
