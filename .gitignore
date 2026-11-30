@@ -219,6 +219,8 @@ __pycache__/
 !/installer/tools/native_nav_gate_test.sh
 !/installer/tools/net_ranked_test.cpp
 !/installer/tools/net_ranked_test.sh
+!/installer/tools/net_seat_test.cpp
+!/installer/tools/net_seat_test.sh
 !/installer/tools/discord_test.cpp
 !/installer/tools/discord_test.sh
 !/installer/tools/online_rooms_test.cpp
