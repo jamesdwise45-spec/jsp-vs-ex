@@ -421,7 +421,21 @@ int train_menu_on(void)
 int train_menu_hide(const float* box)
 {
     if (!g_cover) return 0;
-    return box[0] >= -0.36f && box[2] <= 0.36f && box[1] >= -0.52f && box[3] <= 0.52f ? 1 : 0;
+    /* STYLE A (menu-a): the dark strip at y ~490 (x 445-835) that showed through the glass panels: a thin draw of the game's pause screen
+     * whose quad reaches outside the box. The wide rule (TRAIN_MENU_HIDE_WIDE, default on) also hides thin draws centred in the box
+     * (jsp_train_skin.h pause_hide). TRAIN_MENU_STRIP_LOG=1 logs (at most 60 per pause) every HUD draw over the panel's place that is
+     * still drawn, so one run tells what is left. */
+    static const bool wide = envi("TRAIN_MENU_HIDE_WIDE", 1) != 0, slog = envi("TRAIN_MENU_STRIP_LOG", 0) == 1;
+    const int h = jptskin::pause_hide(box, wide);
+    if (slog) {
+        static int n = 0; static unsigned long long last = 0;
+        const unsigned long long now = GetTickCount64();
+        if (now - last > 3000) n = 0;   /* a new pause */
+        last = now;
+        if (n < 60 && (h == 2 || (!h && box[2] > -0.36f && box[0] < 0.36f && box[3] > -0.52f && box[1] < 0.52f))) {
+            n++; std::printf("[trainmenu] strip: %s box x %.3f..%.3f y %.3f..%.3f\n", h == 2 ? "hidden by the wide rule" : "drawn", box[0], box[2], box[1], box[3]); std::fflush(stdout); }
+    }
+    return h ? 1 : 0;
 }
 
 /* jsp_game.cpp game_pad_filter, before everything else of Training: 1 = the pad read is ours */

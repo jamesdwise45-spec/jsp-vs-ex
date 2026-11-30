@@ -295,6 +295,17 @@ struct Resume {
     int show(unsigned long long now) { const int f = now < until ? focus : 0; until = 0; return f; }
 };
 
+// Is this HUD draw (box x0, y0, x1, y1 in -1..1, y up) part of the game's pause panel under the menu? 1: wholly inside the panel's place
+// (720p x 432..848, y 192..528); 2 (wide): a thin draw (under 60 px high, under 1000 px wide) whose centre is inside it (its quad reaches
+// out: the dark strip at y ~490 of the art review); 0: drawn.
+inline int pause_hide(const float* box, bool wide)
+{
+    if (box[0] >= -0.36f && box[2] <= 0.36f && box[1] >= -0.52f && box[3] <= 0.52f) return 1;
+    if (!wide) return 0;
+    const float cx = (box[0] + box[2]) * 0.5f, cy = (box[1] + box[3]) * 0.5f, hh = box[3] - box[1], ww = box[2] - box[0];
+    return cx >= -0.36f && cx <= 0.36f && cy >= -0.52f && cy <= 0.52f && hh < 60.0f / 360.0f && ww < 1000.0f / 640.0f ? 2 : 0;
+}
+
 // ---- layout (1280 x 720 layout space; the overlay stretches it) -----------------------------------------------------------------------------
 constexpr int kLX = 130, kLW = 360, kRX = 502, kRW = 648, kWY = 92, kWH = 520;
 constexpr int kRowY = 74, kRowH = 46, kBandH = 40, kGameGap = 22;   // first row's top, row pitch, band height, the gap before the game's rows

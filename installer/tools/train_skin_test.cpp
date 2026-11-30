@@ -334,6 +334,19 @@ static void test_style_a()
     CHECK(back.size() == 2 && back[0].w == 1280 && h.w == 1280 && h.y + h.h <= 720);
 }
 
+// the pause panel's hide test: inside = 1; the dark strip (x 445-835, y 485-500 at 720p, its quad wider than the panel) = 2 with the wide
+// rule only; a tall or full-screen draw and anything centred outside stay drawn
+static void test_hide()
+{
+    auto ndc = [](float x0, float y0, float x1, float y1) { return std::vector<float>{ x0 / 640.0f - 1, 1 - y1 / 360.0f, x1 / 640.0f - 1, 1 - y0 / 360.0f }; };
+    CHECK(jptskin::pause_hide(ndc(450, 200, 830, 520).data(), true) == 1);
+    const std::vector<float> strip = ndc(300, 485, 980, 500);   // the strip's quad, wider than the panel's place
+    CHECK(jptskin::pause_hide(strip.data(), false) == 0 && jptskin::pause_hide(strip.data(), true) == 2);
+    CHECK(jptskin::pause_hide(ndc(0, 0, 1280, 720).data(), true) == 0);       // the full-screen copy
+    CHECK(jptskin::pause_hide(ndc(300, 200, 980, 500).data(), true) == 0);    // tall
+    CHECK(jptskin::pause_hide(ndc(20, 600, 300, 640).data(), true) == 0);     // the player block, bottom left
+}
+
 // ---- desk previews (private) ------------------------------------------------------------------------------------------------------------
 static void ppm(const std::string& p, const std::vector<const jptskin::Pic*>& pics, const std::vector<uint8_t>& bg, int bw, int bh)
 {
@@ -456,7 +469,7 @@ int main(int argc, char** argv)
         else if (!std::strcmp(argv[i], "--bg")) bg = argv[i + 1];
     }
     if (data) return desk(data, dir, bg);
-    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume(); test_style_a();
+    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume(); test_style_a(); test_hide();
     std::printf(fails ? "train_skin_test: %d FAILED\n" : "train_skin_test: all passed\n", fails);
     return fails ? 1 : 0;
 }
