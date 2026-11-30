@@ -128,6 +128,17 @@ static void test_loader_budget()
     for (int i = 0; i < 10; i++) { const double b = loader_bound_ms(spent); if (b <= 0) break; spent += b; waits++; }
     CHECK(spent == kLoaderTickBudgetMs && waits == 1);
     CHECK(kLoaderTickBudgetMs + kLoaderHoldMs < kDisconnectGraceMs);
+    // C1: a wait the budget cut short and that ended busy is not a timeout; a full wait is; an idle outcome always counts
+    CHECK(!loader_outcome_counts(false, 100.0) && !loader_outcome_counts(false, kLoaderWaitMs - 1) && loader_outcome_counts(false, kLoaderWaitMs));
+    CHECK(loader_outcome_counts(true, 100.0) && loader_outcome_counts(true, kLoaderWaitMs));
+    {   // the review case: full timeouts and short busy waits interleaved never switch the barrier off before kLoaderMissesOff FULL timeouts in a row
+        LoaderGate g; int full = 0;
+        for (int i = 0; i < 20 && !g.off; i++) {
+            const double b = (i % 2) ? 100.0 : kLoaderWaitMs;   // every second wait gets only 0.1 s of the budget
+            if (loader_outcome_counts(false, b)) { g.result(false); full++; }
+        }
+        CHECK(g.off && full == kLoaderMissesOff && g.timeouts == (uint64_t)kLoaderMissesOff);
+    }
     CHECK(loader_wait_stop(true, false) && loader_wait_stop(false, true) && loader_wait_stop(true, true) && !loader_wait_stop(false, false));
     const uint32_t w = 0x1234ABCDu;
     CHECK(fold_guard_build(w, true, true) == w);                       // the defaults leave the word as it is

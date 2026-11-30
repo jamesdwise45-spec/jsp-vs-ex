@@ -1334,14 +1334,14 @@ bool nullcall_tick()
 extern "C" int ps3_ppu_thread_regs(uint32_t tid, uint64_t* io, int set);   // patch 7916: io[0..17] = r14..r31, io[18] lr, io[19] ctr, io[20] cr, io[21] r1
 uint32_t g_ld_tid = 0; jrg::LoaderGate g_ld; double g_ld_wait_ms = 0, g_ld_wait_max = 0;
 uint64_t g_ld_word_unknown = 0, g_ld_posted = 0;   // FIX (test16): looks without a readable job word; looks that found a job posted in the idle wait
-double g_ld_spent_ms = 0; uint64_t g_ld_budget_out = 0, g_ld_stopped = 0;   // FIX (test16 review): this iteration's loader waits; waits skipped on a used-up budget; waits stopped by a failure / quit
+double g_ld_spent_ms = 0; uint64_t g_ld_budget_out = 0, g_ld_stopped = 0, g_ld_short = 0;   // FIX (test16 review): this iteration's loader waits; waits skipped on a used-up budget; waits stopped by a failure / quit
 // FIX (test16, ON by default now; JSP_NET_LOADER_WAIT=0 turns it off): int16-proof-b and crifs-2b-fix each ended on a site refusal of the loader (tid 18 idle at the
 // save and in a job at the restore, and the reverse). With the wait the saves see the loader idle, so "busy at the save" cannot happen while the wait is on, and
 // the other direction gets the long site wait (jsy::Cfg::idle_lr). The off switch after jrg::kLoaderMissesOff timeouts keeps a loader that never idles from costing every tick.
 bool loader_wait_on() { static const bool v = [] { char b[8] = {}; return !(jsp_setting_get("JSP_NET_LOADER_WAIT", b, sizeof b) && b[0] == '0'); }(); return v; }
 void loader_start()
 {
-    g_ld_tid = 0; g_ld = jrg::LoaderGate(); g_ld_wait_ms = g_ld_wait_max = 0; g_ld_word_unknown = g_ld_posted = 0; g_ld_spent_ms = 0; g_ld_budget_out = g_ld_stopped = 0;
+    g_ld_tid = 0; g_ld = jrg::LoaderGate(); g_ld_wait_ms = g_ld_wait_max = 0; g_ld_word_unknown = g_ld_posted = 0; g_ld_spent_ms = 0; g_ld_budget_out = g_ld_stopped = g_ld_short = 0;
     if (!loader_wait_on() || g.bench) return;
     for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char nm[64] = {}; if (ps3_ppu_thread_view(t, o, nm) && !std::strcmp(nm, "sp_file_server_load_thread")) { g_ld_tid = t; break; } }
     std::fprintf(stderr, "[net] loader boundary wait (on; JSP_NET_LOADER_WAIT=0 turns it off): %s\n", g_ld_tid ? ("guest tid " + std::to_string(g_ld_tid)).c_str() : "the loader thread was not found, no wait");
@@ -1382,6 +1382,7 @@ void loader_wait()
     }
     const double ms = qpc_ms(t0, qpc_now()); g_ld_spent_ms += ms; g_ld_wait_ms += ms; if (ms > g_ld_wait_max) g_ld_wait_max = ms;
     if (stopped) { g_ld_stopped++; return; }   // not a timeout: the gate's count and its off switch are untouched
+    if (!jrg::loader_outcome_counts(idle, bound)) { g_ld_short++; return; }   // FIX (test16 review C1): a budget-shortened wait that ended busy is not a timeout
     if (!idle && g_ld.timeouts < 20)   // FIX (test16): the barrier's give-up is a determinism risk: said plainly
         std::fprintf(stderr, "[net] loader barrier: the file loader is still busy after %.0f ms at tick %u; the tick runs anyway (its load may land on a different tick on the other PC)\n", ms, g.done_now);
     if (g_ld.result(idle)) std::fprintf(stderr, "[net] loader boundary wait off for this match: %d timeouts in a row\n", jrg::kLoaderMissesOff);
@@ -1389,8 +1390,8 @@ void loader_wait()
 void loader_end()
 {
     if (!g_ld_tid) return;
-    std::fprintf(stderr, "[net] loader boundary waits: %llu, mean %.3f ms, max %.1f ms, %llu timeouts%s; skipped (iteration budget used up) %llu, stopped (session failed / quitting) %llu; job posted in the idle wait %llu looks, job word unreadable at the idle site %llu looks\n", (unsigned long long)g_ld.waits, g_ld.waits ? g_ld_wait_ms / (double)g_ld.waits : 0.0,
-                 g_ld_wait_max, (unsigned long long)g_ld.timeouts, g_ld.off ? " (turned off)" : "", (unsigned long long)g_ld_budget_out, (unsigned long long)g_ld_stopped, (unsigned long long)g_ld_posted, (unsigned long long)g_ld_word_unknown);
+    std::fprintf(stderr, "[net] loader boundary waits: %llu, mean %.3f ms, max %.1f ms, %llu timeouts%s; skipped (iteration budget used up) %llu, cut short by the budget and still busy %llu, stopped (session failed / quitting) %llu; job posted in the idle wait %llu looks, job word unreadable at the idle site %llu looks\n", (unsigned long long)g_ld.waits, g_ld.waits ? g_ld_wait_ms / (double)g_ld.waits : 0.0,
+                 g_ld_wait_max, (unsigned long long)g_ld.timeouts, g_ld.off ? " (turned off)" : "", (unsigned long long)g_ld_budget_out, (unsigned long long)g_ld_short, (unsigned long long)g_ld_stopped, (unsigned long long)g_ld_posted, (unsigned long long)g_ld_word_unknown);
     g_ld_tid = 0;
 }
 // DIAGNOSTIC (JSP_NET_PAGE_DUMP=N, test runs only): every N session ticks of a CONFIRMED tick (a save of a final frame, hash_only), a fingerprint of every committed
