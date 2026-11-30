@@ -252,6 +252,18 @@ struct View {
     }
 };
 
+// FIX (gt0 run g4, 2026-11-29): on a loaded PC the game's pause info reads "no pause" for a moment after almost every press, longer than the
+// blink tolerance; the windows dropped and came back with the focus reset to the left window, so the next presses moved categories. When
+// the windows come back soon after the list was lost WITHOUT the menu asking the game for a row (a blink, not a close or one of the game's
+// own screens), the focus window is kept (the category, row and scroll are globals that a re-show never reset).
+struct Resume {
+    unsigned long long until = 0; int focus = 0;
+    // the windows went because the pause list was not up; asked: the menu had asked the game for one of its rows (a real leave)
+    void lost(unsigned long long now, bool asked, int cur_focus, unsigned long long keep_ms) { if (asked) { until = 0; return; } until = now + keep_ms; focus = cur_focus; }
+    // the focus window to show with: the kept one within the keep time, else the left window
+    int show(unsigned long long now) { const int f = now < until ? focus : 0; until = 0; return f; }
+};
+
 // ---- layout (1280 x 720 layout space; the overlay stretches it) -----------------------------------------------------------------------------
 constexpr int kLX = 130, kLW = 360, kRX = 502, kRW = 648, kWY = 92, kWH = 520;
 constexpr int kRowY = 74, kRowH = 46, kBandH = 40, kGameGap = 22;   // first row's top, row pitch, band height, the gap before the game's rows

@@ -281,6 +281,19 @@ static void test_label()
     CHECK(fb.ok() && fb.px[0] == 255 && fb.px[3] == 255);
 }
 
+
+// FIX (gt0 g4): a re-show soon after a blink keeps the focus window; a real leave (the menu asked the game for a row) or a late re-show does not
+static void test_resume()
+{
+    jptskin::Resume r;
+    CHECK(r.show(100) == 0);                       // nothing kept: the left window
+    r.lost(1000, false, 1, 3000); CHECK(r.show(2500) == 1);   // a blink, back within the keep time: the right window again
+    CHECK(r.show(2600) == 0);                      // used once
+    r.lost(1000, false, 1, 3000); CHECK(r.show(4001) == 0);   // too late: a new pause
+    r.lost(1000, true, 1, 3000); CHECK(r.show(1100) == 0);    // the menu asked the game for a row: a real leave
+    r.lost(1000, false, 0, 3000); CHECK(r.show(1100) == 0);   // the left window was in use: stays left
+}
+
 // ---- desk previews (private) ------------------------------------------------------------------------------------------------------------
 static void ppm(const std::string& p, const std::vector<const jptskin::Pic*>& pics, const std::vector<uint8_t>& bg, int bw, int bh)
 {
@@ -362,7 +375,7 @@ int main(int argc, char** argv)
         else if (!std::strcmp(argv[i], "--bg")) bg = argv[i + 1];
     }
     if (data) return desk(data, dir, bg);
-    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles();
+    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume();
     std::printf(fails ? "train_skin_test: %d FAILED\n" : "train_skin_test: all passed\n", fails);
     return fails ? 1 : 0;
 }

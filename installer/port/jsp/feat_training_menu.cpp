@@ -261,6 +261,7 @@ unsigned long long g_left_at = 0;   /* when the game left its pause list (our wi
 unsigned long long g_gone_since = 0;   /* since when the pause info has read "no pause" (a blink of one poll is not the end of the pause) */
 bool g_asked = false;                  /* go() asked the game for one of its rows: its list leaves for real */
 const unsigned long long kReblitMs = 250;
+jptskin::Resume g_resume;              /* FIX (g4): a re-show after a long blink keeps the focus window */
 
 /* ---- drawing: three pictures (left window, right window, guide strip) painted from the game's art when what they show changes, then put on
  * the overlay layer in the 1280 x 720 layout space (stretched to the output). A paint is about 20-30 ms on the desk (train_skin_test); a
@@ -335,6 +336,7 @@ void hide_windows(const char* why)
  * walked with Down presses as before. */
 void go(int game_row, const char* what)
 {
+    g_resume.until = 0;   /* a real leave: the next pause starts on the left */
     g_goal = game_row; g_final = false; g_asked = true; g_until = 0; g_next = GetTickCount64() + 40; g_sent = 0; g_tries = 0;
     if (game_row == 2 && g_owner == 1) { g_skill_mirror = true; g_skill_away = false; }   /* the Skill Table of a pause Player 2 opened */
     jsp_tr_pause_set_row(game_row);
@@ -409,11 +411,16 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
                  * left) and let that poll's press through to the hidden list (a Down moved it to "Skill table"; the next Circle closed the
                  * pause). Now "no pause" counts only when it lasts TRAIN_MENU_BLINK_MS (default 150) or when the menu asked the game for a
                  * row, and the presses of those polls stay ours. */
-                static const unsigned long long blink_ms = (unsigned long long)envi("TRAIN_MENU_BLINK_MS", 150);
+                /* FIX (gt0 run g4): on a loaded PC the blink outlasts 150 ms after almost every press; default 1000 ms now, and a re-show
+                 * soon after keeps the focus window (g_resume, jsp_train_skin.h Resume) */
+                static const unsigned long long blink_ms = (unsigned long long)envi("TRAIN_MENU_BLINK_MS", 1000);
+                static const unsigned long long keep_ms = (unsigned long long)envi("TRAIN_MENU_KEEP_MS", 3000);
                 if (!pause_gone) g_gone_since = 0; else if (!g_gone_since) g_gone_since = now;
                 const bool gone = pause_gone && (g_asked || now - g_gone_since >= blink_ms);
                 if (pause_gone && !gone && g_shown) { *b = 0; *lx = 128; *ly = 128; return 1; }   /* a blink: the windows stay, the press is not the game's */
-                if (gone || (!pause_gone && now - g_left_at >= leave_ms)) { hide_windows("the pause list is not up"); g_cover = false; g_left_at = 0; g_gone_since = 0; }
+                if (gone || (!pause_gone && now - g_left_at >= leave_ms)) {
+                    if (g_shown) g_resume.lost(now, g_asked || g_goal || g_sent, g_focus, keep_ms);
+                    hide_windows("the pause list is not up"); g_cover = false; g_left_at = 0; g_gone_since = 0; }
             }
             g_goal = 0; g_sent = 0; g_prev = 0xFFFF;
             { int d5 = 0, r5 = 0; if (!g_skill_mirror && !jsp_tr_pause_info(&d5, &r5)) { g_owner = 0; g_owner_known = false; } }   /* the fight goes on: no pause, nobody's */
@@ -447,7 +454,7 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         }
         return 1;
     }
-    if (!g_shown) { g_shown = true; g_cover = true; g_focus = 0; g_prev = 0xFFFF; draw();
+    if (!g_shown) { g_shown = true; g_cover = true; g_focus = g_resume.show(now); g_prev = 0xFFFF; draw();
         if (!g_owner_known) { g_owner_known = true; g_owner = (g_start_ms[1] > g_start_ms[0] && now - g_start_ms[1] < 3000) ? 1 : 0; }
         if (g_owner == 1) { std::printf("[trainmenu] this pause was opened by Player 2's pad: the game's rows are answered on it\n"); std::fflush(stdout); }
         if (logon()) { std::printf("[trainmenu] windows on (pause row %d) at %llu\n", row, now); std::fflush(stdout); } }
