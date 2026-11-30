@@ -13,7 +13,7 @@
 //
 // Every counter, in the words of the advice (n of d):
 //   guard_band[b]   you were in Guard within 20 ticks after the opponent started an attack at range b (close / mid / far)
-//   punished        hit runs that began while you were attacking / your attack starts (lower = safer)
+//   punished        hit runs that began while you were attacking (at most one per attack start) / your attack starts (lower = safer)
 //   cont            after your hit landed (opponent health drop), you started another attack within 10 ticks / your hits landed
 //   far_special     your far-range attack starts that are Specials / your far-range attack starts
 //   air             ticks in the Air class / ticks with a known class
@@ -91,6 +91,7 @@ struct MatchStats {
     void tick(const Tick& t);   // the same feed as jgt::MatchLog
     void finish();              // once, after the last tick: the edge split (idempotent; a parsed line is already finished)
     void merge(const MatchStats& o);
+    void edge_split_();         // finish()'s edge test (internal)
 
     // streaming state (not saved)
     struct Snap { int8_t band = -1; uint8_t cls = jgh::kU; };
@@ -104,7 +105,7 @@ struct MatchStats {
     bool cont_open_ = false; uint32_t cont_until_ = 0; int64_t last_gdrop_ = -1000;
     bool gatt_ = false, gatt_hit_me_ = false, gatt_was_hit_ = false;
     bool pg_open_ = false, pg_tried_ = false; uint32_t pg_try_until_ = 0, pg_until_ = 0;
-    int last_att_cls_ = -1, last_att_band_ = -9; uint32_t run_len_ = 0;
+    int last_att_cls_ = -1, last_att_band_ = -9; uint32_t run_len_ = 0; bool att_open_ = false;
     uint32_t hit_len_ = 0; bool wake_open_ = false, wh_open_ = false; uint32_t wake_until_ = 0, wh_until_ = 0;
     std::vector<float> pos_;          // x, z pairs of both fighters (every kSample ticks)
     std::vector<float> mine_;         // the player's x, z (every kSample ticks)
@@ -158,7 +159,7 @@ inline void MatchStats::tick(const Tick& t)
             wake_open_ = false;
         }
         if (attacking(pc)) {
-            attack.n++; punished.d++;
+            attack.n++; punished.d++; att_open_ = true;
             if (b == 2) { far_special.d++; if (pc == kSpecial) far_special.n++; }
             repeat.d++;
             if (pc == last_att_cls_ && b == last_att_band_) { repeat.n++; run_len_++; } else run_len_ = 1;
@@ -176,7 +177,7 @@ inline void MatchStats::tick(const Tick& t)
         if (quiet_p_ >= kQuiet || !in_p_) {
             const Snap s = nring_ > kBack ? ring_[(at_ + 16 - 1 - kBack) % 16] : ring_[(at_ + 16 - nring_) % 16];
             run_band_ = s.band; run_doing_ = s.cls; in_p_ = true; runs++;
-            if (attacking(s.cls)) punished.n++;
+            if (attacking(s.cls) && att_open_) { punished.n++; att_open_ = false; }   // at most one per attack start (n <= d)
             if (run_band_ >= 0) runs_spot[run_band_][run_doing_ & 15]++;
             run_pos_.push_back(RunPos{ t.px, t.pz, 0 });
         }
@@ -231,6 +232,13 @@ inline void MatchStats::finish()
     if (finished_) return;
     finished_ = true;
     if (wake_open_) { wake_choice[kWakeWait]++; wake_open_ = false; }
+    edge_split_();
+    // review L1-1: the position buffers are only needed for the split; a kept MatchLine must not hold them
+    std::vector<float>().swap(pos_); std::vector<float>().swap(mine_); std::vector<RunPos>().swap(run_pos_);
+}
+
+inline void MatchStats::edge_split_()
+{
     const size_t n = pos_.size() / 2;
     if (n < 100) return;
     std::vector<double> xs, zs;

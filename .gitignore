@@ -203,6 +203,9 @@ __pycache__/
 !/installer/tools/ghost_gt_test.cpp
 !/installer/tools/ghost_gt_test.sh
 !/installer/tools/ghost_key_vectors.csv
+!/installer/tools/ghost_advice_test.cpp
+!/installer/tools/ghost_advice_test.sh
+!/installer/tools/ghost_stats_vectors.csv
 !/installer/tools/snapshot_hostthr_test.cpp
 !/installer/tools/snapshot_hostthr_test.sh
 !/installer/tools/native_fight_test.cpp

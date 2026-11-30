@@ -406,7 +406,7 @@ inline void rules(const Ctx& c, const jgh::Ghost* g, std::vector<Advice>* out)
             { "guard_mid", "Mid range guard", l.guard_band[1], p.guard_band[1], (uint32_t)kMinEvents, true, 1 },
             { "guard_far", "Far range guard", l.guard_band[2], p.guard_band[2], (uint32_t)kMinEvents, true, 2 },
             { "cont", "Attacking on after a hit", l.cont, p.cont, (uint32_t)kMinCont, true, 3 },
-            { "punished", "Attacks hit back", l.punished, p.punished, (uint32_t)kMinPunish, false, 4 },
+            { "punished", "Attacks that were hit back", l.punished, p.punished, (uint32_t)kMinPunish, false, 4 },
             { "pun_given", "Punishing missed attacks", l.pun_given, p.pun_given, (uint32_t)kMinPunish, true, 5 },
         };
         for (const T& t : ts) {
@@ -415,7 +415,7 @@ inline void rules(const Ctx& c, const jgh::Ghost* g, std::vector<Advice>* out)
             if (!better) continue;   // a dip is covered by the best-matches rules; the trend line praises progress
             Advice x = make(1300 + t.id, kCoach, kActNone, t.stat, t.a, ml, t.b, mp, "last", "before");
             char h[320];
-            std::snprintf(h, sizeof h, "%s %s: %s in your last %d matches (%s), %s before", t.lead, up ? "is up" : "is down", pct(rate(t.a)).c_str(), ml,
+            std::snprintf(h, sizeof h, "%s: %s to %s in your last %d matches (%s), %s before", t.lead, up ? "up" : "down", pct(rate(t.a)).c_str(), ml,
                           ofs(t.a.n, t.a.d).c_str(), pct(rate(t.b)).c_str());
             x.headline = std::string(h).substr(0, 90);
             std::snprintf(h, sizeof h, "%s: %s in your last %d matches (%s), %s in the %d matches before them (%s).", t.lead, pct(rate(t.a)).c_str(), ml,
@@ -521,6 +521,7 @@ inline void waiting(const Ctx& c, std::vector<Waiting>* out)
     for (const S& s : ss) {
         const bool a_short = s.a.d < s.need, b_short = s.b.d < s.need;
         if (!a_short && !b_short) continue;
+        if (s.a.d == 0 && s.b.d == 0) continue;   // never seen at all (no knockdowns yet, or no move map): nothing to estimate
         const jgs::Counter& sh = a_short && (!b_short || s.a.d <= s.b.d) ? s.a : s.b;
         const int m = &sh == &s.a ? s.ma : s.mb;
         const double per = m ? (double)sh.d / m : 0;
@@ -642,6 +643,7 @@ inline Result advise(const jgs::StatsFile& f, int character, const jgh::Ghost* o
     std::stable_sort(cand.begin(), cand.end(), [](const Advice& x, const Advice& y) { return x.impact != y.impact ? x.impact > y.impact : x.id < y.id; });
     std::vector<std::string> seen;
     for (Advice& a : cand) {
+        if (o.simple_only && a.id == 33) continue;   // review L1-2: wake-up drills are not in the first version (13.S); the stat stays in Result::stats
         if (o.simple_only && a.slider >= 0 && !simple_slider(a.slider)) {
             if (a.act == kActSlider) continue;
             a.slider = -1; a.step = 0; a.ghost_word.clear();
