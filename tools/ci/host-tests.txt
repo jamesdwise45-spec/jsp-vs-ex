@@ -86,6 +86,8 @@ posix   | installer/tools/label_face_test.sh
 # ghost creative control lane 1: the per-match counters (jsp_ghost_stats.h, ghost_stats.py, shared vectors) and the suggestion engine (jsp_ghost_advice.h)
 posix   | installer/tools/ghost_advice_test.sh
 all     | installer/tools/ghost_stats_test.py
+# ghost creative control lane 3: the in-game ghost builder (jsp_ghost_build.cpp) gives the same bytes as ghost_build.py
+posix   | installer/tools/ghost_build_parity_test.sh
 posix   | installer/tools/fight_setup_rule_test.sh
 posix   | installer/tools/stall_rule_test.sh
 posix   | installer/tools/sharepad_wd_test.sh
