@@ -233,6 +233,8 @@ __pycache__/
 !/installer/tools/online_roomdata_test.sh
 !/installer/tools/np_room_tag_test.c
 !/installer/tools/np_room_tag_test.sh
+!/installer/tools/refresh_pick_test.c
+!/installer/tools/refresh_pick_test.sh
 !/installer/tools/menu_lang_test.cpp
 !/installer/tools/menu_lang_test.sh
 !/installer/tools/train_readout_test.cpp

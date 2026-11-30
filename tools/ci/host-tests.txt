@@ -28,6 +28,7 @@ all     | tools/ci/test_host_tests.py
 all     | tools/ci/test_mod_verify.py
 # the fan site and the drawn art; Pillow is installed only in the Linux job
 posix   | tools/site/test_site.py
+all     | installer/tools/refresh_match_test.py
 # release.yml runs the tag step on ubuntu-latest, and this test fakes `gh` with an extension-less script that Windows' CreateProcess cannot start (not a product problem)
 posix   | tools/ci/test_release_tag.py
 posix   | installer/tools/online_settings_test.sh
@@ -69,6 +70,8 @@ posix   | installer/tools/online_recent_test.sh
 posix   | installer/tools/online_roomdata_test.sh
 # toolkit patch 7943 (the room tag in the external data, the port's own room list, on_search's 32-byte entry bound): the real sceNpMatching2.c, psnr stubbed
 posix   | installer/tools/np_room_tag_test.sh {toolkit} {scratch}
+# toolkit patch 8051 (REFRESH_MATCH: the fullscreen display-mode pick, rsx_refresh_pick.h)
+posix   | installer/tools/refresh_pick_test.sh {toolkit} {scratch}
 posix   | installer/tools/native_fight_test.sh
 posix   | installer/tools/ghost_rec_test.sh
 all     | installer/tools/ghost_build_test.py
@@ -165,6 +168,7 @@ exclude | installer/tools/online_code_test.cpp | compiled and run by online_code
 exclude | installer/tools/online_recent_test.cpp | compiled and run by online_recent_test.sh
 exclude | installer/tools/online_roomdata_test.cpp | compiled and run by online_roomdata_test.sh
 exclude | installer/tools/np_room_tag_test.c | compiled and run by np_room_tag_test.sh
+exclude | installer/tools/refresh_pick_test.c | compiled and run by refresh_pick_test.sh
 exclude | installer/tools/native_fight_test.cpp | compiled and run by native_fight_test.sh
 exclude | installer/tools/ghost_rec_test.cpp | compiled and run by ghost_rec_test.sh
 exclude | installer/tools/ghost_core_test.cpp | compiled and run by ghost_core_test.sh

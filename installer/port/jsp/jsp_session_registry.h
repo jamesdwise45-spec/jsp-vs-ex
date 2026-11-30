@@ -134,6 +134,7 @@ inline constexpr LocalSetting kLocalOnly[] = {
     // anchor gfx-stutter 8041-8049
     { "STUTTER_CSV", "video: diagnostic (toolkit 8041, per-batch timing CSV; host timers and a log file only)" },
     // anchor gfx-refresh 8051-8059
+    { "REFRESH_MATCH", "video: presentation only (toolkit 8051, fullscreen sets the screen to 60/120/240 Hz; the game's clock is unchanged)" },
     // anchor gfx-atmos 8061-8069
     // anchor gfx-autores (port/launcher settings)
     // anchor t16-menuauto

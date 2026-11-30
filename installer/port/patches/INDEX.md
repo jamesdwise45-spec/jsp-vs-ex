@@ -210,5 +210,6 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8039 | anchor | end of the gfx-pace range 8031-8039: its rows go above this line |  |  |  | - |
 | 8041 | fix | Patch 8041 (diagnostic, after 8005): STUTTER_CSV=<file>, one row per presented batch with where its time went (off by default). | rsx_d3d12_backend.c, cellGcmSys.c | perf_now, init_d3d12, psow_worker, sc_pipeline_warm, sc_pipeline_hz_impl, fp_async_on ... | PERF, STUTTER_CSV, HITCH | J-Stars |
 | 8049 | anchor | end of the gfx-stutter range 8041-8049: its rows go above this line |  |  |  | - |
+| 8051 | fix | Patch 8051 (J-Stars, presentation only, REFRESH_MATCH=auto; off by default): borderless fullscreen switches its screen to a refresh rate | rsx_d3d12_backend.c, rsx_refresh_pick.h | win_set_fullscreen, d3d12_wndproc, create_window, rsx_d3d12_backend_init | REFRESH_MATCH | J-Stars |
 | 8059 | anchor | end of the gfx-refresh range 8051-8059: its rows go above this line |  |  |  | - |
 | 8069 | anchor | end of the gfx-atmos range 8061-8069: its rows go above this line |  |  |  | - |
