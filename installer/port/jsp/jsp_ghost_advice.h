@@ -447,7 +447,7 @@ inline void rules(const Ctx& c, const jgh::Ghost* g, std::vector<Advice>* out)
     }
 }
 
-// matchups: the opponent with the worst share of exchanges lost (5+ matches), against all the other opponents
+// matchups: the opponent who hit you first in the largest share of exchanges (5+ matches), against all the other opponents
 inline void matchups(const Ctx& c, std::vector<Matchup>* mu, std::vector<Advice>* out)
 {
     std::map<int, std::vector<const jgs::MatchLine*>> by;
@@ -477,10 +477,13 @@ inline void matchups(const Ctx& c, std::vector<Matchup>* mu, std::vector<Advice>
     Advice x = make(200 + worst, kCoach, kActDrill, "matchup", wa, wma, wo, wmo, "opponent", "others");
     const std::string n = char_name(worst);
     char h[320];
-    std::snprintf(h, sizeof h, "Against %s: you lost %s of exchanges at %s range (%d matches), %s vs others", n.c_str(), pct(rate(wa)).c_str(), band_low(wb), wma,
+    std::snprintf(h, sizeof h, "Against %s: hit first in %s of %s-range exchanges (%d matches), %s vs others", n.c_str(), pct(rate(wa)).c_str(), band_low(wb), wma,
                   pct(rate(wo)).c_str());
+    if (std::strlen(h) > 90)   // a long fighter name: the short form keeps both numbers and the sample size
+        std::snprintf(h, sizeof h, "vs %s: hit first in %s of %s-range exchanges (%d matches), others %s", n.c_str(), pct(rate(wa)).c_str(), band_low(wb), wma,
+                      pct(rate(wo)).c_str());
     x.headline = std::string(h).substr(0, 90);
-    std::snprintf(h, sizeof h, "Against %s you lost %s of the exchanges at %s range (%s, %d matches). Against your other opponents: %s (%s, %d matches).", n.c_str(),
+    std::snprintf(h, sizeof h, "Against %s you got hit first in %s of the exchanges at %s range (%s, %d matches). Against your other opponents: %s (%s, %d matches).", n.c_str(),
                   pct(rate(wa)).c_str(), band_low(wb), ofs(wa.n, wa.d).c_str(), wma, pct(rate(wo)).c_str(), ofs(wo.n, wo.d).c_str(), wmo);
     x.why = h;
     x.drill_band = wb; x.drill_goal = kGoalWinExchange; x.drill_opponent = worst;
