@@ -124,6 +124,9 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "FX_SOFT", "video: presentation only (toolkit 8021, soft effect edges; off until its before/after sheet is approved)" },
     { "SHADOW_PCF", "video: presentation only (toolkit 8022, filtered shadow edges; off until its before/after sheet is approved)" },
     // anchor gfx-pace 8031-8039
+    { "PACE", "video: presentation only (toolkit 8031, when Present is called; the flip/vblank ticks are untouched)" },
+    { "PRESENT_TEAR", "video: presentation only (toolkit 7940, tearing-allowed present)" },
+    { "WAITABLE_SC", "video: presentation only (toolkit 7940, frame-latency waitable swap chain)" },
     // anchor gfx-autores (port/launcher settings)
     // anchor hdtex 7990-7999
     // anchor gt-native-ui
