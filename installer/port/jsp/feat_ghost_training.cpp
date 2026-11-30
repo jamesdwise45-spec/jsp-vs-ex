@@ -47,7 +47,15 @@
  * and "What would my ghost do here?" shows the live situation with and without the edits. In a ghost match a change asks the game's
  * Restart (the edits play from the restarted match); in practice and drills it plays from the next decision.
  * NEXT VERSION (in the notes): the situation picker, only-answer-here (jgh::Filter), per-exchange reset and goals, saved drills and their
- * codes, Replay this exact moment (jsp_ghost_drill.h has them, host-tested), the preview for a chosen situation, training data + rebuild.
+ * codes, Replay this exact moment (jsp_ghost_drill.h has them, host-tested), the preview for a chosen situation, picking training data.
+ * REBUILD MY GHOST (the owner 2026-11-30: "will players be able to turn their ghost recording data on for online battles ... can you try to
+ * make it right now?"): the Workshop's Rebuild row (lane 5's Model, rebuild lane) runs lane 3's C++ builder (jgb::Job, its own thread) over
+ * the player's OWN side of their recordings in run\ghost_rec (offline, and the online rollback _net files when "Also record online
+ * matches" is on; never an _opp file, never another player's tag), only from the pause menu in offline 1 Player Training and not during a
+ * ghost match. The new file is written beside the old one (<ghost>.new); on success the old one is kept as <ghost>.old, the new one takes
+ * its name, the list and the profile are read again (the .jgtune edits are kept, also when the id changed), and the driver is re-armed
+ * here on the pad-read thread (it plays from the next fight). A cancel, a failure or the pause closing keeps the old ghost. Nothing is
+ * uploaded.
  * The other lanes' headers: while they are not all merged the block compiles out (the gt0 rows stay as they were); JSP_GHOST_CC_REQUIRED=1
  * (the integration build: lane 4's merge sets it as the default below) turns a missing header into a hard #error, so a release can never
  * quietly ship without the feature. */
@@ -73,6 +81,9 @@
 #include "jsp_ghost_profile.h"
 #include "jsp_ghost_drill.h"
 #include "jsp_ghost_ui.h"
+#include "jsp_ghost_build.h"
+#include "jsp_ghost_reclist.h"
+#include <memory>
 #endif
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -605,6 +616,7 @@ jga::Result g_adv; bool g_adv_dirty = true; std::string g_adv_key;
 jgd::DrillSpec g_drill_spec; bool g_drill_cc = false;   // the drill an Advice line asked for (else gt0's Practice this spot)
 bool g_cc_req = false;                  // our own Restart request: the match restarts with the edits
 std::string g_cc_note;                  // a one-off line for the help bar (a refused drill)
+bool g_menu_up = false;                 // the Training menu's windows are up (jsp_ghost_menu_opened / _closed): the game is paused
 #endif
 #if !JSP_GT_CC
 void cc_new_round() {}
@@ -937,8 +949,10 @@ struct HostImpl final : jgw::Host {
         int was = -1;
         if (set_time(jgt::kStandardTime, &was)) { g_time_was = was; g_go = g_flow.start(); say("guided setup: Start Ghost Match at Normal (the game's Restart is asked)"); }
     }
-    int rebuild(jgb::Progress** pr) override { if (pr) *pr = nullptr; return -1; }        // NEXT VERSION (lane 3's C++ builder)
-    std::vector<jgp::RecInfo> recordings() override { return {}; }                       // NEXT VERSION (training data)
+    int rebuild(jgb::Progress** pr) override;                                             // Rebuild my ghost (below)
+    std::vector<jgp::RecInfo> recordings() override;
+    int can_rebuild() override;
+    bool rebuild_done(Rebuilt* out) override;
 };
 HostImpl g_host;
 jgw::Model& model() { static jgw::Model m(&g_host); return m; }
@@ -952,6 +966,186 @@ void cc_arm_tune(const jgh::Tune** t)
     *t = g_tune.on ? &g_tune : nullptr;
 }
 void cc_off() { g_cc_req = false; g_drill_cc = false; g_tune_pending = false; }
+
+// ---- REBUILD MY GHOST (see the header). All on the pad-read thread except the builder itself (jgb::Job's thread, which touches only its
+// own copies and its Progress). ----
+std::unique_ptr<jgb::Job> g_rb_job;     // the last rebuild (kept until the next one: the Model reads its Progress)
+bool g_rb_handled = true;               // its end is dealt with (the file swapped in, or the old one kept)
+std::string g_rb_path;                  // the ghost file being rebuilt
+jgh::Ghost g_rb_old;                    // the ghost before (for "how much it changed")
+jgp::Profile g_rb_prof; std::string g_rb_prof_id;   // the player's edits and their id before (kept when the new file has another id)
+uint32_t g_rb_online = 0;               // the online (_net) matches handed to the builder
+std::string g_rb_stop;                  // why it was cancelled by us ("" none)
+jgw::Host::Rebuilt g_rb_out; bool g_rb_out_ready = false;
+// the recordings on this PC (*.csv in run\ghost_rec; a file still being written, .csv.part, is not one)
+std::vector<std::string> rec_files()
+{
+    std::vector<std::string> v;
+#ifdef _WIN32
+    const std::string d = rec_dir();
+    if (d.empty()) return v;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((d + "\\*.csv").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return v;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const std::string nm = fd.cFileName;
+        if (nm.size() < 5 || nm.compare(nm.size() - 4, 4, ".csv") != 0) continue;
+        v.push_back(d + "\\" + nm);
+        if (v.size() >= 4096) break;   // bounded (the header scan reads a little of each)
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#endif
+    return v;
+}
+// the old file's idnt (format 2): its ghost version, id and creator, so the rebuilt ghost keeps its identity (version + 1, parent = the
+// old body SHA-256). false: no idnt (a format 1 ghost gets a new id; its edits are carried over below).
+bool old_idnt(const std::vector<uint8_t>& d, int* ver, std::string* id, std::string* creator)
+{
+    if (d.size() < (size_t)jgh::kHeader + 4 || std::memcmp(d.data(), "JGHOST\r\n", 8)) return false;
+    const uint8_t* b = d.data() + jgh::kHeader; const size_t body = d.size() - jgh::kHeader;
+    const uint32_t cnt = jgh::rd16(b);
+    if (cnt > jgh::kMaxSections || 4 + 12ull * cnt > body) return false;
+    for (uint32_t i = 0; i < cnt; i++) {
+        const uint8_t* e = b + 4 + 12 * i;
+        const uint32_t t = jgh::rd32(e), off = jgh::rd32(e + 4), sz = jgh::rd32(e + 8);
+        if (t != jgh::tag("idnt") || sz < 60 || (uint64_t)off + sz > body) continue;
+        const uint8_t* x = b + off;
+        bool any = false; for (int j = 0; j < 16; j++) any |= x[4 + j] != 0;
+        if (!any) return false;
+        *ver = jgh::rd16(x + 2); *id = jgp::hex_of(x + 4, 16);
+        bool cre = false; for (int j = 0; j < 8; j++) cre |= x[52 + j] != 0;
+        *creator = cre ? jgp::hex_of(x + 52, 8) : std::string();
+        return true;
+    }
+    return false;
+}
+int cc_can_rebuild()
+{
+    std::string w;
+    if (!jsp_tr_active() || !usable(&w)) return 0;   // offline, 1 Player Training only (the online gate stays: jsp_ghost_ws is nullptr then)
+    ensure_profile();
+    if (!g_pghost_ok || !own_now()) return 0;         // the player's own ghost only
+    if (g_flow.live() && !post_match()) return 2;     // shown locked: the ghost is playing this match
+    return 1;
+}
+std::vector<jgp::RecInfo> cc_recordings() { return jgp::scan_headers(rec_files()); }
+int cc_rebuild(jgb::Progress** pr)
+{
+    if (pr) *pr = nullptr;
+    if (g_rb_job && (!g_rb_handled || g_rb_job->running())) return jgw::kRbBusy;
+    const int can = cc_can_rebuild();
+    if (can == 0) return own_now() ? jgw::kRbNotNow : jgw::kRbNoGhost;
+    if (can == 2 || !g_menu_up) return jgw::kRbNotNow;   // only from the pause menu (the game is paused), never during a ghost match
+    const int ch = (int)g_pghost.character;
+    const std::vector<jgp::RecInfo> mine = jgw::own_recs(cc_recordings(), ch, tag_of_player());
+    if ((int)mine.size() < jgt::kRebuildMin) return jgw::kRbTooFew;
+    std::vector<uint8_t> old;
+    if (FILE* f = std::fopen(g_prof_path.c_str(), "rb")) { old.resize(jgh::kMaxFile + 1); old.resize(std::fread(old.data(), 1, old.size(), f)); std::fclose(f); }
+    jgb::Options o;
+    o.alias = g_pghost.alias;   // the header alias stays: it is how this ghost is known as the player's own (own_now: alias == tag)
+    o.level = g_pghost.level >= 1 && g_pghost.level <= 4 ? g_pghost.level : 4;
+    o.format = 2; o.in_game = true;   // never "sharing agreed" or "credit by alias": a rebuild asks for neither (nothing is uploaded)
+    int ver = 0; std::string id, cre;
+    if (old_idnt(old, &ver, &id, &cre) && ver >= 1 && ver < 65535) { o.ghost_id = id; o.ghost_version = ver + 1; o.parent = jgp::hex_of(g_pghost.sha, 32); o.creator = cre; }
+    jgp::Profile p = g_prof; p.name.clear();   // the builder takes a profile name as the alias: kept off so the alias above stays
+    jgp::Selection sel; sel.character = ch;
+    g_rb_online = 0; for (const jgp::RecInfo& r : mine) if (r.online) g_rb_online++;
+    g_rb_old = g_pghost; g_rb_path = g_prof_path; g_rb_prof = g_prof; g_rb_prof_id = g_prof_id; g_rb_stop.clear();
+    const std::string out = g_rb_path + ".new";
+    std::remove(out.c_str());
+    g_rb_job = std::make_unique<jgb::Job>();
+    if (!g_rb_job->start(mine, sel, p, ch, out, o)) { g_rb_job.reset(); return jgw::kRbFailed; }
+    g_rb_handled = false; g_rb_out_ready = false;
+    char b[64]; std::snprintf(b, sizeof b, "%zu (%u online)", mine.size(), g_rb_online);
+    say("Rebuild my ghost: started from the player's own side of %s recordings", b);
+    *pr = &g_rb_job->progress();
+    return jgw::kRbStarted;
+}
+// the ghost list read again (a header changed) with the same ghost picked, then its profile
+void reload_picked(const std::string& path)
+{
+    g_list_char = -2; ensure_list();
+    for (size_t i = 0; i < g_list.size(); i++) if (g_list[i].ok && g_list[i].e.path == path) g_pick = (int)i;
+    g_prof_path.clear(); ensure_profile();
+}
+bool move_over(const std::string& from, const std::string& to)
+{
+#ifdef _WIN32
+    return MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return std::rename(from.c_str(), to.c_str()) == 0;
+#endif
+}
+// the builder ended: the new ghost in (the old one kept as <ghost>.old), read again, the edits kept, the driver re-armed; or the old one
+// left exactly as it was. Pad-read thread only (jsp_gt_tick, or the Model asking through rebuild_done on the same thread).
+void cc_rebuild_finish()
+{
+    if (!g_rb_job || g_rb_handled || g_rb_job->running()) return;
+    g_rb_job->join();
+    g_rb_handled = true;
+    const jgb::BuildResult r = g_rb_job->result();
+    jgw::Host::Rebuilt out; out.online = std::min<uint32_t>(g_rb_online, r.matches); out.before = g_rb_old.matches;
+    const std::string nw = g_rb_path + ".new", bak = g_rb_path + ".old";
+    if (!r.ok) {
+        std::remove(nw.c_str());
+        out.cancelled = g_rb_job->progress().cancel.load();
+        out.why = out.cancelled ? g_rb_stop : r.why;
+        say("Rebuild my ghost: %s; the old ghost is kept", out.cancelled ? "stopped" : "not rebuilt", "");
+        if (!out.cancelled) say("Rebuild my ghost: the builder said: %s", r.why.c_str());
+    } else if (!move_over(g_rb_path, bak)) {
+        std::remove(nw.c_str()); out.why = "the old ghost file could not be set aside";
+        say("Rebuild my ghost: %s; the old ghost is kept", out.why.c_str());
+    } else if (!move_over(nw, g_rb_path)) {
+        move_over(bak, g_rb_path); std::remove(nw.c_str()); out.why = "the new ghost file could not be put in place";
+        say("Rebuild my ghost: %s; the old ghost is kept", out.why.c_str());
+    } else {
+        // read again: the ghost list (its header changed), the ghost, its profile id (the idnt id when kept, else a new one)
+        reload_picked(g_rb_path);
+        if (!g_pghost_ok || g_prof_path != g_rb_path) {   // the new file does not load: the old one goes back
+            move_over(bak, g_rb_path); reload_picked(g_rb_path);
+            out.why = "the new ghost file could not be read";
+            say("Rebuild my ghost: %s; the old ghost is back", out.why.c_str());
+        } else {
+            if (g_prof_id != g_rb_prof_id) {   // a new id (a format 1 ghost): the player's edits move to it unless it already has some
+                std::string t;
+                if (!read_text(tune_path(), &t, 256u << 10)) { g_prof = g_rb_prof; save_profile(); compile_tune(level_now()); }
+            }
+            out.ok = true; out.matches = r.matches; out.coverage = r.coverage; out.cpu_fill = r.cpu_fill;
+            out.changed = jgw::ghost_change(g_rb_old, g_pghost);
+            g_adv_dirty = true; g_like_gen++; g_gen++;
+            // the driver holds the old ghost: armed again with the new file (it plays from the next fight; lane 2 swaps it in there)
+            if (g_armed_path == g_rb_path && (g_flow.armed() || g_flow.live() || g_flow.drill())) arm_driver("the rebuilt ghost");
+            char b[96]; std::snprintf(b, sizeof b, "%u matches (%u online), %.0f%% of its choices new", r.matches, out.online, out.changed < 0 ? 0.0 : 100 * out.changed);
+            say("Rebuild my ghost: done: %s; the old one is kept as .old", b);
+        }
+    }
+    g_rb_out = out; g_rb_out_ready = true;
+}
+// every pad read: a rebuild only runs while the pause menu is up in offline Training; then its end is dealt with and the Model told
+void cc_rebuild_tick()
+{
+    if (!g_rb_job) return;
+    if (g_rb_job->running() && !g_rb_job->progress().cancel.load()) {
+        std::string w;
+        const char* why = !jsp_tr_active() ? "Training was left" : !usable(&w) ? "an online or 2 Players session began" : !g_menu_up ? "the pause menu closed" : nullptr;
+        if (why) { g_rb_stop = std::string("stopped: ") + why; g_rb_job->cancel(); say("Rebuild my ghost: cancelled (%s)", why); }
+    }
+    cc_rebuild_finish();
+    if (g_rb_out_ready || model().rebuilding()) model().poll();
+    if (!g_menu_up && model().active() && !model().rebuilding()) model().close();   // a result nobody can see now: the log has it
+}
+int HostImpl::rebuild(jgb::Progress** pr) { return cc_rebuild(pr); }
+std::vector<jgp::RecInfo> HostImpl::recordings() { return cc_recordings(); }
+int HostImpl::can_rebuild() { return cc_can_rebuild(); }
+bool HostImpl::rebuild_done(Rebuilt* o)
+{
+    cc_rebuild_finish();
+    if (!g_rb_out_ready) return false;
+    if (o) *o = g_rb_out;
+    g_rb_out_ready = false;
+    return true;
+}
 // the Model's own row of a type (the Simple page's Style row): G_STYLE forwards its keys there, so both rows share one rule (the 60 % floor)
 int model_row(int type) { jgw::Model& m = model(); m.refresh(); for (int r = 0; r < m.rows(); r++) if (m.row_type(r) == type) return r; return -1; }
 #endif  // JSP_GT_CC
@@ -1008,6 +1202,9 @@ extern "C" void jsp_gt_tick(void)
             if (!jsp_hook_chain::install<save_fn_t>(0x0014E898u, save_update_gt, &g_orig_save_update)) say("WARNING: the save update could not be wrapped: rewards are only undone in the live save");
             else say("the save update is wrapped (ghost matches write no rewards)"); }
     }
+#if JSP_GT_CC
+    cc_rebuild_tick();   // Rebuild my ghost: cancelled when the pause closes or Training is left; its end dealt with here (pad-read thread)
+#endif
     static bool fight_prev = false;
     static unsigned long long gone_at = 0;   // since when the pause has been away while a request waits for the game's answer
     if (!jsp_training_active()) {   // Training left: everything back
@@ -1461,6 +1658,7 @@ extern "C" void jsp_ghost_menu_opened(int game_row)
 {
     g_nudge.reset();   // g7: the menu takes the pad while its windows are on, so the pad hook may not see the request end
 #if JSP_GT_CC
+    g_menu_up = true;
     if (g_cc_req && game_row == jgt::kGameRestart) {   // our restart for the edits: No keeps them waiting for the next match
         g_cc_req = false; if (g_time_was >= 0) set_time(g_time_was, nullptr); g_time_was = -1;
         say("the game's Restart was declined: your edits play from the next match"); return;
@@ -1478,6 +1676,7 @@ extern "C" void jsp_ghost_menu_closed(void)
     g_consent.forget_ask(); g_online.forget_ask(); g_del.forget(); g_rec_files = -1;
 #if JSP_GT_CC
     g_cc_note.clear();
+    g_menu_up = false;   // a rebuild still running is cancelled on the next tick (it runs only while paused): the old ghost stays
     if (model().active()) model().close();   // the pause closed with the Workshop open: a match asks its restart once (lane 5's close)
 #endif
     if (g_explain_shown) { g_explain_shown = false; read_progress(); if (!jgt::explainer_seen(g_prog)) { jgt::mark_explainer_seen(&g_prog); save_progress(); } }
