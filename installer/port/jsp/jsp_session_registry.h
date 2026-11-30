@@ -131,6 +131,9 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "PACE", "video: presentation only (toolkit 8031, when Present is called; the flip/vblank ticks are untouched)" },
     { "PRESENT_TEAR", "video: presentation only (toolkit 7940, tearing-allowed present)" },
     { "WAITABLE_SC", "video: presentation only (toolkit 7940, frame-latency waitable swap chain)" },
+    // anchor gfx-stutter 8041-8049
+    // anchor gfx-refresh 8051-8059
+    // anchor gfx-atmos 8061-8069
     // anchor gfx-autores (port/launcher settings)
     // anchor hdtex 7990-7999
     { "HD_TEXTURES", "video: presentation only (HD textures P3: the disc-locked pack, jsp_hdtex.cpp + toolkit 7996; never writes guest memory)" },
