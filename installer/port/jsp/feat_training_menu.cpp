@@ -810,7 +810,8 @@ bool ws_poll(jgw::Model* m, unsigned long long now, bool force)
     }
     if (!jptskin::ws_ok(*S)) { std::printf("[trainmenu] Ghost Workshop: the game's Style A art is not all there; closed\n"); std::fflush(stdout); m->close(); return false; }
     g_wa.card_mode = !m->is_open();
-    if (m->gen() != g_wa.gen || force) {
+    bool lost; { std::lock_guard<std::mutex> lk(g_pmu); lost = !g_ps.ws_ready && !g_ps.ws_pending; }   /* the windows went and came back: paint again */
+    if (m->gen() != g_wa.gen || force || lost) {
         g_wa.gen = m->gen();
         g_wa.view = ws_view(*m);
         ws_targets(*m, *g_wa.view, now);
@@ -990,7 +991,7 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
             }
             pressed = 0;
         }
-        if (ws_poll(ws, now, false)) return 1;
+        if (ws_poll(ws, now, false) && (was || !pressed)) return 1;   /* a toast over the menu: a press goes on to the menu (it then redraws) */
         if (was) { g_wa.gen = -1; draw(); return 1; }   /* the Workshop closed: the Ghost category again */
     }
     if (!pressed) {   /* a newly painted view (the worker), or the cached pictures again (another user may have had the layer) */
