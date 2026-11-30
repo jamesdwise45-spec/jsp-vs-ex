@@ -331,7 +331,7 @@ enum Kind { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
 inline std::vector<int> rows_for(bool match)
 {
     if (match) return { G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, G_VS };
-    return { G_GHOST, G_LEVEL, G_VS, G_START, G_RECORD, G_DELETE };
+    return { G_START, G_GHOST, G_LEVEL, G_VS, G_RECORD, G_DELETE };   // the first row starts a match: Start, Down, Cross, Cross, Up, Cross
 }
 inline int cat_of(int id, bool match = true)
 {
@@ -368,7 +368,7 @@ inline const char* row_help(int id)
     switch (id) {
     case G_GHOST: return "The installed ghosts of the opponent's fighter (the ghosts folder beside the game).";
     case G_LEVEL: return "Easy, Normal, Hard or Full.";
-    case G_START: return "Restarts this fight as a standard match: real KOs, a timer, no refill, practice settings off.";
+    case G_START: return "A ghost fights like a real player: it learned from their matches. Cross: a real match against it (KOs, timer).";
     case G_RECORD: return kRecordHelp;
     case G_BACK: return "Restarts this fight with the practice rules and your settings as they were.";
     case G_SURE: return "How much of the ghost's play this answer comes from.";
