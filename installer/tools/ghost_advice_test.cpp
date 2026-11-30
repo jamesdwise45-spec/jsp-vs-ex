@@ -7,6 +7,7 @@
 //   ghost_advice_test --report [--ghost G.jghost] [--movemap M.csv] REC.csv ...
 //       the lines and advice of real recordings (aggregate numbers only; nothing from the "# player" lines is ever read)
 #include "../port/jsp/jsp_ghost_advice.h"
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -402,6 +403,34 @@ static void check_no_record(const jga::Result& r)
     for (const jga::StatRow& s : r.stats) v.push_back(s.label);
     for (const std::string& s : v) { const bool bad = shows_record(s); CHECK(!bad); if (bad) std::printf("  shows a record: %s\n", s.c_str()); }
 }
+// owner 2026-11-30: "i dont want the win vs loss data on the ghost showing". No text the player can see (advice headlines, Why? card
+// lines and labels, action / ghost words, waiting lines, stat labels) holds won, lost, win, wins, loss or losses as a word, any case.
+static bool has_wl_word(const std::string& s)
+{
+    static const char* const ws[] = { "won", "lost", "win", "wins", "loss", "losses" };
+    for (size_t i = 0; i < s.size();) {
+        if (!std::isalpha((unsigned char)s[i])) { i++; continue; }
+        size_t j = i; std::string w; while (j < s.size() && std::isalpha((unsigned char)s[j])) w += char(std::tolower((unsigned char)s[j++]));
+        for (const char* x : ws) if (w == x) return true;
+        i = j;
+    }
+    return false;
+}
+static int check_no_wl_words(const jga::Result& r)
+{
+    std::vector<std::string> v = { jga::to_text(r) };
+    for (const jga::Advice& a : r.all) {
+        v.push_back(a.headline); v.push_back(a.why); v.push_back(a.action_word); v.push_back(a.ghost_word);
+        v.push_back(a.ev.side_a ? a.ev.side_a : ""); v.push_back(a.ev.side_b ? a.ev.side_b : "");
+        // the Why? card lines: the why cut at sentences, as the Workshop model cuts it
+        for (size_t s0 = 0; s0 < a.why.size();) { size_t e = a.why.find(". ", s0); e = e == std::string::npos ? a.why.size() : e + 1; v.push_back(a.why.substr(s0, e - s0)); s0 = e; }
+    }
+    for (const jga::Waiting& w : r.waiting) v.push_back(w.text);
+    for (const jga::StatRow& s : r.stats) v.push_back(s.label);
+    v.push_back(r.side_b);
+    for (const std::string& s : v) { const bool bad = has_wl_word(s); CHECK(!bad); if (bad) std::printf("  win / loss word shown: %s\n", s.c_str()); }
+    return (int)v.size();
+}
 static const jga::Advice* find(const jga::Result& r, int id) { for (const jga::Advice& a : r.all) if (a.id == id) return &a; return nullptr; }
 static const jga::Waiting* findw(const jga::Result& r, const char* s) { for (const jga::Waiting& w : r.waiting) if (!std::strcmp(w.stat, s)) return &w; return nullptr; }
 
@@ -468,11 +497,11 @@ static void test_advice(const jgh::Ghost& synth)
         jgs::StatsFile g;
         for (int i = 0; i < 12; i++) { Spec s; if (i % 2) { s.result = jgs::kWin; s.score = 1.2; s.cont = { 14, 20 }; } g.add(line_of(s, 20261101 + i)); }
         const jga::Result q = jga::advise(g, 39, nullptr, {});
-        CHECK(!std::strcmp(q.side_b, "won") && q.m_b == -1);
+        CHECK(!std::strcmp(q.side_b, "stronger") && q.m_b == -1);
         const jga::Advice* a = find(q, 31);
         CHECK(a && a->slider == jga::kCmbCont && a->step > 0 && a->drill_goal == jga::kGoalContinue);
-        if (a) { CHECK(has(a->headline, "After a hit: you kept attacking 30 % (36 of 120), 70 % in matches you won")); CHECK(!std::strcmp(a->ev.side_a, "lost") && a->ev.matches_a == -1 && a->ev.matches_b == -1);
-        if (a) { CHECK(has(a->why, "in matches you lost (36 of 120). In matches you won: 70 % (84 of 120).")); } }
+        if (a) { CHECK(has(a->headline, "After a hit: you kept attacking 30 % (36 of 120), 70 % in your stronger matches")); CHECK(!std::strcmp(a->ev.side_a, "tougher") && a->ev.matches_a == -1 && a->ev.matches_b == -1);
+        if (a) { CHECK(has(a->why, "in your tougher matches (36 of 120). In your stronger matches: 70 % (84 of 120).")); } }
         check_wording(q);
         // 12 matches, all losses: no comparison, a waiting line for it
         jgs::StatsFile h; for (int i = 0; i < 12; i++) h.add(line_of(Spec(), 20261101 + i));
@@ -640,6 +669,32 @@ static int report(int argc, char** argv)
     return 0;
 }
 
+// the won-vs-lost mode (under 5 best matches) and the best mode, every stat apart so as many advice lines fire as can: none says won / lost
+static void test_no_wl_words(const jgh::Ghost& synth)
+{
+    CHECK(has_wl_word("70 % in matches you won") && has_wl_word("Lost: 3") && has_wl_word("WINS") && has_wl_word("your 1 win.") && has_wl_word("loss"));
+    CHECK(!has_wl_word("your stronger matches") && !has_wl_word("winsome window") && !has_wl_word("lose 38%") && !has_wl_word("glossy"));
+    int n = 0, fired = 0;
+    for (int total : { 10, 12, 16, 20, 40 }) for (int simple = 0; simple < 2; simple++) {
+        jgs::StatsFile g;
+        for (int i = 0; i < total; i++) {
+            Spec s; s.opp = i % 3 ? 7 : 4;
+            const bool won = i % 2 == 1;
+            if (won) { s.result = jgs::kWin; s.score = 1.3 + 0.01 * i; s.guard[0] = { 18, 30 }; s.guard[1] = { 20, 30 }; s.cont = { 14, 20 }; s.punished = { 1, 20 };
+                       s.pun_given = { 7, 10 }; s.attack = { 70, 100 }; s.close = 30000; s.dmg[1] = 20000; s.runs[1] = 2; }
+            else { s.punished = { 9, 20 }; s.pun_given = { 1, 10 }; s.dmg[1] = 300000; s.runs[1] = 20; }
+            jgs::MatchLine l = line_of(s, 20261101 + i); l.s.input_ticks = 30 * 60 * 3; l.s.support = won ? 12 : 1;
+            l.s.wake = 4; l.s.wake_hit = won ? 0 : 3; l.s.wake_choice[jgs::kWakeAttack] = 4; g.add(l);
+        }
+        jga::Options o; o.simple_only = simple == 1;
+        const jga::Result q = jga::advise(g, 39, &synth, {}, o);
+        if (total <= 16) CHECK(!std::strcmp(q.side_b, "stronger"));   // won against lost
+        n += check_no_wl_words(q); fired += (int)q.all.size();
+        check_wording(q);
+    }
+    std::printf("no win / loss words: %d visible strings from %d advice lines checked\n", n, fired);
+}
+
 int main(int argc, char** argv)
 {
     if (argc >= 2 && !std::strcmp(argv[1], "--report")) return report(argc, argv);
@@ -652,6 +707,7 @@ int main(int argc, char** argv)
     test_file();
     test_recordings(argv[4], slurp(argv[3]), synth);
     test_advice(synth);
+    test_no_wl_words(synth);
     std::printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
     return fails ? 1 : 0;
 }

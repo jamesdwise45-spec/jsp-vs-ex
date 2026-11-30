@@ -358,7 +358,7 @@ int main(int argc, char** argv)
         auto clean = [](const std::string& s) { return s.find(" wins") == std::string::npos && s.find(" losses") == std::string::npos && s.find("record") == std::string::npos; };
         for (int r = 0; r < m.rows(); r++) { CHECK(clean(m.label(r)) && clean(m.value(r)) && clean(m.help(r))); }
         m.press(kR1); m.press(kTriangle);
-        CHECK(m.screen() == kScrWhy && m.card().label_a == "the matches you lost" && m.card().label_b == "the matches you won" && m.card().from.empty());
+        CHECK(m.screen() == kScrWhy && m.card().label_a == "your tougher matches" && m.card().label_b == "your stronger matches" && m.card().from.empty());
         for (const std::string& l : m.card().lines) CHECK(clean(l));
         CHECK(m.card().big_a == "12%" && m.card().size_b == "88 of 284");   // the play numbers stay
         m.press(kSquare); CHECK(clean(m.toast_text()));

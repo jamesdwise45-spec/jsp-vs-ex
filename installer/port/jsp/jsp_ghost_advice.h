@@ -6,7 +6,7 @@
 //   - the player now ("recent": the last 10 counted matches, 20 for the slow wake-up stat) against their own best matches (the top quarter
 //     by score, at least 5 matches); with fewer than 5 best matches, the matches they lost against the ones they won (5+ each).
 //     Owner ruling (2026-11-30): no text ever shows a win / loss count, record, rate or streak; the won / lost sides are named
-//     without counts ("matches you won") and their Evidence match counts are -1 (do not show);
+//     without counts or win / loss words ("your stronger matches" / "your tougher matches") and their Evidence match counts are -1 (do not show);
 //   - their trend: the last 10 against the 10 before;
 //   - their ghost (its own tables) against their best matches.
 // A comparison fires only when both sides have the stat's minimum events (30; 15 for combo continuation; 10 for punishes) and 5+ matches,
@@ -59,7 +59,7 @@ struct StatRow { const char* stat; const char* label; jgs::Counter recent, best,
 struct Matchup { int opponent = -1, matches = 0; uint64_t dealt = 0, taken = 0; };   // no win / loss counts (owner ruling)
 struct Result { std::vector<Advice> top; std::vector<Waiting> waiting; int my_best_steps[kSliders]; bool my_best_ok = false;
                 std::vector<StatRow> stats; std::vector<Matchup> matchups; std::vector<Advice> all;   // added: every advice that fired, ranked
-                int matches = 0; const char* side_b = ""; int m_b = 0;                                // added: "best" (m_b best matches) or "won" (m_b = -1: never shown)
+                int matches = 0; const char* side_b = ""; int m_b = 0;                                // added: "best" (m_b best matches) or "stronger" (won-vs-lost mode, m_b = -1: never shown)
                 Result() { for (int& s : my_best_steps) s = 0; } };
 
 inline constexpr int kTop = 3, kRecent = 10, kRecentSlow = 20, kMinMatches = 5, kMinEvents = 30, kMinCont = 15, kMinPunish = 10;
@@ -173,14 +173,14 @@ struct Ctx {
     double per(double x, int m) const { return m ? x / m / H : 0; }
 };
 inline bool best_mode(const Ctx& c) { return !std::strcmp(c.sb, "best"); }
-inline std::string side_a_words(const Ctx& c, int m) { if (!best_mode(c)) return "matches you lost"; char b[40]; std::snprintf(b, sizeof b, "your last %d matches", m); return b; }
-inline std::string side_b_words(const Ctx& c, int m) { if (!best_mode(c)) return "matches you won"; char b[40]; std::snprintf(b, sizeof b, "your %d best matches", m); return b; }
-inline std::string side_b_short(const Ctx& c, int m) { if (!best_mode(c)) return "matches you won"; char b[40]; std::snprintf(b, sizeof b, "your %d best", m); return b; }
+inline std::string side_a_words(const Ctx& c, int m) { if (!best_mode(c)) return "your tougher matches"; char b[40]; std::snprintf(b, sizeof b, "your last %d matches", m); return b; }
+inline std::string side_b_words(const Ctx& c, int m) { if (!best_mode(c)) return "your stronger matches"; char b[40]; std::snprintf(b, sizeof b, "your %d best matches", m); return b; }
+inline std::string side_b_short(const Ctx& c, int m) { if (!best_mode(c)) return "your stronger ones"; char b[40]; std::snprintf(b, sizeof b, "your %d best", m); return b; }
 inline Advice make(int id, Kind k, Act a, const char* stat, const jgs::Counter& ca, int ma, const jgs::Counter& cb, int mb, const char* sa, const char* sb)
 {
     Advice x{}; x.id = id; x.kind = k; x.act = a; x.impact = 0;
     // owner ruling: the won / lost sides carry no match count (-1 = do not show)
-    x.ev = Evidence{ stat, ca.n, ca.d, cb.n, cb.d, !std::strcmp(sa, "lost") ? -1 : ma, !std::strcmp(sb, "won") ? -1 : mb, sa, sb };
+    x.ev = Evidence{ stat, ca.n, ca.d, cb.n, cb.d, !std::strcmp(sa, "tougher") ? -1 : ma, !std::strcmp(sb, "stronger") ? -1 : mb, sa, sb };
     x.slider = -1; x.step = 0; x.drill_band = -1; x.drill_doing = 0xF; x.drill_goal = 0;
     return x;
 }
@@ -630,7 +630,7 @@ inline Result advise(const jgs::StatsFile& f, int character, const jgh::Ghost* o
     if (q >= kMinMatches) {
         c.A = pool(last(kRecent)); c.B = pool(best); c.A20 = pool(last(kRecentSlow)); c.B20 = c.B; c.comp = true; c.sa = "last"; c.sb = "best";
     } else {
-        c.A = pool(losses); c.B = pool(wins); c.A20 = c.A; c.B20 = c.B; c.sa = "lost"; c.sb = "won";
+        c.A = pool(losses); c.B = pool(wins); c.A20 = c.A; c.B20 = c.B; c.sa = "tougher"; c.sb = "stronger";   // the lost / won pools; the visible tags never say won / lost (owner 2026-11-30)
         c.comp = c.A.m >= kMinMatches && c.B.m >= kMinMatches;
     }
     r.side_b = c.sb; r.m_b = !std::strcmp(c.sb, "best") ? c.B.m : -1;

@@ -1772,12 +1772,12 @@ inline Pic scale_pic_x(const Pic& p, float k) { return ws_scale(p, k, 1.0f); } /
 // owner 2026-11-30: no yellow highlight behind words, no basic text). Motion is the caller's (scale-in, slide) except what `count` drives:
 // the big numbers count up and the gauges fill (Why? card), the step chevron lights and the title slab slides in (setup). Same count = same picture.
 // The owner 2026-11-30 "i dont want the win vs loss data on the ghost showing": every word these painters draw passes ws5c_no_record
-// (a count of wins / losses or a W-L record becomes "the matches you won / lost"), on top of jgt::no_record in the model.
+// (a count of wins / losses becomes "your stronger / tougher matches", a W-L record goes), on top of jgt::no_record in the model.
 // Test hook: words drawn (a host test sets this to collect every string the four painters put on screen; nullptr in the game)
 inline std::vector<std::string>*& ws5c_sink() { static thread_local std::vector<std::string>* p = nullptr; return p; }
 inline std::string ws5c_lower(std::string s) { for (char& ch : s) if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a'); return s; }
 inline bool ws5c_digits(const std::string& s) { if (s.empty()) return false; for (char ch : s) if (ch < '0' || ch > '9') return false; return true; }
-// "your 4 wins" -> "the matches you won", "3 losses" -> "the matches you lost", "won 4" -> "won", "3W 2L" / "3-2 record" / "W-L" -> gone
+// "your 4 wins" -> "your stronger matches", "3 losses" -> "your tougher matches", "won 4" -> "won", "3W 2L" / "3-2 record" / "W-L" -> gone
 inline std::string ws5c_no_record(const std::string& in)
 {
     std::vector<std::string> w; std::string cur;
@@ -1800,10 +1800,9 @@ inline std::string ws5c_no_record(const std::string& in)
         const std::string nx = i + 1 < w.size() ? ws5c_lower(core(w[i + 1])) : std::string();
         if (ws5c_digits(c) && (nx == "win" || nx == "wins" || nx == "victory" || nx == "victories" || nx == "loss" || nx == "losses" || nx == "defeat" || nx == "defeats")) {
             const bool won = nx[0] == 'w' || nx[0] == 'v';
-            if (!o.empty() && (ws5c_lower(o.back()) == "your" || ws5c_lower(o.back()) == "the" || ws5c_lower(o.back()) == "of")) {
-                if (ws5c_lower(o.back()) == "of") o.push_back("the"); else o.back() = o.back()[0] == 'Y' || o.back()[0] == 'T' ? "The" : "the";
-            } else o.push_back("the");
-            o.push_back("matches"); o.push_back("you"); o.push_back(std::string(won ? "won" : "lost") + tail(w[i + 1]));
+            if (!o.empty() && (ws5c_lower(o.back()) == "your" || ws5c_lower(o.back()) == "the")) o.back() = o.back()[0] == 'Y' || o.back()[0] == 'T' ? "Your" : "your";
+            else o.push_back("your");
+            o.push_back(won ? "stronger" : "tougher"); o.push_back("matches" + tail(w[i + 1]));   // never a won / lost word (owner 2026-11-30)
             i++; continue;
         }
         if ((lc == "won" || lc == "lost") && i + 1 < w.size() && ws5c_digits(core(w[i + 1]))) {   // "you won 4 (of 9)" -> "you won"

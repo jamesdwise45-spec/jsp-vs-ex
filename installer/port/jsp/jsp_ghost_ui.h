@@ -674,7 +674,7 @@ inline void Model::open_card_advice(const jga::Advice& a)
         if (m > 0) c.from = "(from your " + std::to_string(m) + " ghost match" + (m == 1 ? "" : "es") + ")";
     }
     // the card text: lane 1's why, cut at sentences into lines the card wraps (never a number the player did not make: it is lane 1's)
-    // the owner 2026-11-30: never a win / loss count or record on a card ("your 4 wins" reads "the matches you won"); the play numbers stay
+    // the owner 2026-11-30: never a win / loss count or record on a card ("your 4 wins" reads "your stronger matches"); the play numbers stay
     std::string w = a.why.empty() ? a.headline : a.why;
     size_t s0 = 0;
     while (s0 < w.size() && c.lines.size() < 3) {
