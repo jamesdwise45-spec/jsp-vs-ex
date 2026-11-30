@@ -213,4 +213,5 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8049 | anchor | end of the gfx-stutter range 8041-8049: its rows go above this line |  |  |  | - |
 | 8051 | fix | Patch 8051 (J-Stars, presentation only, REFRESH_MATCH=auto; off by default): borderless fullscreen switches its screen to a refresh rate | rsx_d3d12_backend.c, rsx_refresh_pick.h | win_set_fullscreen, d3d12_wndproc, create_window, rsx_d3d12_backend_init | REFRESH_MATCH | J-Stars |
 | 8059 | anchor | end of the gfx-refresh range 8051-8059: its rows go above this line |  |  |  | - |
+| 8061 | fix | Patch 8061 (after 8001-8006): atmosphere after the 3D scene, before the HUD (all off by default). | rsx_d3d12_backend.c, rsx_d3d12_atmos.inc | vp_record_cb, aa_pass, render_frame_submit | ATMOS_HAZE_RGB, ATMOS_SUN, ATMOS_SKY_FILE, TEX_HD_DIR | J-Stars |
 | 8069 | anchor | end of the gfx-atmos range 8061-8069: its rows go above this line |  |  |  | - |
