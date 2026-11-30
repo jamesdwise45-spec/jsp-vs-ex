@@ -1029,11 +1029,12 @@ static jptskin::WsView setup_view(int step)
     if (step == 4) { s.body = "Try it: fight your ghost once at Normal."; s.body2 = "Change anything later in My Ghost (Start, Ghost)."; s.take = "Fight it"; s.change = "Later"; }
     return v;
 }
-static jptskin::WsView kind_view(int kind)   // the Rebuild cards: 2 confirm, 3 progress, 4 result
+static jptskin::WsView kind_view(int kind, bool stopping = false)   // the Rebuild cards: 2 confirm, 3 progress (stopping: after Circle), 4 result
 {
     jptskin::WsView v; v.screen = 4; jptskin::WsCard& k = v.card; k.kind = kind;
     if (kind == 2) { k.title = "Rebuild my ghost?"; k.lines = { "Your ghost learns again from your 24 picked matches.", "It takes about a minute. Your edits stay." }; k.act1 = "Rebuild"; }
-    if (kind == 3) { k.title = "Rebuilding your ghost"; k.pa = 0.62; k.lines = { "Learning from match 15 of 24", "Close range, then mid and far.", "Cancel any time: your ghost stays as it was." }; }
+    if (kind == 3) { k.title = "Rebuilding your ghost"; k.pa = 0.62; k.lines = { "Reading 15 of 24 matches", "Your old ghost stays until this is done. Circle: cancel." };
+                     if (stopping) k.lines = { "Stopping...", "Your old ghost stays as it was." }; }
     if (kind == 4) { k.title = "Your ghost is rebuilt"; k.lines = { "From 24 matches: it now guards 31% up close.", "Original play 92%." }; k.act1 = "OK"; }
     return v;
 }
@@ -1138,9 +1139,11 @@ static void test_lane5c()
         std::vector<std::string> sk; ws5c_sink() = &sk; const Pic p = paint_ws_dialog(S, kind_view(kd), 1.0f); ws5c_sink() = nullptr;
         CHECK(inside(p) && p.w == dr.w);
         CHECK(has(sk, kd == 3 ? "Cancel" : "Close") && !has(sk, kd == 3 ? "Close" : "Cancel"));
-        if (kd == 3) CHECK(has(sk, "62%") && has(sk, "Learning from match 15 of 24"));
+        if (kd == 3) CHECK(has(sk, "62%") && has(sk, "Reading 15 of 24 matches"));
         for (const std::string& s : sk) CHECK(!has_record(s));
     }
+    { std::vector<std::string> sk; ws5c_sink() = &sk; CHECK(inside(paint_ws_dialog(S, kind_view(3, true), 1.0f))); ws5c_sink() = nullptr;
+      CHECK(has(sk, "Stopping...") && has(sk, "Your old ghost stays as it was.") && has(sk, "Cancel")); }
     // the guide strip: every glyph drawn (found by its colour at its place), on the game's strip, centred at the foot
     const std::vector<WsKey> keys = all_keys();
     const Ws5cGuide L = ws5c_guide_layout(S, keys);
@@ -1195,6 +1198,7 @@ static void shots(const jptskin::Set& S, const std::string& d, const char* tag)
     one("coming_next", nx, 1.0f, "What the next version adds. Cross: OK");
     for (int st = 1; st <= 4; st++) { one("setup" + std::to_string(st) + "_c0", setup_view(st), 0.0f, ""); one("setup" + std::to_string(st), setup_view(st), 1.0f, ""); }
     for (int kd = 2; kd <= 4; kd++) one("rebuild_kind" + std::to_string(kd), kind_view(kd), 1.0f, kd == 3 ? "Rebuilding. Circle: cancel (your ghost stays as it was)." : "");
+    one("rebuild_kind3_stopping", kind_view(3, true), 1.0f, "");
     std::vector<Pic> hs; for (size_t i = 0; i < sizeof(kTips) / sizeof(kTips[0]); i++) { Pic p = paint_ws_help(S, kTips[i]); p.y = int(i) * 84; hs.push_back(p); }
     std::vector<const Pic*> hp2; for (const Pic& p : hs) hp2.push_back(&p);
     ppm(d + tag + "_help_bars.ppm", hp2, std::vector<uint8_t>(), 0, 0);
