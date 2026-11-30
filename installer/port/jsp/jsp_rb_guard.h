@@ -53,7 +53,7 @@ template<class V, class F> void desync_first(V& events, F is_desync)
 }
 
 // ---- 3. Register write-back skips -------------------------------------------------------------------------------------------------------------------------------
-enum class RegSkip { None, NoSave, Ended, Moved };
+enum class RegSkip { None, NoSave, Ended, Moved, NotHeld, Depth };
 // have_save: the ring holds the target tick's register save; the rest describe one thread saved there: its HLE marker kind and caller lr at the save, and now.
 inline RegSkip regs_skip_kind(bool have_save, bool alive_now, uint32_t kind_was, uint32_t lr_was, uint32_t kind_now, uint32_t lr_now)
 {
@@ -62,12 +62,32 @@ inline RegSkip regs_skip_kind(bool have_save, bool alive_now, uint32_t kind_was,
     if (kind_now != kind_was || lr_now != lr_was) return RegSkip::Moved;
     return RegSkip::None;
 }
+// FIX (test16, root cause of the t15-e 2v2 host crash, research/CRIFS_ROOT_CAUSE.md): the toolkit's sys_lwcond_wait is a 1 ms poll, so a CRI thread "parked" in
+// its wait runs guest code about 1000 times a second. The save and the write-back ran with the threads going, so a thread could leave its wait between the
+// census and the copy: a write-back put the r31 of the wait (the CRI event, 0x009683E0) into the server loop (func_004D429C), which then called through the
+// event's lwmutex owner word (tid 15 = 0x0000000F). Now both run with the saved threads suspended (held), and "the same wait" also needs the same guest stack
+// pointer: the CRI wait function is called from 4 places, so the same call site (lr 0x004D3D4C) is reached at different stack depths (idle 0xD00F1EE0, a
+// decompression wait 0x80 deeper), and r1 from the other depth would move the stack by a frame.
+// held: the thread was suspended for the census and the copy; sp: its r1 at the save and now.
+inline RegSkip regs_skip_kind(bool have_save, bool alive_now, bool held, uint32_t kind_was, uint32_t lr_was, uint64_t sp_was, uint32_t kind_now, uint32_t lr_now,
+                              uint64_t sp_now)
+{
+    const RegSkip r = regs_skip_kind(have_save, alive_now, kind_was, lr_was, kind_now, lr_now);
+    if (r != RegSkip::None) return r;
+    if (!held) return RegSkip::NotHeld;
+    if (sp_now != sp_was) return RegSkip::Depth;
+    return RegSkip::None;
+}
+// A register save is taken only from a held thread in an HLE call (kind != 0) whose marker is reliable.
+inline bool regs_save_ok(bool held, bool alive, uint32_t kind, bool unreliable) { return held && alive && kind != 0 && !unreliable; }
 inline const char* regs_skip_name(RegSkip s)
 {
     switch (s) {
     case RegSkip::NoSave: return "no save of that tick";
     case RegSkip::Ended: return "thread ended";
     case RegSkip::Moved: return "not parked in the same wait";
+    case RegSkip::NotHeld: return "could not be suspended for the write-back";
+    case RegSkip::Depth: return "parked at the same call site at another stack depth";
     default: return "written back";
     }
 }

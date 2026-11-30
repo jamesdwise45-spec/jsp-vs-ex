@@ -1567,6 +1567,7 @@ void act_swap(uint32_t state)
 /* The pads seen in this fight and the training dummy's (reset between fights). */
 uint32_t g_pads[8]; int g_npads = 0;
 uint32_t g_dummy_pads[4]; int g_ndummy = 0;
+uint32_t g_undummied[4]; uint32_t g_undummied_v18[4], g_undummied_v1fc[4]; int g_nundummied = 0;   /* GT0 review G2: pads jsp_tr_undummy handed back */
 
 /* Pause menu (object with vtable 0x00876710). Its tables are the entries of an STPK the parent
  * object (+4) holds; 0x00498D48 finds one as pack + the offset in entry N. A table is a count at +0,
@@ -3028,7 +3029,7 @@ void training_tick()
         for (int i = 0; i < g_train_count; i++) vm_write32(g_train[i].obj + 0x1A4, 0);
     kd_dump(false);
     if (!training_fight_scene()) {
-        g_train_count = 0; g_ntmot = 0; g_npads = 0; g_ndummy = 0; g_ncombo_gauge = 0; g_combo_up = false; kd_restore();
+        g_train_count = 0; g_ntmot = 0; g_npads = 0; g_ndummy = 0; g_nundummied = 0; g_ncombo_gauge = 0; g_combo_up = false; kd_restore();
         { std::lock_guard<std::mutex> lk(g_readout_mu); g_readout.reset(); }   /* the fight is over: the next one starts blank */
         return;
     }
@@ -4629,6 +4630,8 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 extern "C" uint32_t jsp_main_menu_obj(void) { return (uint32_t)g_seen_main.obj; }
 extern "C" int jsp_main_list_open(void) { return main_list_open() ? 1 : 0; }
 extern "C" int jsp_in_menu_scene(void) { return in_menu_scene() ? 1 : 0; }
+/* for jsp_port_menu.cpp (the automatic resolution's safe mode): fight_hud_up() lives in this file's namespace */
+extern "C" int jsp_fight_hud_up(void) { return fight_hud_up() ? 1 : 0; }
 /* for feat_3v3.cpp */
 extern "C" SeenScreen* jsp_seen_charsel(void) { return &g_seen_charsel; }
 extern "C" SeenScreen* jsp_seen_main_screen(void) { return &g_seen_main; }
@@ -4787,14 +4790,37 @@ extern "C" int jsp_tr_dummy_pads(uint32_t* pads, int max) { int n = 0; for (; n 
 /* GT0 (feat_ghost_training.cpp, every tick of a ghost match): the opponent is never the training dummy. A pad the dummy rule handed to the
  * human driver (Stand: +0x18 / +0x1FC = 1) goes back to the CPU driver (3), so the AI driver keeps being called for that unit (the ghost's
  * route on its CPU slot, feat/ghost-p2); the list is cleared so its getters answer again. Returns how many pads were put back. */
+/* FIX (pre-merge review G2): the pads handed back are remembered (with their dummy values) so jsp_tr_redummy can make them the dummy again
+ * when a drill ends without a Restart (End drill) or ghost mode is left; a fight end forgets them with the pads (training_reset). */
 extern "C" int jsp_tr_undummy(void)
 {
     int n = 0;
     for (int k = 0; k < g_ndummy; k++) {
         const uint32_t o = g_dummy_pads[k];
-        if (o >= 0x10000u && o < 0xF0000000u && vm_read32(o) == 0x00875858u && vm_read32(o + 0x18) != 3) { vm_write32(o + 0x18, 3); vm_write32(o + 0x1FC, 3); n++; }
+        if (o >= 0x10000u && o < 0xF0000000u && vm_read32(o) == 0x00875858u && vm_read32(o + 0x18) != 3) {
+            bool have = false; for (int j = 0; j < g_nundummied; j++) if (g_undummied[j] == o) have = true;
+            if (!have && g_nundummied < 4) { g_undummied[g_nundummied] = o; g_undummied_v18[g_nundummied] = vm_read32(o + 0x18); g_undummied_v1fc[g_nundummied] = vm_read32(o + 0x1FC); g_nundummied++; }
+            vm_write32(o + 0x18, 3); vm_write32(o + 0x1FC, 3); n++;
+        }
     }
     g_ndummy = 0;
+    return n;
+}
+/* review G2: the pads jsp_tr_undummy handed to the CPU driver are the training dummy again (their old driver values, back on the dummy
+ * list so its getters go quiet again). Only in practice rules (never in a ghost match). Returns how many were put back. */
+extern "C" int jsp_tr_redummy(void)
+{
+    if (!training_practice_rules()) return 0;
+    int n = 0;
+    for (int j = 0; j < g_nundummied; j++) {
+        const uint32_t o = g_undummied[j];
+        if (o < 0x10000u || o >= 0xF0000000u || vm_read32(o) != 0x00875858u) continue;
+        vm_write32(o + 0x18, g_undummied_v18[j]); vm_write32(o + 0x1FC, g_undummied_v1fc[j]);
+        bool have = false; for (int k = 0; k < g_ndummy; k++) if (g_dummy_pads[k] == o) have = true;
+        if (!have && g_ndummy < 4) g_dummy_pads[g_ndummy++] = o;
+        n++;
+    }
+    g_nundummied = 0;
     return n;
 }
 /* The battle numbers its fighters differently from the setup slots: unit 0 Player 1, unit 1 the other team's first fighter (slot 2),

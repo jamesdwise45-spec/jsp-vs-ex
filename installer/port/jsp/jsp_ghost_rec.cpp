@@ -94,6 +94,15 @@ uint32_t g_tick = 0;
 std::vector<jgr::Pad> g_feed; size_t g_feed_i = 0; bool g_feed_said = false;
 bool g_dropped = false;     // this fight's recording was dropped (the gate closed during it)
 bool g_rec_write = false;   // JSP_GHOST_RECORD=1: rows go to a file (else only to the ghost)
+// review G3: a fight played with a gameplay test switch (gt0's knobs, the P1 test layout) is never ghost training data
+bool test_knobs_on()
+{
+    static const bool on = [] {
+        const char* a = std::getenv("JSP_GT_TEST_LOWHP"); const char* b = std::getenv("JSP_GT_TEST_TIME"); const char* c = std::getenv("JSP_GHOST_SLOT");
+        return (a && a[0] && a[0] != '0') || (b && b[0]) || (c && c[0] && std::strcmp(c, "2") != 0);
+    }();
+    return on;
+}
 uint32_t g_fight_no = 0;    // fights opened since start-up
 
 }  // namespace
@@ -374,7 +383,8 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
         { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); g_state.clear(); g_pads.clear(); }
         g_keycfg_done = false;
         g_timer_obj = 0; g_tick = 0; g_fight_no++; opened = true;
-        if (g_rec_write) open_file();
+        if (g_rec_write && !test_knobs_on()) open_file();
+        else if (g_rec_write) { std::printf("[ghost] recorder: this fight is not recorded (a gameplay test switch is set: JSP_GT_TEST_LOWHP / JSP_GT_TEST_TIME / JSP_GHOST_SLOT)\n"); std::fflush(stdout); }
         break;
     case jgr::Span::Ev::Close: close_file("fight over"); if (g_ghost_play_on) jsp_ghost_play_row(jgr::Row(), false, false, true, g_fight_no); return;
     default: break;

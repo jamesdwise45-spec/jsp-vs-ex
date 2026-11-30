@@ -65,11 +65,20 @@ def describe(path):
     return what, files, (named or funcs), envs
 
 
+# int/test16 lane anchors (D:/jsp-audit/workflow/INT16.md): one generated row at the END of each lane's patch range, so two lanes'
+# rows never touch the same lines of INDEX.md (a merge of two lanes then has no textual conflict here). (last number, lane, range)
+LANE_ANCHORS = [("7999", "hdtex", "7990-7999"), ("8009", "gfx-renderer", "8001-8009"), ("8019", "gfx-cel", "8011-8019"),
+                ("8029", "gfx-fx", "8021-8029"), ("8039", "gfx-pace", "8031-8039")]
+
+
 def build():
     ups = upstream_table()
     rows = []
-    for p in sorted(PATCHES.glob("*.patch")):
-        num = p.name.split("-", 1)[0]
+    keyed = [(p.name.split("-", 1)[0], 0, p) for p in PATCHES.glob("*.patch")] + [(n, 1, a) for n, *a in LANE_ANCHORS]
+    for num, kind, p in sorted(keyed, key=lambda x: (x[0], x[1])):
+        if kind:
+            rows.append("| %s | anchor | end of the %s range %s: its rows go above this line |  |  |  | - |" % (num, p[0], p[1]))
+            continue
         what, files, funcs, envs = describe(p)
         short = [f.rsplit("/", 1)[-1] for f in files]
         rows.append("| %s | %s | %s | %s | %s | %s | %s |" % (
@@ -100,7 +109,7 @@ def main():
         print("INDEX.md is up to date")
         return 0
     INDEX.write_text(out, encoding="utf-8", newline="\n")
-    print("wrote %s (%d patches)" % (INDEX.relative_to(ROOT), out.count("\n| ") - 1))
+    print("wrote %s (%d patches)" % (INDEX.relative_to(ROOT), out.count("\n| ") - 1 - len(LANE_ANCHORS)))
     return 0
 
 

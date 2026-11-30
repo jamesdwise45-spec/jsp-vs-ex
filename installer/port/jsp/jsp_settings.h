@@ -315,6 +315,7 @@ struct Model {
         if (idx < 0 || idx >= it.n) return;
         if (!it.values[idx][0]) f.erase(it.key); else f.set(it.key, it.values[idx]);
         if (!std::strcmp(it.key, "INPUT_MODE")) sync_pad_keys();   // the game reads PAD_KEY_* of the page of the chosen mode
+        if (!std::strcmp(it.key, "RES_SCALE")) { f.erase("RES_SCALE_AUTO"); f.erase("RES_SCALE_SAFE_FROM"); }   // the player chose: safe mode (jsp_safemode.h) leaves it alone
     }
     void cycle(const Item& it, int dir)
     {

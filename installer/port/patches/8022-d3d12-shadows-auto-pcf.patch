@@ -1,0 +1,131 @@
+Patch 8022 (after 8021): shadows. SHADOW_SCALE=auto and SHADOW_PCF=1, both off by default.
+
+SHADOW_SCALE=auto follows the render scale: 2 below RES_SCALE 2, 3 from 2, 4 from 3 (the backend decides at the first
+draw, the fragment decompiler reads the same rule from the environment for SHADOW_SOFT / SHADOW_PCF).
+
+SHADOW_PCF=1 (needs the direct depth read of 2514 and SHADOW_SCALE 2 or more): each of J-Stars' own shadow lookups
+becomes a filtered compare over one texel of the game's map (SHADOW_SCALE texels of ours): N x N bilinear compares,
+N = min(SHADOW_SCALE, 3), spaced SHADOW_SCALE / N texels, one GatherRed each. SHADOW_TAP_SCALE then defaults to 1,
+so the game's own spread of its lookups stays: the soft edge is as wide as the game's, but smooth instead of the
+stepped copies 2515 removed by narrowing it.
+
+Display-only: only our shaders change.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 4d0e80b..ac14ae5 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -220,6 +220,10 @@ typedef struct {
+  * the shadow map refitted to the camera each frame they showed as grey stair-step lines that moved whenever the camera
+  * or the character moved. Receivers sample with normalised coordinates and the comparison helper takes the size from
+  * the bound texture, so only the surface, its colour copy and the passes' viewports change. */
++static float s_rs;   /* 8022: RES_SCALE (defined further down) */
++/* 8022: SHADOW_SCALE=auto follows the render scale: 2 below RES_SCALE 2, 3 at RES_SCALE 2 to below 3, 4 from 3 up
++ * (rsx_fp_decompiler.c's SHADOW_SOFT/SHADOW_PCF read the same rule from the environment). First called at the first
++ * draw, after RES_SCALE is known. */
+ static int fxsh_on(void);                                    /* 8021 */
+ static void fxsh_log(const D3D12DrawRecord* dr, const rsx_state* st, int vs_idx);   /* 8021 */
+ static int fx_soft_mode(const D3D12DrawRecord* dr, u32 units);   /* 8021 */
+@@ -228,7 +232,11 @@ static void fxsh_path(char* out, size_t n, const char* name);  /* 8021 */
+ static int shadow_scale(void)
+ {
+     static int k = -1;
+-    if (k < 0) { const char* e = getenv("SHADOW_SCALE"); k = e ? atoi(e) : 2; if (k < 1) k = 1; if (k > 4) k = 4; }
++    if (k < 0) { const char* e = getenv("SHADOW_SCALE"); const int au = e && !strcmp(e, "auto");
++                 k = au ? (s_rs >= 3.0f ? 4 : s_rs >= 2.0f ? 3 : 2) : e ? atoi(e) : 2;
++                 if (k < 1) k = 1;
++                 if (k > 4) k = 4;
++                 if (au) fprintf(stderr, "[SHADOW_SCALE] auto: %d at RES_SCALE %g%c", k, s_rs, 10); }
+     return k;
+ }
+ #define RT_SRV_BASE  5   /* SRV heap slots 5..68 hold offscreen-RT SRVs */
+@@ -4335,7 +4343,9 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
+                * only the 2D products "(r).wwww * (fp_k[m]).xyxx / .xxxy" the lookups are offset by. */
+               if (any_sh && shadow_scale() > 1) {
+                   static float ts = -1.0f;
+-                  if (ts < 0.0f) { const char* e = getenv("SHADOW_TAP_SCALE"); ts = e ? (float)atof(e) : 1.0f / (float)shadow_scale();
++                  extern int rsx_fp_shadow_pcf_env(void);   /* 8022: SHADOW_PCF keeps the game's spread (default 1) */
++                  if (ts < 0.0f) { const char* e = getenv("SHADOW_TAP_SCALE");
++                                   ts = e ? (float)atof(e) : rsx_fp_shadow_pcf_env() ? 1.0f : 1.0f / (float)shadow_scale();
+                                    if (!(ts > 0.0f) || ts > 1.0f) ts = 1.0f; }
+                   if (ts < 1.0f) {
+                       char mul[32]; snprintf(mul, sizeof mul, " * %.6f", ts);
+diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
+index 28dc009..ccd94d4 100644
+--- a/libs/video/rsx_fp_decompiler.c
++++ b/libs/video/rsx_fp_decompiler.c
+@@ -523,6 +523,34 @@ static const char* shadow_bias_txt(void)
+     if (!b[0]) { const char* e = getenv("SHADOW_BIAS"); snprintf(b, sizeof b, "%s", (e && *e) ? e : "0.0"); }
+     return b;
+ }
++/* 8022: SHADOW_SCALE as the D3D12 backend resolves it (1-4, default 2; "auto" follows RES_SCALE: 2 below 2, 3 from 2,
++ * 4 from 3), read from the environment because this file has no backend state. */
++int rsx_fp_shadow_scale_env(void)
++{
++    static int ks = -1;
++    if (ks < 0) {
++        const char* k = getenv("SHADOW_SCALE");
++        if (k && !strcmp(k, "auto")) {
++            const char* r = getenv("RES_SCALE"); const float rs = r ? (float)atof(r) : 1.0f;
++            ks = rs >= 3.0f ? 4 : rs >= 2.0f ? 3 : 2;
++        } else ks = (k && *k) ? atoi(k) : 2;
++        if (ks < 1) ks = 1;
++        if (ks > 4) ks = 4;
++    }
++    return ks;
++}
++/* 8022: SHADOW_PCF=1 -> the filter width in our shadow-map texels (= SHADOW_SCALE), 0 = off. Needs the direct depth
++ * read of patch 2514 (GatherRed of the depth surface) and a scaled map. */
++int rsx_fp_shadow_pcf_env(void)
++{
++    static int w = -1;
++    if (w < 0) {
++        const char* e = getenv("SHADOW_PCF"); const char* dd = getenv("SHADOW_DEPTH_DIRECT");
++        const int ks = rsx_fp_shadow_scale_env();
++        w = (e && *e && *e != '0' && !(dd && *dd == '0') && ks >= 2) ? ks : 0;
++    }
++    return w;
++}
+ static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
+                               const rsx_fp_shadow_desc* d)
+ {
+@@ -576,10 +604,35 @@ static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
+     /* The taps land on texel centres of the map itself: J-Stars' maps are read through a byte copy of the depth
+      * (A, R, G = depth bytes, _rsx_d24), and a linear sampler between two texels mixes their bytes into a wrong
+      * depth. */
+-    static int g = -1;
+-    if (g < 0) { const char* e = getenv("SHADOW_SOFT"); const char* k = getenv("SHADOW_SCALE");
+-                 int ks = (k && *k) ? atoi(k) : 2; if (ks < 1) ks = 1; if (ks > 4) ks = 4;
+-                 g = !(e && *e) ? 1 : !strcmp(e, "auto") ? ks : atoi(e); if (g < 1) g = 1; if (g > 8) g = 8; }
++    static int g = -1, pcf = -1;
++    if (g < 0) { const char* e = getenv("SHADOW_SOFT");
++                 const int ks = rsx_fp_shadow_scale_env();
++                 g = !(e && *e) ? 1 : !strcmp(e, "auto") ? ks : atoi(e); if (g < 1) g = 1; if (g > 8) g = 8;
++                 pcf = rsx_fp_shadow_pcf_env(); }
++    /* SHADOW_PCF=1 (patch 8022, off by default): each of the game's lookups becomes a filtered compare over one texel
++     * of the game's own map (SHADOW_SCALE texels of ours): N x N bilinear compares, N = min(SHADOW_SCALE, 3), spaced
++     * SHADOW_SCALE / N texels, each one GatherRed of the depth surface (2514's direct read). The game's own spread of
++     * its lookups is kept (SHADOW_TAP_SCALE then defaults to 1 in the backend), so the soft edge is as wide as the
++     * game's, but smooth instead of stepped. Off with the byte copy (SHADOW_DEPTH_DIRECT=0) or SHADOW_SCALE 1. */
++    if (pcf >= 2) {
++        const int n = pcf < 3 ? pcf : 3;
++        const float sp = (float)pcf / (float)n;
++        out_puts(p, "    float2 position = uv * size - 0.5; float _pcf = 0.0;\n");
++        for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
++            const float ox = ((float)i - 0.5f * (float)(n - 1)) * sp, oy = ((float)j - 0.5f * (float)(n - 1)) * sp;
++            snprintf(text, sizeof text,
++                "    { float2 _p = position + float2(%.6f, %.6f); float2 _b = floor(_p); float2 _f = _p - _b;\n"
++                "      float4 _g = %s.GatherRed(rsx_samp[%u], (_b + 1.0) / size);\n"
++                "      float _x = _rsx_shadow_cmp%u(reference, _g.x), _y = _rsx_shadow_cmp%u(reference, _g.y);\n"
++                "      float _z = _rsx_shadow_cmp%u(reference, _g.z), _w = _rsx_shadow_cmp%u(reference, _g.w);\n"
++                "      _pcf += lerp(lerp(_w, _z, _f.x), lerp(_x, _y, _f.x), _f.y); }\n",
++                ox, oy, tex, unit, unit, unit, unit, unit);
++            out_puts(p, text);
++        }
++        snprintf(text, sizeof text, "    return (float4)(_pcf / %d.0);\n}\n", n * n);
++        out_puts(p, text);
++        return;
++    }
+     if (g > 1) { snprintf(text, sizeof text, "    float2 fsize = size; size /= %d.0;\n", g); out_puts(p, text); }
+     out_puts(p, "    float2 position = uv * size - 0.5;\n"
+         "    float2 base = floor(position); float2 fraction = position - base;\n");

@@ -1,0 +1,350 @@
+Patch 8031 (experiment, present path): PACE_LOG=1 measures present pacing and input-to-present delay; PACE=1 puts each 30 Hz present just before a display vblank. Both off by default.
+
+PACE_LOG=1 (diagnostic): per present, on the thread that presents, QPC times of: the frame clock taking the batch, the guest's
+flip request (cellGcmSys), the guest's last cellPadGetData before that request (cellPad), the Present call, and when DXGI reports
+it on screen (GetFrameStatistics SyncQPCTime). The display's refresh period and a vblank time come from DwmGetCompositionTimingInfo
+(looked up at run time). A "[PACE] 300 presents ..." line gives present-to-present, take-to-take, shown-to-shown (ms and refreshes
+per frame), pad->present, take->present, present->shown and the PACE hold. PACE_CSV=<file> writes one row per present.
+PACE=1 (scheduler): the Present call waits until a fixed distance (PACE_GUARD_MS, default 1.5) before the first vblank that the
+batch can make every time (take + the 2nd-longest take->ready of the last 32 batches), so every frame lands on a vblank a whole
+number of refreshes after the last one. Hold capped at one refresh + 2 ms (PACE_MAX_MS, at most 12). Never with D3D12_VSYNC=1.
+Only the Present call moves: the GPU work is already submitted, and the flip and vblank ticks the title paces itself by are not
+touched. Nothing the guest reads changes.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 2f28fe0..569e4fb 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -50,6 +50,7 @@
+ #include <d3d12sdklayers.h>   /* ID3D12Debug / ID3D12InfoQueue */
+ #include <dxgi1_4.h>
+ #include <dxgi1_6.h>
++#include <dwmapi.h>   /* 8031: DWM_TIMING_INFO (DwmGetCompositionTimingInfo is looked up at run time) */
+ #include <d3dcompiler.h>
+ #include "rsx_d3d12_device.h"
+ 
+@@ -489,6 +490,7 @@ typedef struct RfFrame {
+     int have_st; float vc[16];
+     int prep_on_pipe;   /* PREP_PIPE: prepare runs on the submit thread for this batch */
+     u32 vpull_bytes, ib_count;   /* 7942: this batch's used VPULL ring bytes and indices (for VPULL_VRAM) */
++    double pc_take, pc_req, pc_pad;   /* 8031 PACE_LOG / PACE: when the frame clock took this present, the guest's flip request, its last pad read (QPC ms; 0 = not known) */
+ } RfFrame;
+ static void render_frame_submit(const RfFrame* f);
+ static void pipe_thread_tune(void);   /* 2921 */
+@@ -9877,6 +9879,213 @@ static void rf_batch_reset(void)
+     s_d3d.vp_parity ^= 1;  /* next frame's records go to the other half */
+     if (++s_pos0_cur == 0) { if (s_pos0_gen) memset(s_pos0_gen, 0, sizeof(u32) * 2u * MAX_VERTICES); s_pos0_cur = 1; }   /* UI_POS */
+ }
++/* 8031: PACE_LOG=1 (diagnostic, off by default) and PACE=1 (present scheduler, off by default). Presentation only: no
++ * value the guest reads changes, and the flip/vblank ticks the title paces itself by (frame_clock) are not touched.
++ *
++ * PACE_LOG=1: per present, on the thread that presents (QPC ms): when the frame clock took the batch (take), when the guest
++ * asked for the flip (req, cellGcmSys 8031), the guest's last cellPadGetData before that request (pad, cellPad 8031), the
++ * Present call start and end, and when DXGI says it reached the screen (GetFrameStatistics SyncQPCTime of that present). The
++ * display's refresh period and a vblank time come from DwmGetCompositionTimingInfo (looked up at run time, 4 times a second).
++ * A [PACE] line every 300 presents: present-to-present and take-to-take ms (mean, SD, p5/p95, max), how far each present is
++ * from 33.33 ms, shown-to-shown intervals in refreshes, pad->present, take->present, present->shown, the hold of PACE=1.
++ * PACE_CSV=<file> also writes one row per present (written from a 64-row ring, so a full run is a few hundred KB).
++ *
++ * PACE=1: each 30 Hz present is put just before a display vblank, the same distance before it every frame, so every frame
++ * reaches the screen on a vblank a whole number of refreshes after the last (60/120/240 Hz: exactly 2/4/8 refreshes).
++ *   target = the first vblank V with V - guard >= take + S, Present at V - guard; S = the second-longest take->ready time
++ *   of the last 32 presents (the batch's own CPU work, so the hold absorbs its jitter), guard = PACE_GUARD_MS (default 1.5).
++ *   A batch ready after its target presents at once (it then shows a refresh later, as without PACE). The hold is capped at
++ *   PACE_MAX_MS (default: one refresh + 2 ms, at most 12) and only ever delays the Present call: the GPU work is already
++ *   submitted. Without DWM timing (no compositor information) PACE does nothing. */
++extern double ps3_pace_pad_ring[64]; extern volatile u32 ps3_pace_pad_n;                          /* cellPad.c (8031) */
++extern double ps3_pace_req_ring[16]; extern volatile u32 ps3_pace_req_n, ps3_pace_reach_n;       /* cellGcmSys.c (8031) */
++static int pace_log_on(void)
++{
++    static int v = -1;
++    if (v < 0) { const char* e = getenv("PACE_LOG"); v = (e && *e && *e != '0') ? 1 : 0; }
++    return v;
++}
++static int pace_sched_on(void)
++{
++    static int v = -1;
++    if (v < 0) { const char* e = getenv("PACE"); v = (e && *e == '1') ? 1 : 0;
++                 if (v) fprintf(stderr, "[PACE] PACE=1: presents placed just before a display vblank%c", 10); }
++    return v;
++}
++static int pace_any(void)
++{
++    static int v = -1;
++    if (v < 0) v = (pace_log_on() || pace_sched_on()) ? 1 : 0;
++    return v;
++}
++static double pace_now(void) { static double inv = 0; LARGE_INTEGER c;
++    if (inv == 0) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); inv = 1000.0 / (double)f.QuadPart; }
++    QueryPerformanceCounter(&c); return (double)c.QuadPart * inv; }
++static double pace_q2ms(unsigned long long q) { static double inv = 0;
++    if (inv == 0) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); inv = 1000.0 / (double)f.QuadPart; }
++    return (double)q * inv; }
++/* the display's vblank grid (DWM): period ms, one vblank time ms; 0 = not known */
++static double s_pace_per, s_pace_vb, s_pace_vb_at;
++static void pace_grid(double now)
++{
++    if (now - s_pace_vb_at < 250.0 && s_pace_per > 0) return;
++    s_pace_vb_at = now;
++    typedef HRESULT (WINAPI *dwm_ti_fn)(HWND, DWM_TIMING_INFO*);
++    static dwm_ti_fn fn = NULL; static int tried = 0;
++    if (!tried) { tried = 1; HMODULE m = LoadLibraryA("dwmapi.dll");
++                  fn = m ? (dwm_ti_fn)(void*)GetProcAddress(m, "DwmGetCompositionTimingInfo") : NULL; }
++    if (!fn) return;
++    DWM_TIMING_INFO ti; memset(&ti, 0, sizeof ti); ti.cbSize = sizeof ti;
++    if (FAILED(fn(NULL, &ti)) || !ti.qpcRefreshPeriod || !ti.qpcVBlank) return;
++    const double per = pace_q2ms(ti.qpcRefreshPeriod);
++    if (per < 2.0 || per > 50.0) return;
++    if (s_pace_per <= 0) fprintf(stderr, "[PACE] display: refresh %.3f ms (%.2f Hz), DWM rate %u/%u%c", per, 1000.0 / per,
++                                 (unsigned)ti.rateRefresh.uiNumerator, (unsigned)ti.rateRefresh.uiDenominator, 10);
++    s_pace_per = per; s_pace_vb = pace_q2ms(ti.qpcVBlank);
++}
++/* the first vblank at or after t */
++static double pace_vb_after(double t)
++{
++    const double k = ceil((t - s_pace_vb) / s_pace_per);
++    return s_pace_vb + k * s_pace_per;
++}
++static void pace_take(RfFrame* f)
++{
++    f->pc_take = f->pc_req = f->pc_pad = 0;
++    if (!f->present || !pace_any()) return;
++    f->pc_take = pace_now();
++    const u32 rn = ps3_pace_reach_n;   /* the flip this batch presents: the rn-th FIFO flip the walker reached */
++    if (rn && ps3_pace_req_n - rn < 16u) {
++        const double req = ps3_pace_req_ring[(rn - 1u) & 15u];
++        f->pc_req = req;
++        double best = 0; const u32 pn = ps3_pace_pad_n;
++        for (u32 k = 1; k <= 64 && k <= pn; k++) { const double t = ps3_pace_pad_ring[(pn - k) & 63u]; if (t > 0 && t <= req) { best = t; break; } }
++        f->pc_pad = best;
++    }
++}
++typedef struct { u32 id; double take, req, pad, ready, p0, p1, shown; u32 shown_ref; double hold; int done; } PaceRow;
++static PaceRow s_pr[64]; static u32 s_pr_n;
++static FILE* s_pace_csv; static int s_pace_csv_tried;
++/* window statistics */
++#define PACE_W 300
++static double s_pw_p2p[PACE_W], s_pw_t2t[PACE_W], s_pw_in[PACE_W], s_pw_tp[PACE_W], s_pw_disp[PACE_W], s_pw_ss[PACE_W], s_pw_hold[PACE_W];
++static u32 s_pw_n, s_pw_nin, s_pw_ndisp, s_pw_nss, s_pw_ref[10], s_pw_miss;
++static double s_pace_last_p0, s_pace_last_take, s_pace_last_shown;
++static int pace_cmp(const void* a, const void* b) { const double x = *(const double*)a, y = *(const double*)b; return x < y ? -1 : x > y; }
++static void pace_stat(const char* name, double* v, u32 n, char* out, size_t cap)
++{
++    if (!n) { snprintf(out, cap, " %s -", name); return; }
++    double m = 0, sd = 0; for (u32 i = 0; i < n; i++) m += v[i]; m /= n;
++    for (u32 i = 0; i < n; i++) sd += (v[i] - m) * (v[i] - m); sd = sqrt(sd / n);
++    qsort(v, n, sizeof *v, pace_cmp);
++    snprintf(out, cap, " %s %.2f sd %.2f p5 %.2f p50 %.2f p95 %.2f max %.2f;", name, m, sd, v[n * 5 / 100], v[n / 2], v[n * 95 / 100], v[n - 1]);
++}
++static void pace_flush_window(void)
++{
++    char a[160], b[160], c[160], d[160], e[160], g[160], h[160], jit[96];
++    u32 j1 = 0, j4 = 0; for (u32 i = 0; i < s_pw_n; i++) { const double x = fabs(s_pw_p2p[i] - 1000.0 / 30.0); if (x > 1.0) j1++; if (x > 4.0) j4++; }
++    snprintf(jit, sizeof jit, " off 33.3 by >1 ms %u, >4 ms %u;", j1, j4);
++    pace_stat("p2p", s_pw_p2p, s_pw_n, a, sizeof a);
++    pace_stat("take2take", s_pw_t2t, s_pw_n, b, sizeof b);
++    pace_stat("shown2shown", s_pw_ss, s_pw_nss, c, sizeof c);
++    pace_stat("pad2present", s_pw_in, s_pw_nin, d, sizeof d);
++    pace_stat("take2present", s_pw_tp, s_pw_n, e, sizeof e);
++    pace_stat("present2shown", s_pw_disp, s_pw_ndisp, g, sizeof g);
++    pace_stat("hold", s_pw_hold, s_pw_n, h, sizeof h);
++    char rh[128]; int o = snprintf(rh, sizeof rh, " refreshes per frame:");
++    for (int k = 1; k < 10 && o < (int)sizeof rh - 12; k++) if (s_pw_ref[k]) o += snprintf(rh + o, sizeof rh - o, " %d:%u", k, s_pw_ref[k]);
++    fprintf(stderr, "[PACE] %u presents (refresh %.3f ms):%s%s%s%s%s%s%s%s%s not shown/unknown %u%c",
++            s_pw_n, s_pace_per, a, jit, b, c, rh, d, e, g, h, s_pw_miss, 10);
++    s_pw_n = s_pw_nin = s_pw_ndisp = s_pw_nss = s_pw_miss = 0; memset(s_pw_ref, 0, sizeof s_pw_ref);
++}
++static void pace_retire(PaceRow* r)
++{
++    if (r->done) return;
++    r->done = 1;
++    if (r->shown > 0) {
++        if (s_pw_ndisp < PACE_W) s_pw_disp[s_pw_ndisp++] = r->shown - r->p1;
++        if (s_pace_last_shown > 0 && r->shown > s_pace_last_shown && s_pw_nss < PACE_W) {
++            s_pw_ss[s_pw_nss++] = r->shown - s_pace_last_shown;
++            if (s_pace_per > 0) { int k = (int)floor((r->shown - s_pace_last_shown) / s_pace_per + 0.5); if (k >= 1 && k < 10) s_pw_ref[k]++; }
++        }
++        s_pace_last_shown = r->shown;
++    } else s_pw_miss++;
++    if (s_pace_csv)
++        fprintf(s_pace_csv, "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.4f,%.3f%c", r->id, r->take, r->req, r->pad, r->ready, r->p0, r->p1,
++                r->shown, r->shown_ref, r->hold, s_pace_per, s_pace_vb, 10);
++}
++/* before Present: the PACE=1 hold; returns the hold in ms */
++static double pace_before_present(const RfFrame* f, double* ready_out)
++{
++    const double ready = pace_now();
++    *ready_out = ready;
++    if (!pace_sched_on() || f->pc_take <= 0) return 0;
++    pace_grid(ready);
++    if (s_pace_per <= 0) return 0;
++    static double s_dur[32]; static u32 s_dn;
++    const double dur = ready - f->pc_take;
++    s_dur[s_dn++ & 31u] = dur;
++    double m1 = 0, m2 = 0; const u32 n = s_dn < 32 ? s_dn : 32;
++    for (u32 i = 0; i < n; i++) { const double x = s_dur[i]; if (x > m1) { m2 = m1; m1 = x; } else if (x > m2) m2 = x; }
++    const double S = n >= 2 ? m2 : dur;
++    static double guard = -1, cap = -1;
++    if (guard < 0) { const char* e = getenv("PACE_GUARD_MS"); guard = (e && *e) ? atof(e) : 1.5; if (guard < 0) guard = 0;
++                     const char* c = getenv("PACE_MAX_MS"); cap = (c && *c) ? atof(c) : -2; }
++    double mx = cap >= 0 ? cap : s_pace_per + 2.0; if (mx > 12.0) mx = 12.0;
++    const double target = pace_vb_after(f->pc_take + S + guard) - guard;
++    double wait = target - ready;
++    if (wait <= 0) return 0;
++    if (wait > mx) wait = mx;
++    const double until = ready + wait;
++    static HANDLE tmr = NULL; static int tmr_tried = 0;
++    if (!tmr_tried) { tmr_tried = 1; tmr = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS); }
++    for (;;) {
++        const double left = until - pace_now();
++        if (left <= 0) break;
++        if (left > 1.2) {
++            const double sl = left - 1.0;
++            if (tmr) { LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(sl * 10000.0); if (SetWaitableTimer(tmr, &due, 0, NULL, NULL, FALSE)) { WaitForSingleObject(tmr, 20); continue; } }
++            Sleep((DWORD)sl);
++            continue;
++        }
++        YieldProcessor();
++    }
++    return pace_now() - ready;
++}
++static void pace_after_present(const RfFrame* f, double ready, double hold, double p0, double p1)
++{
++    if (!pace_any()) return;
++    pace_grid(p1);
++    if (!s_pace_csv_tried) { s_pace_csv_tried = 1; const char* e = getenv("PACE_CSV");
++        if (e && *e) { s_pace_csv = fopen(e, "w"); if (s_pace_csv) { setvbuf(s_pace_csv, NULL, _IOFBF, 1 << 16);
++            fprintf(s_pace_csv, "id,take,req,pad,ready,p0,p1,shown,shown_refresh,hold,refresh_ms,vblank_ms%c", 10); } } }
++    UINT pc = 0; s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &pc);
++    /* the row 64 presents ago leaves the ring now */
++    PaceRow* r = &s_pr[s_pr_n & 63u];
++    if (s_pr_n >= 64) pace_retire(r);
++    memset(r, 0, sizeof *r);
++    r->id = pc; r->take = f->pc_take; r->req = f->pc_req; r->pad = f->pc_pad; r->ready = ready; r->p0 = p0; r->p1 = p1; r->hold = hold;
++    s_pr_n++;
++    DXGI_FRAME_STATISTICS st; memset(&st, 0, sizeof st);
++    if (SUCCEEDED(s_d3d.swap_chain->lpVtbl->GetFrameStatistics(s_d3d.swap_chain, &st)) && st.PresentCount) {
++        for (u32 k = 1; k <= 64 && k <= s_pr_n; k++) {
++            PaceRow* q = &s_pr[(s_pr_n - k) & 63u];
++            if (q->id == st.PresentCount && q->shown <= 0) { q->shown = pace_q2ms((unsigned long long)st.SyncQPCTime.QuadPart); q->shown_ref = st.SyncRefreshCount; break; }
++        }
++    }
++    /* rows 8 presents old are retired (their shown time is in by then, or never comes: replaced by a later present) */
++    if (s_pr_n > 8) { PaceRow* o = &s_pr[(s_pr_n - 9) & 63u]; pace_retire(o); }
++    if (s_pace_last_p0 > 0 && s_pw_n < PACE_W) {
++        s_pw_p2p[s_pw_n] = p0 - s_pace_last_p0;
++        s_pw_t2t[s_pw_n] = f->pc_take - s_pace_last_take;
++        s_pw_tp[s_pw_n] = p1 - f->pc_take;
++        s_pw_hold[s_pw_n] = hold;
++        if (f->pc_pad > 0 && s_pw_nin < PACE_W) s_pw_in[s_pw_nin++] = p1 - f->pc_pad;
++        s_pw_n++;
++    }
++    s_pace_last_p0 = p0; s_pace_last_take = f->pc_take;
++    if (s_pw_n >= PACE_W) { pace_flush_window(); if (s_pace_csv) fflush(s_pace_csv); }
++}
+ /* End of prepare: what submit reads, taken from the live state. With PIPE=1 the FIFO thread then gets a fresh draw list
+  * and the other ring half at once (the old reset minus the per-record flags, which the submit half clears on its own
+  * list when it is done). */
+@@ -9884,6 +10093,7 @@ static void rf_detach(RfFrame* f, int piped)
+ {
+     f->draws = s_d3d.draws; f->n = s_d3d.draw_count; f->parity = s_d3d.vp_parity;
+     f->present = s_present_this_frame; f->piped = piped; f->prep_on_pipe = 0;
++    pace_take(f);   /* 8031: the frame clock takes this batch now */
+     f->vpull_bytes = vv_ring_hwm(); s_vv.hwm = 0; f->ib_count = s_d3d.vp_ib_offset;   /* 7942: the batch's high-water mark */
+     const rsx_state* st = s_d3d.current_rsx_state;
+     f->have_st = st != NULL;
+@@ -10953,6 +11163,8 @@ skip_dump_consider: ;
+      * offscreen-only batch. */
+     if (f->present) {
+         const int pm = d3d12_present_mode();   /* 2915: 0 no wait (default), 1 on the vblank, 2 no wait with tearing */
++        double pc_ready = 0, pc_hold = 0, pc_p0 = 0;
++        if (pace_any()) { if (pm == 1) pc_ready = pace_now(); else pc_hold = pace_before_present(f, &pc_ready); pc_p0 = pace_now(); }   /* 8031 (PACE=1 never with D3D12_VSYNC=1) */
+         const double hz_p0 = hz_ms() ? hz_now() : 0;   /* 7937 (HITCH): the Present call itself (on the submit thread with PIPE=1) */
+         if (pm == 1)
+             s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 1, 0);
+@@ -10960,6 +11172,7 @@ skip_dump_consider: ;
+             s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,   /* 7940: mode 0 with PRESENT_TEAR=1 too (s_d3d.tearing) */
+                                               s_d3d.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+         if (hz_p0) { s_hz_t[7] += hz_now() - hz_p0; s_hz_n[7]++; }
++        if (pc_p0 > 0) pace_after_present(f, pc_ready, pc_hold, pc_p0, pace_now());   /* 8031 */
+     }
+     rdoc_frame_end();
+ 
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index d068eb4..6dcbed3 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -100,6 +100,23 @@ static volatile int s_flip_lock;
+  * while it's blocked in the FIFO-wrap recycle callback -- would show a
+  * clear+few-draws frame as a visible flicker). */
+ static volatile u32 s_flip_request_count = 0;
++/* 8031 (PACE_LOG=1 / PACE=1 only): host time (QPC ms) of the guest's flip requests, and how many FIFO flips the walker reached,
++ * for the D3D12 backend's pad->present and take->present figures. Read by the backend only; nothing the guest sees changes. */
++double ps3_pace_req_ring[16];
++volatile u32 ps3_pace_req_n, ps3_pace_reach_n;
++static int pace_gcm_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* l = getenv("PACE_LOG"); const char* p = getenv("PACE");
++                  on = ((l && *l && *l != '0') || (p && *p == '1')) ? 1 : 0; }
++    return on;
++}
++static void pace_note_req(void)
++{
++    LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
++    ps3_pace_req_ring[ps3_pace_req_n & 15u] = (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
++    ps3_pace_req_n++;
++}
+ 
+ u32 cellGcm_flip_request_count(void)
+ {
+@@ -2756,6 +2773,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                 gcm_set_current_display_buffer(w & 7u);
+                 s_flip_pending = 1;
+                 s_flip_request_count++;
++                if (pace_gcm_on()) ps3_pace_reach_n++;   /* 8031 */
+                 /* Not past `queued`: a resync may already have written off
+                  * this flip. */
+                 /* Patch 7927 test switch GCM_TEST_LOSE_FLIP=<n> (off by default): the walker passes the n-th queued flip without
+@@ -3657,11 +3675,13 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
+ 
+     /* in_fifo: the flip sits in the command stream as a GCM_FLIP_MARKER, and
+      * the drain does this half when it reaches it (see the 0xFEAD case). */
++    if (pace_gcm_on()) pace_note_req();   /* 8031: before a direct flip counts as reached */
+     if (!in_fifo) {
+         gcm_set_current_display_buffer(bufferId);
+         s_flip_pending = 1;   /* ticker: present BEFORE the next drain */
+         s_flip_request_count++;
+         s_flip_direct_pending = 1;
++        if (pace_gcm_on()) ps3_pace_reach_n++;   /* 8031 */
+     }
+     /* Flip requested but not yet shown: a subsequent cellGcmSetWaitFlip blocks
+      * until the present thread's cellGcmTickFlip marks it done (vsync). */
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index 1ee4cd6..0aa1ad0 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -1573,8 +1573,23 @@ int ps3_pad_peek_record(u32 port_no, u16* button, int* connected)
+     return 1;
+ }
+ 
++/* 8031 (PACE_LOG=1 / PACE=1 only): the host time (QPC ms) of the latest reads, for the D3D12 backend's pad->present figure.
++ * Written here only, read by the backend; nothing the guest sees changes. */
++double ps3_pace_pad_ring[64];
++volatile u32 ps3_pace_pad_n;
++static void pace_note_pad_read(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* l = getenv("PACE_LOG"); const char* p = getenv("PACE");
++                  on = ((l && *l && *l != '0') || (p && *p == '1')) ? 1 : 0; }
++    if (!on) return;
++    LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
++    ps3_pace_pad_ring[ps3_pace_pad_n & 63u] = (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
++    ps3_pace_pad_n++;
++}
+ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
+ {
++    pace_note_pad_read();   /* 8031 */
+     int probe_candidate = -1;
+     u32 probe_mask = 0, probe_kind = 0;
+     { static int _once = 0;

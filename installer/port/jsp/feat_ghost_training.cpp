@@ -57,6 +57,7 @@ extern "C" int train_opt_value(int what, int set);    // feat_training_opts.cpp:
 extern "C" uint32_t jsp_ghost_mode_vt(void);          // jsp_ghost_rec.cpp: the battle mode object's class
 extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on);
 extern "C" int jsp_tr_undummy(void);                // jsp_game.cpp: the dummy's pads back on the CPU driver
+extern "C" int jsp_tr_redummy(void);                // jsp_game.cpp (review G2): those pads the dummy again (practice rules only)
 extern "C" int jsp_tr_pause_info(int* depth, int* row);   // jsp_game.cpp: the game's pause menu (depth 1 = its Yes / No box)
 extern "C" int jsp_setting_get(const char* key, char* out, int n);
 extern "C" void jsp_setting_set_live(const char* key, const char* value);
@@ -507,10 +508,27 @@ extern "C" void jsp_gt_tick(void)
             char b[16]; std::snprintf(b, sizeof b, "%d", g_place_kind); say("drill: the fighters are placed (kind %s)", b);
             train_opt_reset(g_place_kind); g_place_kind = 0;
         }
-    } else if (g_rules.active()) { state_set(g_rules.leave()); say("practice settings put back"); }
+    } else if (g_rules.active()) {   // every way out of a ghost match or drill: the settings, and the dummy's pads (review G2)
+        state_set(g_rules.leave());
+        const int k = jsp_tr_redummy(); char b[16]; std::snprintf(b, sizeof b, "%d", k);
+        say("practice settings put back (dummy pads back on their driver: %s)", b);
+    }
     if (!g_flow.live() && !g_flow.armed() && !g_flow.pending()) restore_time("ghost mode is off");
     // GT1: the fight's own timer: 300 s in a ghost match, Unlimited again in practice (only a timer this file changed is put back)
     timer_step(fight, g_flow.live() ? test_time() : 0);
+    {   // review G4: a ghost match is never silently unlimited. When the fight's time rule was not seen (so not set), a clock of our own runs
+        // over the unpaused fight: one log line after 10 s, and at the limit the match ends by health share (counted as a time-up, the ghost
+        // lets go, practice rules come back).
+        static unsigned long long fb_ms = 0, fb_last = 0; static bool fb_warned = false;
+        if (!g_flow.live() || g_flow.pending()) { fb_ms = 0; fb_last = 0; fb_warned = false; }
+        else if (fight && !paused && jsp_ghost_gt_live() && !g_tfix.ours()) {
+            if (fb_last) fb_ms += now - fb_last < 1000 ? now - fb_last : 0;
+            fb_last = now;
+            if (fb_ms > 10000 && !fb_warned) { fb_warned = true; char b[16]; std::snprintf(b, sizeof b, "%d", test_time());
+                say("WARNING: the fight's time rule was not found: the fallback clock ends this match at %s s by health share", b); }
+            if (fb_ms >= (unsigned long long)test_time() * 1000ull) { say("time up by the fallback clock"); g_end_state = 3; all_off("time up (fallback clock)"); fb_ms = 0; }
+        } else fb_last = 0;
+    }
     test_lowhp_step(g_flow.live() && fight && !paused && jsp_ghost_gt_live());
     if (!fight) g_nhealth = 0;
     // the match's end: the local win / loss count (no J-Points or records)
