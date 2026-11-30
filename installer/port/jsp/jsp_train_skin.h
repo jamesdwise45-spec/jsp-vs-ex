@@ -95,6 +95,25 @@ inline std::vector<float> slot_centres(const Image& row, int n = 5)
     if (int(c.size()) != n) c.clear();
     return c;
 }
+// ---- 5c loads (lane 5c, the Workshop dialog's own pieces; optional: a missing one keeps the plainer look, never a blank) ----------------
+struct Ws5cArt {
+    Image set_pl[3], set_ef[2];   // Customize's "Set" hex button plate: left cap, right cap, middle (set_pl_000 / 001 / 002) and its rim glow
+                                  // (set_pl_ef_000 left cap, mirrored for the right; set_pl_ef_001 middle); costomize_before_after_US.srd
+    Image title_pl;               // mm_menu_title_pl_000: the in-game menu bar's title plate (flame emblem built in), mm_menu_bar_US.srd
+    Image digit_gold[11];         // time_000..009 (+ time_010 '.'): the fight timer's gold italic digits, battle_time_US.srd
+    Image digit_chrome[10];       // battle_result_bonus_num_l_000..009: the results' chrome italic digits, battle_result_US.srd
+    Image gauge[5];               // battle_result_gauge_s_000 track, _001 cyan, _002 yellow, _003 red, _004 white fill (128 x 16)
+    Image gauge_ef;               // battle_result_gauge_s_ef_000: the glow at a filling gauge's head
+    Image step_no[5];             // number_000..004: Customize's brushed "01".."05" (the setup's step numerals), customize_deck_US.srd
+    Image info_pl, bar_long;      // info_pl_000 (the online search result's info panel), pl_ar_long_000 (a dark slanted label bar)
+    Image line;                   // battle_result_line_000: the results' soft rule
+    bool buttons_ok() const { return set_pl[0].ok() && set_pl[1].ok() && set_pl[2].ok(); }
+    bool rim_ok() const { return set_ef[0].ok() && set_ef[1].ok(); }
+    bool digits_gold_ok() const { for (int i = 0; i < 10; i++) if (!digit_gold[i].ok()) return false; return true; }
+    bool digits_chrome_ok() const { for (const Image& i : digit_chrome) if (!i.ok()) return false; return true; }
+    bool gauge_ok() const { return gauge[0].ok() && gauge[1].ok() && gauge[2].ok(); }
+    bool steps_ok() const { for (const Image& i : step_no) if (!i.ok()) return false; return true; }
+};
 struct Extra {
     Image star_on;            // com_star_000: one lit COM-level star
     Image star_row;           // com_star_emp_000: the row of five empty stars
@@ -107,6 +126,7 @@ struct Extra {
     Image btn_l1, btn_start;
     std::map<int, Image> portrait;   // character id -> _rgb8_256_chara_ico_NNN (optional)
     Image chip_frame;                // _rgb8_chip_waku_006 (optional)
+    Ws5cArt w5c;                     // 5c loads: the Workshop dialog's pieces (lane 5c, load_extra's last sub-block)
     bool keys_ok() const { return btn_select.ok() && btn_triangle.ok() && btn_square.ok() && btn_r1.ok(); }
     bool stars_ok() const { return star_on.ok() && star_row.ok() && slot.size() == 5; }
     bool arrows_ok() const { return arrow_r.ok() && arrow_l.ok() && arrow_up.ok() && arrow_dn.ok(); }
@@ -153,6 +173,46 @@ inline Extra load_extra(jmods::Io& io, std::vector<std::string>& log)
             jpart::stpk_get(ov, "online_shougou_ALL_v.pak", iv) && jpart::stpk_get(im, "shougou.srd", ss) && jpart::stpk_get(iv, "shougou.srdv", ssv))
             e.btn_l1 = srd_image16(ss, ssv, "06_sys_l1.png");
         if (!e.btn_l1.ok()) log.push_back("shougou (L1 glyph): not found");
+    }
+    {   // ---- 5c loads (lane 5c): the Workshop dialog's buttons, heading plate, digits, gauges, step numerals, panels (GHOST_WORKSHOP_ART_UPGRADE.md 2)
+        Ws5cArt& w = e.w5c;
+        // a set two packages deep: <scene _m / _v> > <inner _m / _v pak> > <srd / srdv>
+        auto deep = [&](const jmods::Archive& a, const char* scene, const char* inner, const char* srd, Bytes& s2, Bytes& v2) {
+            std::string sv_ = scene; sv_.replace(sv_.rfind("_m.pak"), 6, "_v.pak");
+            std::string iv_ = inner; const size_t k = iv_.rfind("_m.p"); if (k != std::string::npos) iv_.replace(k, 4, "_v.p");
+            Bytes sm, svb, im, iv;
+            if (jpart::cpk_get(io, a, scene, sm) && jpart::cpk_get(io, a, sv_, svb) && jpart::stpk_get(sm, inner, im) && jpart::stpk_get(svb, iv_, iv) &&
+                jpart::stpk_get(im, srd, s2) && jpart::stpk_get(iv, std::string(srd) + "v", v2)) return true;
+            log.push_back(std::string(srd) + " (5c): not found"); return false;
+        };
+        Bytes s2, v2;
+        if (deep(p, "progress/customize/progress_scene_customize_US_m.pak", "customize_before_after_US_m.pak", "costomize_before_after_US.srd", s2, v2)) {
+            for (int i = 0; i < 3; i++) w.set_pl[i] = srd_image16(s2, v2, "set_pl_00" + std::to_string(i) + ".png");
+            for (int i = 0; i < 2; i++) w.set_ef[i] = srd_image16(s2, v2, "set_pl_ef_00" + std::to_string(i) + ".png");
+        }
+        if (deep(p, "progress/customize/progress_scene_customize_US_m.pak", "customize_deck_US_m.pak", "customize_deck_US.srd", s2, v2))
+            for (int i = 0; i < 5; i++) w.step_no[i] = srd_image16(s2, v2, "number_00" + std::to_string(i) + ".png");
+        if (jpart::stpk_get(m, "mm_menu_bar_US_m.pak", pm) && jpart::stpk_get(v, "mm_menu_bar_US_v.pak", pv) && jpart::stpk_get(pm, "mm_menu_bar_US.srd", s) &&
+            jpart::stpk_get(pv, "mm_menu_bar_US.srdv", sv))
+            w.title_pl = srd_image16(s, sv, "mm_menu_title_pl_000.png");
+        else log.push_back("mm_menu_bar_US (5c): not found");
+        if (deep(p, "progress/online/battle/progress_scene_online_battle_US_m.pak", "online_kensaku_kekka_US_m.pak", "online_kensaku_kekka_US.srd", s2, v2))
+            w.info_pl = srd_image16(s2, v2, "info_pl_000.png");
+        if (deep(p, "progress/online/battle/progress_scene_online_battle_US_m.pak", "online_room_US_m.pak", "online_room_US.srd", s2, v2))
+            w.bar_long = srd_image16(s2, v2, "pl_ar_long_000.png");
+        const jmods::Archive b = jmods::load_archive(io, "partition_op_battle_ps3.cpk");
+        Bytes bm, bv;
+        if (!b.rows.empty() && jpart::cpk_get(io, b, "battle/battle_ui/battle_ui_US_m.pak", bm) && jpart::cpk_get(io, b, "battle/battle_ui/battle_ui_US_v.pak", bv)) {
+            if (jpart::stpk_get(bm, "battle_time_US.srd", s2) && jpart::stpk_get(bv, "battle_time_US.srdv", v2))
+                for (int i = 0; i < 11; i++) w.digit_gold[i] = srd_image16(s2, v2, std::string(i < 10 ? "time_00" : "time_0") + std::to_string(i) + ".png");
+            else log.push_back("battle_time_US (5c): not found");
+            if (jpart::stpk_get(bm, "battle_result_US.srd", s2) && jpart::stpk_get(bv, "battle_result_US.srdv", v2)) {
+                for (int i = 0; i < 10; i++) w.digit_chrome[i] = srd_image16(s2, v2, "battle_result_bonus_num_l_00" + std::to_string(i) + ".png");
+                for (int i = 0; i < 5; i++) w.gauge[i] = srd_image16(s2, v2, "battle_result_gauge_s_00" + std::to_string(i) + ".png");
+                w.gauge_ef = srd_image16(s2, v2, "battle_result_gauge_s_ef_000.png");
+                w.line = srd_image16(s2, v2, "battle_result_line_000.png");
+            } else log.push_back("battle_result_US (5c): not found");
+        } else log.push_back("battle_ui_US (5c): not read");
     }
     return e;
 }
@@ -1324,9 +1384,12 @@ inline void ws5c_face(Canvas& c, const Set& S, const jlface::Face* f, float x, f
 // The game's menu lettering on SpFt (owner 2026-11-30: "the text looking so basic"): a two-tone fill (light at the cap line, deeper at the
 // base line), a dark rim and a soft drop, as the game's own title plates and gauge numbers are set. Each set line is kept (a count-up
 // frame re-sets only the number that moved); the layer is premultiplied and blitted with its pad so the rim and drop are never cut.
-struct Ws5cInk { WsTone top, bot, rim; float rim_px, drop; };
+struct Ws5cInk { WsTone top, bot, rim; float rim_px, drop, slant = 0; };   // slant: the italic lean of the game's titles (tan)
 constexpr Ws5cInk kWs5cWhite{ { 255, 255, 255 }, { 208, 212, 222 }, { 10, 10, 14 }, 2.0f, 3.0f };
+constexpr Ws5cInk kWs5cBody{ { 255, 251, 240 }, { 236, 228, 210 }, { 8, 6, 4 }, 1.4f, 2.0f };         // menu body: warm white, a soft rim
+constexpr Ws5cInk kWs5cAccent{ { 255, 236, 140 }, { 255, 196, 60 }, { 30, 14, 0 }, 1.4f, 2.0f };     // the key words of a body line (game gold)
 constexpr Ws5cInk kWs5cGold{ { 255, 240, 150 }, { 238, 150, 22 }, { 56, 22, 0 }, 2.5f, 3.0f };
+constexpr Ws5cInk kWs5cTitle{ { 255, 244, 170 }, { 236, 140, 16 }, { 46, 16, 0 }, 2.6f, 3.0f, 0.2f }; // headings: gold, rimmed, leaning
 constexpr Ws5cInk kWs5cGrey{ { 222, 222, 228 }, { 168, 170, 180 }, { 10, 10, 14 }, 1.5f, 2.0f };
 constexpr Ws5cInk kWs5cAmber{ { 255, 226, 110 }, { 255, 170, 20 }, { 40, 16, 0 }, 2.0f, 3.0f };
 struct Ws5cLayer { int w = 0, h = 0, pad = 0; float lb = 0, tw = 0; std::vector<float> px; };   // premultiplied RGBA; lb = base line in the layer
@@ -1335,20 +1398,28 @@ inline const Ws5cLayer& ws5c_layer(const Set& S, const std::string& s, float sc,
     static thread_local std::map<std::string, Ws5cLayer> memo;
     const jpart::Font& F = S.art->font;
     std::string key = ws5c_fp(F.atlas) + "|" + std::to_string(int(sc * 1000)) + "|" + std::to_string(k.top.r) + std::to_string(k.top.g) + std::to_string(k.bot.g) +
-                      std::to_string(k.rim.r) + std::to_string(int(k.rim_px * 10)) + "|" + s;
+                      std::to_string(k.bot.b) + std::to_string(k.rim.r) + std::to_string(int(k.rim_px * 10)) + std::to_string(int(k.slant * 100)) + "|" + s;
     const auto it = memo.find(key);
     if (it != memo.end()) return it->second;
     if (memo.size() > 160) memo.clear();
     Ws5cLayer L;
     L.tw = F.width(s, sc);
+    const float lean = k.slant * F.cap * sc;
     L.pad = int(std::ceil(k.rim_px + k.drop)) + 2;
-    L.w = int(std::ceil(L.tw)) + 2 * L.pad; L.h = int(std::ceil(F.line * sc)) + 2 * L.pad;
+    L.w = int(std::ceil(L.tw + lean)) + 2 * L.pad; L.h = int(std::ceil(F.line * sc)) + 2 * L.pad;
     L.lb = L.pad + F.base * sc;
     Canvas t; t.make(L.w, L.h);
     t.text(F, float(L.pad), L.lb, s, sc, 255, 255, 255, 1.0f);
     const int W = t.w, H = t.h;
-    std::vector<float> cov(size_t(W) * H), rim(size_t(W) * H, 0.0f);
-    for (size_t i = 0; i < cov.size(); i++) cov[i] = std::min(1.0f, t.c[i * 4 + 3]);
+    std::vector<float> cov(size_t(W) * H, 0.0f), rim(size_t(W) * H, 0.0f);
+    for (int y = 0; y < H; y++) {   // the lean: rows above the base line move right (sheared, linear between columns)
+        const float sh = k.slant * (L.lb - y - 0.5f);
+        for (int x = 0; x < W; x++) {
+            const float sx = x - sh; const int ix = int(std::floor(sx)); const float fx = sx - ix;
+            auto at = [&](int xx) { return (xx < 0 || xx >= W) ? 0.0f : std::min(1.0f, t.c[(size_t(y) * W + xx) * 4 + 3]); };
+            cov[size_t(y) * W + x] = k.slant == 0 ? at(x) : at(ix) * (1 - fx) + at(ix + 1) * fx;
+        }
+    }
     const int R = int(std::ceil(k.rim_px));
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
         float best = 0;
@@ -1413,6 +1484,8 @@ inline Ws5cGlyph ws5c_glyph(const Set& S, int g)
     case 6: o.a = ok(e.btn_select); break;
     case 7: o.a = ok(e.btn_l1); o.b = ok(e.btn_r1); if (!o.a) { o.a = o.b; o.b = nullptr; o.pre = "L1 /"; } break;
     case 8: o.a = ok(e.btn_start); break;
+    case 9: o.a = ok(e.btn_l1); if (!o.a) o.pre = "L1"; break;   // help words: L1 alone
+    case 10: o.a = ok(e.btn_r1); break;                              // R1 alone
     default: break;
     }
     if (!o.a && o.b) { o.a = o.b; o.b = nullptr; }
@@ -1447,7 +1520,8 @@ inline int ws5c_button_word(const std::string& w)
     for (int i = 0; i < 9; i++) if (w == n[i]) return i;
     if (w == "Up" || w == "Down") return 2;
     if (w == "Left" || w == "Right") return 3;
-    if (w == "L1" || w == "R1") return 7;   // drawn as the pair (the Workshop's pages: L1 / R1)
+    if (w == "L1") return 9;
+    if (w == "R1") return 10;
     return -1;
 }
 // ---- the help bar: a line of words and inline glyphs, fitted without cutting (design 7.6.6: 90 letters) --------------------------------
@@ -1615,26 +1689,41 @@ inline const Canvas& ws5c_window(const Set& S, int W, int H)
     bkey = key;
     return base;
 }
-// An action button: the game's own button legend plate (the guide strip main_guide_000..002, light, with its glyph and dark words, as the
-// game's menus show "Cross Confirm"). primary = full plate with the pause cursor line under it; else the plate a little darker (the game's
-// way to show the window not in use). Returns its width (measure only when c is null).
-inline float ws5c_capsule(Canvas* c, const Set& S, float x, float y, int glyph, const std::string& word, int kind, float sc = 0.74f)
+// ---- buttons: Customize's "Set" hex plate (set_pl_000 / 002 / 001: a bronze fill in a gold rim), the selected one ringed by its neon rim
+// glow (set_pl_ef_000 / 001, additive: only the ring shows). Glyph + words lettered white on the plate; no glow behind the words (owner).
+// kind 0 = the selected / primary action, 1 = another action, 2 = back (the plate dimmed). Returns its width (measure only when c is null).
+constexpr float kWs5cBtnH = 46;
+inline float ws5c_capsule(Canvas* c, const Set& S, float x, float y, int glyph, const std::string& word, int kind, float sc = 0.72f)
 {
-    const float H = 39, gh = 26;
+    const Ws5cArt& w5 = S.extra.w5c;
+    const float H = kWs5cBtnH, gh = 26, k = H / 67.0f, cap = 32 * k;
     const Ws5cGlyph g = ws5c_glyph(S, glyph);
     const std::string w = ws_fit(S, word, 300, sc);
-    const float bw = 30 + ws5c_glyph_w(S, g, gh, sc) + 7 + ws_tw(S, w, sc) + 30;
+    const float bw = cap + 6 + ws5c_glyph_w(S, g, gh, sc) + 8 + ws_tw(S, w, sc) + cap + 4;
     if (!c) return bw;
     const jpart::Art& a = *S.art;
-    const float tint = kind == 0 ? 1.0f : 0.8f;
-    if (a.guide_ok()) {
-        c->image(a.guide[0], 0, 0, float(a.guide[0].w), float(a.guide[0].h), x, y, 32, H, 1.0f, jpskin::OVER, tint, tint, tint);
-        c->image(a.guide[1], 0, 0, float(a.guide[1].w), float(a.guide[1].h), x + 32, y, bw - 64, H, 1.0f, jpskin::OVER, tint, tint, tint);
-        c->image(a.guide[2], 0, 0, float(a.guide[2].w), float(a.guide[2].h), x + bw - 32, y, 32, H, 1.0f, jpskin::OVER, tint, tint, tint);
-    } else panel(*c, a, x, y, bw, H, 16, tint);
-    if (kind == 0 && a.cursorline.ok()) c->image(a.cursorline, 0, 0, float(a.cursorline.w), 26, x + 14, y + H - 10, bw - 28, 20, 0.9f, jpskin::GLOW);
-    const float gx = ws5c_glyph_draw(*c, S, g, x + 30, y + (H - gh) / 2, gh, sc, kWsInk, 1.0f);
-    ws5c_say(*c, S, gx + 7, y + 28, w, sc, kWsInk, 1.0f, false);
+    const float t = kind == 2 ? 0.62f : 1.0f;
+    if (w5.buttons_ok()) {
+        c->image(w5.set_pl[0], 0, 0, float(w5.set_pl[0].w), float(w5.set_pl[0].h), x, y, cap, H, 1.0f, jpskin::OVER, t, t, t);
+        c->image(w5.set_pl[2], 0, 0, float(w5.set_pl[2].w), float(w5.set_pl[2].h), x + cap, y, bw - 2 * cap, H, 1.0f, jpskin::OVER, t, t, t);
+        c->image(w5.set_pl[1], 0, 0, float(w5.set_pl[1].w), float(w5.set_pl[1].h), x + bw - cap, y, cap, H, 1.0f, jpskin::OVER, t, t, t);
+        if (kind == 0 && w5.rim_ok()) {   // the ring: 90 px art around the 67 px plate, so it reaches ~11.5 art px past every edge
+            static thread_local std::string mk; static thread_local Image mir;
+            const std::string key = ws5c_fp(w5.set_ef[0]); if (key != mk) { mir = mirror_x(w5.set_ef[0]); mk = key; }
+            const float o = 11.5f * k, eh = 90 * k, ew = 64 * k, ex = x - o, ey = y - o, ewid = bw + 2 * o;
+            c->image(w5.set_ef[0], ex, ey, ew, eh, 1.0f, jpskin::GLOW);
+            c->image(w5.set_ef[1], ex + ew, ey, std::max(0.0f, ewid - 2 * ew), eh, 1.0f, jpskin::GLOW);
+            c->image(mir, ex + ewid - ew, ey, ew, eh, 1.0f, jpskin::GLOW);
+        }
+    } else if (a.guide_ok()) {   // without the Customize set: the guide-strip plate (dark words), the primary with the cursor line
+        c->image(a.guide[0], x, y + 3, 32, H - 6, t); c->image(a.guide[1], x + 32, y + 3, bw - 64, H - 6, t); c->image(a.guide[2], x + bw - 32, y + 3, 32, H - 6, t);
+        if (kind == 0 && a.cursorline.ok()) c->image(a.cursorline, 0, 0, float(a.cursorline.w), 26, x + 14, y + H - 12, bw - 28, 20, 0.9f, jpskin::GLOW);
+        const float gx = ws5c_glyph_draw(*c, S, g, x + cap + 6, y + (H - gh) / 2, gh, sc, kWsInk, 1.0f);
+        ws5c_say(*c, S, gx + 8, y + H / 2 + 10, w, sc, kWsInk, 1.0f, false);
+        return bw;
+    }
+    const float gx = ws5c_glyph_draw(*c, S, g, x + cap + 6, y + (H - gh) / 2, gh, sc, kWsWhite, t);
+    ws5c_ink(*c, S, gx + 8, y + H / 2 + 10, w, sc, kind == 2 ? kWs5cGrey : kWs5cWhite);
     return bw;
 }
 struct Ws5cCap { int glyph; std::string word; int kind; };
@@ -1642,74 +1731,170 @@ inline void ws5c_capsules(Canvas& c, const Set& S, float W, float y, const std::
 {
     std::vector<Ws5cCap> v; for (const Ws5cCap& k : caps) if (!k.word.empty()) v.push_back(k);
     // the largest size at which the row fits inside the window's frame (never past its edges)
-    float sc = 0.74f, tot = 0;
-    for (;; sc -= 0.04f) { tot = 0; for (const Ws5cCap& k : v) tot += ws5c_capsule(nullptr, S, 0, 0, k.glyph, k.word, k.kind, sc) + 16; if (tot - 16 <= W - 90 || sc < 0.5f) break; }
-    float x = (W - (tot - 16)) / 2;
-    for (const Ws5cCap& k : v) x += ws5c_capsule(&c, S, x, y, k.glyph, k.word, k.kind, sc) + 16;
+    float sc = 0.72f, tot = 0;
+    for (;; sc -= 0.04f) { tot = 0; for (const Ws5cCap& k : v) tot += ws5c_capsule(nullptr, S, 0, 0, k.glyph, k.word, k.kind, sc) + 22; if (tot - 22 <= W - 100 || sc < 0.5f) break; }
+    float x = (W - (tot - 22)) / 2;
+    for (const Ws5cCap& k : v) x += ws5c_capsule(&c, S, x, y, k.glyph, k.word, k.kind, sc) + 22;
 }
-// a share on the game's gauge: the volume bar of Options (grade_ar_000 track, grade_ar_001 fill cut to the share) seated in the pause
-// panel's row band, with the panel's header rule as its top edge
-inline void ws5c_bar(Canvas& c, const Set& S, float x, float y, float w, float h, double p)
+// ---- numbers in the game's own digit faces: the fight timer's gold italics (time_00N) or the results' chrome italics; '%' and other
+// letters lettered in SpFt to match. Each digit advances by its measured ink width (the faces are drawn in square cells).
+struct Ws5cInkBox { int l = 0, r = 0, t = 0, b = 0; };
+inline Ws5cInkBox ws5c_ink_box(const Image& im)
 {
-    const jpart::MenuA* m = S.menu; const jpart::Art& a = *S.art;
-    if (!m || !m->grade0.ok() || !m->grade1.ok()) return;
-    if (a.band.ok()) c.image(a.band, 0, 0, float(a.band.w), 50, x - 6, y - 5, w + 12, h + 10, 0.9f);
-    c.image(m->grade0, x, y, w, h, 1.0f);
-    const float f = std::clamp(float(p), 0.0f, 1.0f);
-    if (f > 0) c.image(m->grade1, 0, 0, m->grade1.w * f, float(m->grade1.h), x, y, w * f, h, 1.0f);
+    Ws5cInkBox b{ im.w, -1, im.h, -1 };
+    for (int y = 0; y < im.h; y++) for (int x = 0; x < im.w; x++)
+        if (im.px[(size_t(y) * im.w + x) * 4 + 3] > 40) { b.l = std::min(b.l, x); b.r = std::max(b.r, x); b.t = std::min(b.t, y); b.b = std::max(b.b, y); }
+    if (b.r < b.l) b = { 0, im.w - 1, 0, im.h - 1 };
+    return b;
 }
-// The heading: the Main Menu's title slab (main_title_bar_000, the dark diagonal plate) with the words in the game's gold title face
-// (lettered SpFt when the face is missing); `slide` 0..1 brings the slab in from the left (setup cards)
+// returns its width; measure only when c is null. h = the digit cell's height on screen.
+inline float ws5c_number(Canvas* c, const Set& S, float x, float base, const std::string& s, float h, bool gold)
+{
+    const Ws5cArt& w5 = S.extra.w5c;
+    const bool ok = gold ? w5.digits_gold_ok() : w5.digits_chrome_ok();
+    const float sc = h / 46.0f;   // the SpFt size that matches the digits' cap
+    if (!ok) {   // no digit face: lettered SpFt
+        if (c) ws5c_ink(*c, S, x, base, s, sc, gold ? kWs5cGold : kWs5cWhite);
+        return ws_tw(S, s, sc);
+    }
+    if (c && ws5c_sink()) ws5c_sink()->push_back(s);
+    float px = x;
+    for (char ch : s) {
+        const Image* im = nullptr;
+        if (ch >= '0' && ch <= '9') im = gold ? &w5.digit_gold[ch - '0'] : &w5.digit_chrome[ch - '0'];
+        else if (ch == '.' && gold && w5.digit_gold[10].ok()) im = &w5.digit_gold[10];
+        if (im && im->ok()) {
+            const Ws5cInkBox b = ws5c_ink_box(*im);
+            const float k = h * 0.8f / float(std::max(1, b.b - b.t + 1));   // the ink, not the cell, is h * 0.8 tall (the two faces fill their cells differently)
+            // the digit's ink bottom sits on the base line; the next one tucks in under its lean (the faces are italic)
+            const float top = base - (b.b + 1) * k;
+            if (c) {
+                c->image(*im, 0, 0, float(im->w), float(im->h), px - b.l * k + 2, top + 3, im->w * k, im->h * k, 0.5f, jpskin::OVER, 0, 0, 0);   // the drop
+                c->image(*im, px - b.l * k, top, im->w * k, im->h * k, 1.0f);
+            }
+            px += (b.r - b.l + 1) * k * 0.86f;
+        } else {
+            const std::string one(1, ch);
+            const float tsc = sc * (ch == '%' ? 0.62f : 0.8f);
+            if (c) { std::vector<std::string>* keep = ws5c_sink(); ws5c_sink() = nullptr; ws5c_ink(*c, S, px + 3, base, one, tsc, gold ? kWs5cGold : kWs5cWhite); ws5c_sink() = keep; }
+            px += ws_tw(S, one, tsc) + 6;
+        }
+    }
+    return px - x;
+}
+// ---- the gauge: the results' slim slanted gauge (battle_result_gauge_s: track, cyan / yellow fill) at its own 16 px height, with the glow
+// at its head while it fills; the Options volume bar when the results set is missing
+inline void ws5c_bar(Canvas& c, const Set& S, float x, float y, float w, double p, bool gold, float count)
+{
+    const Ws5cArt& w5 = S.extra.w5c; const jpart::MenuA* m = S.menu;
+    const float f = std::clamp(float(p), 0.0f, 1.0f);
+    if (w5.gauge_ok()) {
+        const Image& tr = w5.gauge[0]; const Image& fl = w5.gauge[gold ? 2 : 1];
+        c.image(tr, x, y, w, 16, 1.0f);
+        if (f > 0) c.image(fl, 0, 0, fl.w * f, float(fl.h), x, y, w * f, 16, 1.0f);
+        if (f > 0 && w5.gauge_ef.ok() && count < 1.0f) {   // the glow riding the head as it fills, gone when it settles
+            const float gw = 40; const Image& e = w5.gauge_ef;
+            c.image(e, e.w - 24.0f, 0, 24, float(e.h), x + w * f - gw * 0.6f, y - 8, gw, 32, 0.9f * (1 - count), jpskin::GLOW);
+        }
+        return;
+    }
+    if (!m || !m->grade0.ok() || !m->grade1.ok()) return;
+    c.image(m->grade0, x, y, w, 16, 1.0f);
+    if (f > 0) c.image(m->grade1, 0, 0, m->grade1.w * f, float(m->grade1.h), x, y, w * f, 16, 1.0f);
+}
+// ---- the heading: the in-game menu bar's title plate (mm_menu_title_pl_000, its flame emblem at the left) with the words lettered gold
+// and leaning, the same for every card (the cut gold face lacks letters for some headings: one look for all, owner 2026-11-30)
 inline void ws5c_heading(Canvas& c, const Set& S, const std::string& s, float maxw, float slide)
 {
-    const jpart::MenuA* m = S.menu;
-    const float dx = -80.0f * (1.0f - ws_ease_out(slide));
-    if (m && m->title_bar.ok()) c.image(m->title_bar, 22 + dx, 20, 600, 74, ws_lerp(0.4f, 1.0f, ws_ease_out(slide)));
-    const jlface::Face* f = S.faces ? &S.faces->gold : nullptr;
-    // the face has only the letters of the game's own titles: a heading it cannot set whole is lettered in SpFt gold instead (never a plain
-    // white fallback next to gold headings)
-    if (f) {
-        static thread_local std::map<std::string, bool> can;
-        const std::string k = std::to_string(reinterpret_cast<uintptr_t>(f)) + "|" + std::to_string(int(maxw)) + "|" + s;
-        auto it = can.find(k);
-        if (it == can.end()) { if (can.size() > 64) can.clear(); it = can.emplace(k, jlface::render_fit(*f, ws5c_no_record(s), 31, maxw).ok()).first; }
-        if (it->second) { ws5c_face(c, S, f, 52 + dx, 74, s, 31, maxw, 1.0f, false); return; }
-    }
-    float sc = 1.05f; while (ws_tw(S, s, sc) > maxw && sc > 0.5f) sc -= 0.04f;
-    ws5c_ink(c, S, 52 + dx, 72, ws_fit(S, s, maxw, sc), sc, kWs5cGold);
+    const Ws5cArt& w5 = S.extra.w5c; const jpart::MenuA* m = S.menu;
+    const float e = ws_ease_out(slide), dx = -70.0f * (1.0f - e), al = ws_lerp(0.35f, 1.0f, e);
+    float tx = 52;
+    if (w5.title_pl.ok()) { c.image(w5.title_pl, 14 + dx, 22, 620, 77, al); tx = 96; }
+    else if (m && m->title_bar.ok()) c.image(m->title_bar, 22 + dx, 20, 600, 74, al);
+    float sc = 1.0f; while (ws_tw(S, s, sc) > maxw - (tx - 52) && sc > 0.5f) sc -= 0.04f;
+    ws5c_ink(c, S, tx + dx, 74, ws_fit(S, s, maxw - (tx - 52), sc), sc, kWs5cTitle, al);
 }
-// a framed block: the pause panel 9-slice, small corners, as the game's sub-windows
-inline void ws5c_frame(Canvas& c, const Set& S, float x, float y, float w, float h) { panel(c, *S.art, x, y, w, h, 22, 0.92f); }
+// a divider: the results' soft rule (battle_result_line_000), else the pause header rule
+inline void ws5c_rule(Canvas& c, const Set& S, float x, float y, float w)
+{
+    if (S.extra.w5c.line.ok()) c.image(S.extra.w5c.line, x, y, w, 6, 0.85f);
+    else c.image(S.art->rule, x, y, w, 8, 1.0f);
+}
+// an inner panel: the online search result's info panel (gold bands, a notch header, stripe rows), stretched to the box; the pause panel
+// 9-slice when it is missing
+inline void ws5c_frame(Canvas& c, const Set& S, float x, float y, float w, float h)
+{
+    const Image& ip = S.extra.w5c.info_pl;
+    if (ip.ok()) c.image(ip, x, y, w, h, 0.96f);
+    else panel(c, *S.art, x, y, w, h, 22, 0.92f);
+}
+// a label on the dark slanted bar of the online room (pl_ar_long_000)
+inline void ws5c_label(Canvas& c, const Set& S, float x, float base, const std::string& s, float w)
+{
+    const Image& b = S.extra.w5c.bar_long;
+    const std::string t = ws_fit(S, s, w - 16, 0.6f);
+    if (b.ok()) c.image(b, x - 10, base - 22, std::min(w + 20, ws_tw(S, t, 0.6f) + 90), 30, 0.95f);
+    ws5c_ink(c, S, x, base, t, 0.6f, kWs5cGrey);
+}
+// a body line in the game's menu body look (warm white, a soft rim and drop); the words carrying a number, and the given key words, in
+// the game's gold (an accent on the word, never a fill behind it)
+inline void ws5c_rich(Canvas& c, const Set& S, float x, float base, const std::string& line, float sc, const std::vector<std::string>& keys, bool grey = false)
+{
+    const std::string l = ws5c_no_record(line);
+    if (ws5c_sink()) ws5c_sink()->push_back(l);
+    std::vector<std::string>* keep = ws5c_sink(); ws5c_sink() = nullptr;
+    std::vector<bool> hot; std::vector<std::string> w; std::string cur;
+    for (char ch : l) { if (ch == ' ') { w.push_back(cur); cur.clear(); } else cur += ch; }
+    w.push_back(cur);
+    hot.assign(w.size(), false);
+    for (size_t i = 0; i < w.size(); i++) for (char ch : w[i]) if (ch >= '0' && ch <= '9') hot[i] = true;
+    for (const std::string& k : keys) {   // a key phrase (one or more words) wherever it appears
+        if (k.empty()) continue;
+        std::vector<std::string> kw; std::string q; for (char ch : k) { if (ch == ' ') { kw.push_back(q); q.clear(); } else q += ch; } kw.push_back(q);
+        for (size_t i = 0; i + kw.size() <= w.size(); i++) {
+            bool m = true;
+            for (size_t j = 0; j < kw.size() && m; j++) { std::string a = w[i + j]; while (!a.empty() && std::string(".,:;!?'s").find(a.back()) != std::string::npos && a.size() > kw[j].size()) a.pop_back(); m = a == kw[j]; }
+            if (m) for (size_t j = 0; j < kw.size(); j++) hot[i + j] = true;
+        }
+    }
+    const float sp = ws_tw(S, " ", sc);
+    for (size_t i = 0; i < w.size(); i++) {
+        if (!w[i].empty()) x += ws5c_ink(c, S, x, base, w[i], sc, hot[i] ? kWs5cAccent : grey ? kWs5cGrey : kWs5cBody);
+        x += sp;
+    }
+    ws5c_sink() = keep;
+}
 inline void ws5c_paint_card(Canvas& c, const Set& S, const WsCard& k, float count)
 {
-    const jpart::Art& a = *S.art; const jpart::MenuA* m = S.menu;
+    const Extra& e5 = S.extra;
+    const jpart::MenuA* m = S.menu;   // the Coming next branch's chevrons
     const float W = float(c.w), L = 56, R = W - 56;
     const float e = ws_ease_out(count);
-    const float fw = k.from.empty() ? 0.0f : std::min(260.0f, ws_tw(S, k.from, 0.58f));
-    ws5c_heading(c, S, k.title, std::min(540.0f, R - L - (fw > 0 ? fw + 30 : 0)), 1.0f);
-    if (fw > 0) ws5c_ink_r(c, S, R, 66, ws_fit(S, k.from, 260, 0.58f), 0.58f, kWs5cGrey);
-    c.image(a.rule, 34, 100, W - 68, 8, 1.0f);
+    const float fw = k.from.empty() ? 0.0f : std::min(250.0f, ws_tw(S, k.from, 0.56f));
+    ws5c_heading(c, S, k.title, std::min(540.0f, R - L - (fw > 0 ? fw + 40 : 0)), 1.0f);
+    if (fw > 0) ws5c_ink(c, S, R - fw, 62, ws_fit(S, k.from, 250, 0.56f), 0.56f, kWs5cGrey);
+    ws5c_rule(c, S, 30, 104, W - 60);
     if (k.kind == 0 && k.bars) {
-        // two framed columns: recent (white) and the comparison (gold), numbers counting up, gauges filling, labels and sample sizes
-        const float cw = (R - L - 64) / 2, xa = L, xb = L + cw + 64;
+        // one info panel, two columns: recent (chrome digits, cyan gauge) and the comparison (gold digits, yellow gauge), counting up
+        const float cw = (R - L - 70) / 2, xa = L, xb = L + cw + 70;
+        ws5c_frame(c, S, L - 22, 114, R - L + 44, 170);
         const std::string big[2] = { ws_count_word(k.big_a, count), ws_count_word(k.big_b, count) };
         const std::string lab[2] = { k.label_a, k.label_b }, sz[2] = { k.size_a, k.size_b };
         const double p[2] = { k.pa * e, k.pb * e };
         for (int i = 0; i < 2; i++) {
             const float x = i ? xb : xa;
-            ws5c_frame(c, S, x - 16, 116, cw + 32, 140);
-            ws5c_ink(c, S, x, 170, big[i], 1.5f, i ? kWs5cGold : kWs5cWhite);
-            ws5c_ink_r(c, S, x + cw, 166, ws_fit(S, sz[i], cw * 0.45f, 0.56f), 0.56f, kWs5cGrey);
-            ws5c_bar(c, S, x, 190, cw, 16, p[i]);
-            ws5c_ink(c, S, x, 238, ws_fit(S, lab[i], cw, 0.62f), 0.62f, kWs5cGrey);
+            ws5c_label(c, S, x, 152, lab[i], cw);
+            ws5c_number(&c, S, x, 214, big[i], 54, i == 1);
+            ws5c_ink(c, S, x + cw - ws_tw(S, ws_fit(S, sz[i], cw * 0.5f, 0.58f), 0.58f), 210, ws_fit(S, sz[i], cw * 0.5f, 0.58f), 0.58f, kWs5cGrey);
+            ws5c_bar(c, S, x, 236, cw, p[i], i == 1, count);
         }
-        if (m && m->yaz.ok()) {   // Options' value arrow between them: "compared with"
-            const float ah = 34, aw = m->yaz.w * (ah / m->yaz.h);
-            c.image(m->yaz, (xa + cw + xb) / 2 - aw / 2, 170, aw, ah, 1.0f);
+        if (e5.arrows_ok()) {   // Character Select's window arrow between them: "compared with"
+            const float ah = 30, aw = e5.arrow_r.w * (ah / e5.arrow_r.h);
+            c.image(e5.arrow_r, (xa + cw + xb) / 2 - aw / 2, 190, aw, ah, 1.0f);
         }
         int n = 0;
         for (const std::string& l : k.lines)
-            for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.66f, 2)) if (n < 2) ws5c_ink(c, S, L, 292 + 28.0f * n++, w, 0.66f, kWs5cWhite);
+            for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.62f, 2)) if (n < 2) ws5c_rich(c, S, L, 308 + 24.0f * n++, w, 0.62f, {});
     } else if (k.kind == 1) {
         // "Coming next": each item led by the Options chevrons, yellow to red down the list
         int n = 0;
@@ -1720,9 +1905,10 @@ inline void ws5c_paint_card(Canvas& c, const Set& S, const WsCard& k, float coun
             ws5c_ink(c, S, L + 34, b, ws_fit(S, l, R - L - 34, 0.66f), 0.66f, kWs5cWhite);
         }
     } else {
+        ws5c_frame(c, S, L - 22, 114, R - L + 44, 222);
         int n = 0;
         for (const std::string& l : k.lines)
-            for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.74f, 3)) if (n < 6) ws5c_ink(c, S, L, 150 + 33.0f * n++, w, 0.74f, kWs5cWhite);
+            for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.72f, 3)) if (n < 6) ws5c_rich(c, S, L, 156 + 32.0f * n++, w, 0.72f, {});
     }
     if (k.kind == 1) ws5c_capsules(c, S, W, 352, { { 0, k.act1.empty() ? std::string("OK") : k.act1, 0 } });
     else ws5c_capsules(c, S, W, 352, { { 0, k.act1, 0 }, { 4, k.act2, 1 }, { 1, "Close", 2 } });
