@@ -6,6 +6,7 @@
 // Desk use (NOT in CI; needs the player's own disc folder; writes only the previews asked for, to a PRIVATE folder - never commit them):
 //   train_skin_test --data <disc>/PS3_GAME/USRDIR/data/PS3 --preview DIR [--bg fight.ppm]
 #include "../port/jsp/jsp_train_skin.h"
+#include "../port/jsp/jsp_ghost_gt.h"   // the GT1 explainer text (desk preview)
 
 #include <chrono>
 #include <cstdio>
@@ -421,6 +422,11 @@ static int desk(const char* data, const char* dir, const char* bgp)
                 for (size_t i = 0; i < c.opts.size(); i++) { jptskin::Row r; r.label = c.opts[i].label; r.value = vals[std::min<size_t>(i, 3)]; if (i == 2) r.kind = jptskin::K_ACTION; v.rows.push_back(r); }
                 if (p.focus == 1 && !c.opts.empty()) v.help = c.opts[size_t(std::min<int>(p.sel, int(c.opts.size()) - 1))].help;
                 v.comic = 5; v.gold = p.match ? "Ghost Match" : "Ghost";
+                if (!p.match && p.focus == 1) {   // GT1: the first pause: "Fight <alias>" first, the style tags, the explainer card
+                    v.rows[0].label = "Fight house (Normal)"; v.rows[0].kind = jptskin::K_ACTION; v.rows[0].value = ""; v.sel = 0;
+                    v.tags = "Rushdown, Guards a lot";
+                    v.help = jgt::kExplain[0] + std::string("\n") + jgt::kExplain[1] + "\n" + jgt::kExplain[2];
+                }
                 if (p.match && p.sel == 2) {   // "What would they do?": three shares and how sure
                     v.cat = 1; v.rtitle = "What would they do?"; v.rows.clear();
                     const char* const t[4][2] = { { "Most likely", "Dash in 46%" }, { "Next", "Guard 31%" }, { "Then", "Jump 12%" }, { "Sure", "High (214)" } };

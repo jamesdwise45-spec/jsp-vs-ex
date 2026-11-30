@@ -642,7 +642,7 @@ inline Pic paint_help_a(const Set& S, const std::string& help)
         std::vector<std::string> ls; std::string cur;
         for (char ch : help) { if (ch == '\n') { ls.push_back(cur); cur.clear(); } else cur += ch; }
         ls.push_back(cur);
-        for (size_t k = 0; k < ls.size() && k < 3; k++) say_shadow(c, a, 120, 8 + 24.0f + 22.0f * k, P.fit(ls[k], 1100.0f, 0.64f), 0.64f);
+        for (size_t k = 0; k < ls.size() && k < 3; k++) say_shadow(c, a, 120, 8 + 22.0f + 20.0f * k, P.fit(ls[k], 1100.0f, 0.6f), 0.6f);
     } else if (!help.empty()) {
         const float x = 120, w = 1280 - x - 60;
         if (P.tw(help, 0.86f) <= w) say_shadow(c, a, x, 8 + 46, help, 0.86f);
