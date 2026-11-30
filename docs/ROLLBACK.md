@@ -437,9 +437,13 @@ a Desync is handled before a Disconnected of the same batch. The match report's 
 cam fi pad, each folded to 32 bits). Every skipped helper-register write-back is logged with the tick, depth, thread and both wait sites;
 `JSP_NET_REGS_SKIP_FAIL=1` (off) ends the fight on one.
 
-**Loader boundary wait (test13, `JSP_NET_LOADER_WAIT=1`, off).** Before the session iteration the boundary waits (100 ms at most, off for
-the match after 3 timeouts in a row) until the loader sits in its idle wait `0x0052E658` on two samples, so saves and restores see it idle.
-Off by default: the idle site was confirmed in 2 matches only, and a loader the main thread must feed would cost every boundary the timeout.
+**Loader boundary wait (test13; on by default since test16, `JSP_NET_LOADER_WAIT=0` turns it off).** Before the session iteration the
+boundary waits (2 s at most per tick, `kLoaderWaitMs` in `jsp_rb_guard.h`; off for the match after 3 timeouts in a row) until the loader is
+idle by the exact test: it sits in its idle wait `0x0052E658` AND its job word `[r24 + 0x34]` is 0 (read from its saved registers), so a
+job posted but not yet picked up is not taken for idle. Saves and restores then see it idle, and a loader job taken in a tick is done
+before the next tick runs (crifs-b-2b desynced on a job spanning a tick boundary under the old 100 ms bound). An unreadable job word falls
+back to the site-only test; a give-up is logged as a determinism risk, and the end line counts looks with a job posted and unreadable words.
+In the field runs the wait never timed out (at most 361 ms), but a match can pause briefly while the game loads from disc.
 
 **GekkoNet's sparse saving does not pay here (`JSP_ROLLBACK_LIMITED_SAVING`, tried 2026-11-21).** A state can only be saved while the game is at
 that tick, and a peer that predicts is always ahead of the confirmed tick. So to save a confirmed tick, GekkoNet rolls back to its last save and runs
@@ -530,7 +534,7 @@ Each is a `play_settings.txt` line (or an environment variable). Test-only switc
 | `JSP_AUDIO_TICKLOCK`, `JSP_NET_GUEST_CLOCK`, `JSP_NET_CRI_LOCK`, `JSP_NET_THREAD_REGS` | the determinism fixes above; on in a match, `0` turns each off, only together with `JSP_ROLLBACK_ALLOW_DEBUG=1` (`jsp_net_debug_gate.h`; without it the line is ignored and logged) | A/B only |
 | `JSP_SNAPSHOT_SITE_REFUSE_MS` (1500), `JSP_SNAPSHOT_SITE_SAFE` (`CRI`), `JSP_NET_NULLCALL_GUARD` | the test13 guards above: refuse an unsafe restore (the fight ends, the room stays), end a NULL-call loop at once; `0` turns the first and third off | A/B only |
 | `JSP_NET_FS_EXACT`, `JSP_NET_FS_MID`, `PS3_LWCOND_WAKE` | test14, the sound barrier: `JSP_NET_FS_EXACT` (default `1`) the exact idle test above, `0` the old one; `JSP_NET_FS_MID` the file wait after the first of 2 server cycles, `0` skipped (the default with the exact test), `1` kept (the default with the old test); `PS3_LWCOND_WAKE=1` (toolkit patch 7952, default `0`) makes `sys_lwcond_wait` wake on a signal instead of a fixed 1 ms sleep, 1 ms timeout kept, a timing change for every lwcond user (only the CRI events in this game). A/B: same harness, `PS3_LWCOND_WAKE=0` vs `1` on all copies, compare the per-tick barrier (file and server waits from the end lines), the posted time per file thread, the sound-barrier hitches per minute, max wait and 500 ms timeouts, fight hashes with forced rollbacks; and an offline smoke run. These three and `JSP_NET_CRI_PER_TICK` are folded into the rollback build word (`jfi::fold_build`; the defaults leave it unchanged): PCs that differ are refused with the version message, and the match report lists the values | yes |
-| `JSP_NET_REGS_SKIP_FAIL`, `JSP_NET_LOADER_WAIT` | test13, off by default: `1` ends the fight on a skipped helper-register write-back; `1` waits for the file loader at its idle site at each boundary | yes |
+| `JSP_NET_REGS_SKIP_FAIL`, `JSP_NET_LOADER_WAIT` | test13: `JSP_NET_REGS_SKIP_FAIL=1` (off by default) ends the fight on a skipped helper-register write-back; `JSP_NET_LOADER_WAIT` (on by default since test16, `0` turns it off) waits at each boundary, 2 s at most, until the file loader is idle by the exact test above (idle site and no job posted) | yes |
 | `JSP_ROLLBACK_SKIP_FINAL`, `JSP_SNAPSHOT_COPY_THREADS` (3), `JSP_SNAPSHOT_PRECHECK_US` (20000), `JSP_SNAPSHOT_AUDIT_EXEMPT`, `JSP_SNAPSHOT_LWM_CACHE`, `JSP_SNAPSHOT_LAYOUT_GEN`, `JSP_SNAPSHOT_QUICK`, `JSP_SNAPSHOT_QUICK_WAIT_US`, `JSP_SNAPSHOT_FROZEN_WALK_EVERY`, `JSP_SNAPSHOT_AUDIT_ASYNC`, `JSP_SNAPSHOT_SITE`, `JSP_SNAPSHOT_SITE_MS` | snapshot speed-ups, set by default in rollback; `0` turns each off | A/B only |
 | `PSO_ASYNC` | pipelines built on worker threads, on as offline (rollback no longer sets `0`: the bench crash was the blob count race toolkit patch 2072 fixed); `0` builds them on the drawing thread | no |
 | `JSP_STEP_SKIP_DRAWS` | skip the draws of re-run frames (with `JSP_STEP_TURBO`); off offline, a rollback match sets `1` (`jsp_net_online.h`), `0` draws them | no |
