@@ -12,4 +12,5 @@ trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/inc"; inc=$(ghost_ui_tree "$d/../port/jsp" "$t/inc")
 cxx=${CXX:-$(command -v g++ || command -v clang++)}
 "$cxx" -std=c++20 -O1 -Wall -Wextra $inc ${CXXFLAGS_EXTRA:-} -o "$t/ghost_ui_test" "$d/ghost_ui_test.cpp"
-"$t/ghost_ui_test"
+py=${PYTHON:-python}
+if "$py" -I "$d/ghost_build.py" synth "$t/synth.jghost" >/dev/null 2>&1; then "$t/ghost_ui_test" "$t/synth.jghost"; else echo "(no Python 3.11+: the synthetic-ghost block is skipped)"; "$t/ghost_ui_test"; fi

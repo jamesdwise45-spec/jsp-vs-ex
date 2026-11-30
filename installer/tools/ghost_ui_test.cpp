@@ -330,6 +330,57 @@ int main(int argc, char** argv)
         CHECK(m.card().act1.size() <= 34);
         CHECK(jgt::tip(std::string(100, 'a')).size() == 90 && jgt::tip("ok") == "ok" && jgt::tip("x\ty") == "x y");
     }
+    // ---- no win / loss count anywhere (the owner 2026-11-30): lane 1's won-vs-lost sides read as play, never as a record ----
+    {
+        Fake f; f.setup = true;
+        jga::Advice a = slider_adv(1, jgh::kDef, 2, "guard_close");
+        a.ev.side_a = "your 5 losses"; a.ev.side_b = "your 4 wins"; a.ev.matches_a = -1; a.ev.matches_b = -1;
+        a.headline = "Close range: in your 4 wins you guarded 31 %, in your 5 losses 12 %.";
+        a.why = "In your 4 wins you guarded 31 % of close attacks (88 of 284). In your 5 losses: 12 % (41 of 340).";
+        f.res.top = { a };
+        Model m(&f); m.open();
+        auto clean = [](const std::string& s) { return s.find(" wins") == std::string::npos && s.find(" losses") == std::string::npos && s.find("record") == std::string::npos; };
+        for (int r = 0; r < m.rows(); r++) { CHECK(clean(m.label(r)) && clean(m.value(r)) && clean(m.help(r))); }
+        m.press(kR1); m.press(kTriangle);
+        CHECK(m.screen() == kScrWhy && m.card().label_a == "the matches you lost" && m.card().label_b == "the matches you won" && m.card().from.empty());
+        for (const std::string& l : m.card().lines) CHECK(clean(l));
+        CHECK(m.card().big_a == "12%" && m.card().size_b == "88 of 284");   // the play numbers stay
+        m.press(kSquare); CHECK(clean(m.toast_text()));
+    }
+    // ---- the builder's synthetic ghost (ghost_build.py synth): the real Still you and the shared-weight preview (lane 2) ----
+    if (argc > 1) {
+        std::vector<uint8_t> bytes; std::string why; Fake f; f.setup = true; f.real_like = true;
+        CHECK(read_file(argv[1], &bytes) && jgh::load(bytes.data(), bytes.size(), &f.g, &why));
+        Model m(&f); m.open();
+        CHECK(m.still_you() > 0.999 && m.value(find_row(m, R_STILL)) == "100%");   // Like me: all of it is you
+        m.press(kRight); m.press(kRight);                                             // More aggressive
+        const double agg = f.still_if(f.prof);
+        CHECK(f.prof.preset == "more_aggressive" && agg <= 1.0 && agg >= kFloor);
+        std::printf("  synth ghost: More aggressive keeps Still you %s\n", jgt::pct_word(agg).c_str());
+        // the preview from lane 2's weights: no tune = the table's own most-used reply first; Defence +3 never lowers a guard share while
+        // the player attacks
+        const int lv0 = jgh::finest_level(f.g); int keys = 0, same = 0, guard_up = 0, guard_keys = 0;
+        jgp::Profile def; def.step[jgh::kDef] = 3; def.preset = "custom";
+        const jgh::Tune tt = jgp::compile(def, 2);
+        for (const jgh::KeyEnt& k0 : f.g.keys[lv0]) {
+            uint8_t ft[jgh::kFeats]; for (int i = 0; i < jgh::kFeats; i++) ft[i] = (uint8_t)((k0.key >> (4 * i)) & 0xF);
+            const jgt::Think p = tuned_think(f.g, nullptr, nullptr, ft, 2), e = tuned_think(f.g, nullptr, &tt, ft, 2);
+            if (!p.ok) continue;
+            keys++;
+            double sp = 0; for (int i = 0; i < p.n; i++) sp += p.r[i].share;
+            CHECK(sp <= 1.0001 && p.r[0].share + 1e-12 >= p.r[p.n - 1].share);
+            uint32_t top = 0; for (unsigned j = 0; j < k0.n; j++) top = std::max<uint32_t>(top, f.g.choi[k0.first + j].count);
+            int pl = -1; uint64_t pk = 0; const jgh::KeyEnt* pe = jgt::ladder(f.g, ft, &pl, &pk);
+            if (pe == &k0) { uint32_t c0 = 0; for (unsigned j = 0; j < k0.n; j++) if (f.g.choi[k0.first + j].action == p.r[0].action) c0 = f.g.choi[k0.first + j].count; if (c0 == top) same++; }
+            else same++;   /* answered from a coarser step of the ladder: compared by ghost_gt_test's what-would */
+            double gp = 0, ge = 0; bool gone = true;
+            for (int i = 0; i < p.n; i++) if (p.r[i].cls == jgh::kGuard) gp = std::max(gp, p.r[i].share);
+            for (int i = 0; i < e.n; i++) if (e.r[i].cls == jgh::kGuard) { ge = std::max(ge, e.r[i].share); gone = false; }
+            if (gp > 0 && jgt::attacking(ft[jgh::fO]) && !gone) { guard_keys++; if (ge + 1e-9 >= gp) guard_up++; }
+        }
+        CHECK(keys > 0 && same == keys && guard_up == guard_keys);
+        std::printf("  synth ghost: %d situations; most-used reply first in all; Defence +3 guard share up or equal in %d of %d attacked spots\n", keys, guard_up, guard_keys);
+    }
     std::printf("ghost_ui_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }
