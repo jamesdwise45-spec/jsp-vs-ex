@@ -25,6 +25,11 @@
 //     STYL 64  OPTIONAL style profile (a later lane, e.g. per-player priors from videos): u16 version 1, u16 source (0 none, 1 video,
 //              2 recordings, 3 hand), u32 0, f32 class multipliers[8], f32 distance band multipliers[6]; each 0.25..4.0. Multiplies the
 //              pick weights. Absent = all 1.
+//     tune     OPTIONAL (lower case, format 2): the player's edits kept for sharing (jsp_ghost_tune.h tune_section_bytes has the layout);
+//              validated like ngrm: a corrupt one refuses the file. "Edited" = present.
+//     srcs     OPTIONAL: the training data summary, no names: u16 version 1, u16 included, u16 excluded, u8 weighting mode (0 off, 1 light,
+//              2 strong), u8 half-life days / 10, u8 share vs humans (/255), u8 0, u8 sha256[32] of the sorted selection lines (42 bytes).
+// Creative control (jsp_ghost_tune.h): Policy::set_tune / set_filter reweight the ghost's own choices; null = this file's ghost, bit for bit.
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -133,6 +138,18 @@ struct Ghost {
     // ngrm (optional): after my hit connected, what the player did next after each chunk: {prev, next, count} sorted by (prev, next)
     struct Ngram { uint16_t prev, next, count; };
     std::vector<Ngram> ngram;
+    // tune / srcs (optional, validated; jsp_ghost_tune.h tune_from_section turns tune_sec into a jgh::Tune)
+    struct TuneSec {
+        bool on = false; uint16_t flags = 0; int8_t step[8] = {};
+        float cls_band[3][8] = {}, dir_band[3][3] = {};
+        uint8_t beta10 = 20, window = 12, no_repeat = 0, close100 = 60;
+        float guard = 1, presses3 = 1, single = 1, close_heavy = 1, temp_mul = 1; int8_t punish_shift = 0;
+        struct Lv { int8_t react = 0; uint8_t punish = 0xFF; uint16_t temp100 = 0; } lvl[4];
+        struct Fam { uint32_t family; uint8_t use, opener, punish; };
+        std::vector<Fam> fam;
+    } tune_sec;
+    struct SrcsSec { bool on = false; uint16_t included = 0, excluded = 0; uint8_t mode = 0, half_life10 = 0, vs_humans = 0; uint8_t sha[32] = {}; } srcs;
+    bool edited() const { return tune_sec.on; }
     // the count of `next` after `prev` (0 none); *ctx = the context's total (0 = no context)
     uint32_t ngram_count(uint16_t prev, uint16_t next, uint32_t* ctx) const
     {
@@ -212,6 +229,7 @@ inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_
     static const uint32_t kMaxN[] = { 1, 4096, 1024, 65536, 65536, 65536, 65536, 65536 * 16, 1, 1, 1, 1 };
     const uint8_t* sec[12] = {}; uint32_t ssz[12] = {};
     const uint8_t* ngrm_p = nullptr; uint32_t ngrm_n = 0;
+    const uint8_t* tune_p = nullptr; uint32_t tune_sz = 0; const uint8_t* srcs_p = nullptr; uint32_t srcs_sz = 0;
     std::vector<std::pair<uint32_t, uint32_t>> spans;
     for (uint32_t i = 0; i < cnt; i++) {
         const uint8_t* e = b + 4 + 12 * i;
@@ -228,6 +246,16 @@ inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_
             if (t == tag("ngrm")) {   // known optional: validated (a corrupt one refuses the file), checked against ACTN below
                 if (sz % 8 || sz / 8 > 65536) return no("section size ngrm");
                 ngrm_p = b + off; ngrm_n = sz / 8;
+                continue;
+            }
+            if (t == tag("tune")) {   // creative control edits (jsp_ghost_tune.h): checked below
+                if (sz < 186 || (sz - 186) % 8 || (sz - 186) / 8 > 4096) return no("section size tune");
+                tune_p = b + off; tune_sz = sz;
+                continue;
+            }
+            if (t == tag("srcs")) {
+                if (sz != 42) return no("section size srcs");
+                srcs_p = b + off; srcs_sz = sz;
                 continue;
             }
             x.skipped.push_back(t);
@@ -315,6 +343,41 @@ inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_
         if (!x.ngram.empty() && (e.prev < x.ngram.back().prev || (e.prev == x.ngram.back().prev && e.next <= x.ngram.back().next))) return no("ngrm order");
         x.ngram.push_back(e);
     }
+    if (tune_p) {   // tune (optional): every value in its clamp range, or the file is refused
+        const uint8_t* p = tune_p; Ghost::TuneSec& t = x.tune_sec;
+        if (rd16(p) != 1 || rd16(p + 2)) return no("tune header");
+        for (int i = 0; i < 8; i++) { t.step[i] = (int8_t)p[4 + i]; if (t.step[i] < -3 || t.step[i] > 3 || (i == 7 && t.step[i])) return no("tune step"); }
+        auto mul_ok = [](float v) { return finite_in(v, 0.25f, 4.0f); };
+        for (int i = 0; i < 24; i++) { t.cls_band[i / 8][i % 8] = rdf(p + 12 + 4 * i); if (!mul_ok(t.cls_band[i / 8][i % 8])) return no("tune value"); }
+        for (int i = 0; i < 9; i++) { t.dir_band[i / 3][i % 3] = rdf(p + 108 + 4 * i); if (!mul_ok(t.dir_band[i / 3][i % 3])) return no("tune value"); }
+        t.beta10 = p[144]; t.window = p[145]; t.no_repeat = p[146]; t.close100 = p[147];
+        if (t.beta10 > 40 || t.window < 1 || t.window > 31 || t.no_repeat == 1 || t.no_repeat > 9 || t.close100 < 10 || t.close100 > 100) return no("tune value");
+        float* fv[5] = { &t.guard, &t.presses3, &t.single, &t.close_heavy, &t.temp_mul };
+        for (int i = 0; i < 5; i++) { *fv[i] = rdf(p + 148 + 4 * i); if (!mul_ok(*fv[i])) return no("tune value"); }
+        t.punish_shift = (int8_t)p[168];
+        if (t.punish_shift < -50 || t.punish_shift > 50 || p[169]) return no("tune value");
+        for (int i = 0; i < 4; i++) {
+            const uint8_t* q = p + 170 + 4 * i;
+            Ghost::TuneSec::Lv l; l.react = (int8_t)q[0]; l.punish = q[1]; l.temp100 = rd16(q + 2);
+            if (l.react < -3 || l.react > 6 || (l.punish > 100 && l.punish != 0xFF) || (l.temp100 && (l.temp100 < 80 || l.temp100 > 1000))) return no("tune level");
+            t.lvl[i] = l;
+        }
+        for (uint32_t i = 0; i < (tune_sz - 186) / 8; i++) {
+            const uint8_t* q = p + 186 + 8 * i;
+            Ghost::TuneSec::Fam f{ rd32(q), q[4], q[5], q[6] };
+            if (!f.family || f.use > 5 || f.opener < 100 || f.opener > 200 || f.punish < 100 || f.punish > 200 || q[7]) return no("tune family");
+            if (!t.fam.empty() && f.family <= t.fam.back().family) return no("tune family order");
+            t.fam.push_back(f);
+        }
+        t.on = true;
+    }
+    if (srcs_p) {   // srcs (optional)
+        const uint8_t* p = srcs_p; Ghost::SrcsSec& s = x.srcs; (void)srcs_sz;
+        if (rd16(p) != 1) return no("srcs header");
+        s.included = rd16(p + 2); s.excluded = rd16(p + 4); s.mode = p[6]; s.half_life10 = p[7]; s.vs_humans = p[8];
+        if (!s.included || s.mode > 2 || p[9] || (s.mode && !s.half_life10)) return no("srcs value");
+        std::memcpy(s.sha, p + 10, 32); s.on = true;
+    }
     *g = std::move(x);
     return true;
 }
@@ -378,6 +441,12 @@ inline uint64_t make_key(int level, const uint8_t f[kFeats])
     return k;
 }
 
+}  // namespace jgh
+// creative control (Tune, Filter, tune_weight, likeness): needs the types above, and the Policy below needs it
+#define JSP_GHOST_CORE_TYPES 1
+#include "jsp_ghost_tune.h"
+namespace jgh {
+
 // ---- RNG: splitmix64 ----
 struct Rng {
     uint64_t s = 0;
@@ -410,9 +479,11 @@ inline int parse_norepeat(const char* v) { if (!v || v[0] < '1' || v[0] > '9' ||
 // same entry is close (its weight at least kClose of the repeated one's). A clear favourite still repeats: that is the player's habit, not a loop.
 inline constexpr double kRepeatClose = 0.6;
 
-enum Src : uint8_t { kSrcL0 = 0, kSrcL1, kSrcL2, kSrcL3, kSrcHouse, kSrcCpu, kSrcMistake, kSrcN };
+// kSrcHold: a drill filter (set_filter) held the ghost still outside the drill's situation (never without a filter)
+enum Src : uint8_t { kSrcL0 = 0, kSrcL1, kSrcL2, kSrcL3, kSrcHouse, kSrcCpu, kSrcMistake, kSrcHold, kSrcN };
 
-struct Stats { uint32_t decisions = 0, src[kSrcN] = {}, interrupts = 0, punished = 0, cpu_ticks = 0, ticks = 0; uint32_t cls[8] = {}; uint32_t no_repeat = 0, ngram = 0; };
+struct Stats { uint32_t decisions = 0, src[kSrcN] = {}, interrupts = 0, punished = 0, cpu_ticks = 0, ticks = 0; uint32_t cls[8] = {}; uint32_t no_repeat = 0, ngram = 0;
+               uint32_t tuned = 0, ban_skips = 0; };   // tuned: decisions made with a tune or filter on; ban_skips: trusted ladder steps whose choices were all zero
 
 // Decision trace (JSP_GHOST_TRACE) for one decision
 struct Trace { uint32_t tick; uint8_t src, level, delay, cls; uint64_t key; int action; double weight; const char* why; };
@@ -430,7 +501,17 @@ public:
         cur_ = -1; step_ = 0; left_ = 0; ran_ = 0; prev_cls_ = -1; cpu_until_ = 0; tick_ = 0; n_ = 0;
         punish_.clear(); watch_ = 0; st_ = Stats(); opp_cls_prev_ = kU; opp_new_at_ = -1000; in_hit_ = false; mist_wait_ = 0;
         last_pick_ = -1; same_run_ = 0; opp_hp_last_ = -1; opp_hit_at_ = -1000;
+        atk_on_ = false; atk_hurt_ = false; atk_hp_ = 0; atk_end_ = -1000; ctx_ = TuneCtx();
     }
+    // Creative control (jsp_ghost_tune.h). Both pointers are the caller's (keep them alive while set), kept across reset(), read at each
+    // decision (a change applies at the next one). nullptr (or on = false) = the plain ghost, bit for bit; a decision still makes exactly
+    // three draws either way.
+    void set_tune(const Tune* t) { tune_ = t; }
+    void set_filter(const Filter* f) { filt_ = f; }
+    const Tune* tune() const { return tune_; }
+    const Filter* filter() const { return filt_; }
+    const TuneCtx& last_ctx() const { return ctx_; }      // the context of the last tuned decision (the preview's parity test)
+    uint64_t rng_state() const { return rng_.s; }        // test: three draws per decision = seed + 3 x decisions x the splitmix step
     // the sequence layer (ngrm): on by default when the file has one (JSP_GHOST_NGRAM=0 turns it off). Kept across reset().
     void set_ngram(bool on) { ngram_on_ = on; }
     // JSP_GHOST_NOREPEAT (off = 0). Kept across reset(); set before the fight.
@@ -455,11 +536,17 @@ public:
         const Ghost& g = *g_;
         const int my_cls = state_class(g, me), opp_cls = state_class(g, opp);
         if (opp_cls != opp_cls_prev_) { opp_cls_prev_ = opp_cls; opp_new_at_ = (int64_t)tick_; }
+        {   // "they whiffed" (design 4.2, until phase E): the player's attack ended without hurting the ghost (read by the tune only)
+            const bool atk = opp_cls == kLight || opp_cls == kHeavy || opp_cls == kSpecial;
+            if (atk && !atk_on_) { atk_on_ = true; atk_hp_ = me.hp; }
+            else if (!atk && atk_on_) { atk_on_ = false; atk_end_ = (int64_t)tick_; atk_hurt_ = me.ok && me.hp < atk_hp_; }
+        }
         // punish memory: a hit taken soon after a chunk started marks it
         if (watch_ > 0) {
             watch_--;
             if (my_cls == kHit && me.hp_max > 0 && (int64_t)(watch_hp_ - me.hp) * 1000 >= (int64_t)me.hp_max * 50) {
-                if (lvl().punish) { float& w = punish_[watch_key_ ^ ((uint64_t)watch_act_ << 48)]; if (w == 0) w = 1; w = w * (lvl().punish / 100.0f); if (w < 0.1f) w = 0.1f; st_.punished++; }
+                const uint8_t pf = tune_on(tune_) ? tuned_punish(tune_, *g_, lv_) : lvl().punish;
+                if (pf) { float& w = punish_[watch_key_ ^ ((uint64_t)watch_act_ << 48)]; if (w == 0) w = 1; w = w * (pf / 100.0f); if (w < 0.1f) w = 0.1f; st_.punished++; }
                 watch_ = 0;
             }
         }
@@ -488,6 +575,7 @@ public:
 
 private:
     const Level& lvl() const { return g_->lev[lv_ - 1]; }
+    bool active() const { return tune_on(tune_) || filter_on(filt_); }
     const Action& act_of(int id) const { return (id & 0x10000) ? h_->act[id & 0xFFFF] : g_->act[id]; }
     int pct_delay(double q) const
     {
@@ -504,7 +592,8 @@ private:
         else if (l.delay_mode == 1) d = pct_delay(0.25);
         else d = pct_delay(u <= 0 ? 1e-9 : u);
         d += l.delay_add;
-        return d < 0 ? 0 : d > kRing - 1 ? kRing - 1 : d;
+        d = d < 0 ? 0 : d > kRing - 1 ? kRing - 1 : d;
+        return tune_on(tune_) ? tuned_delay(tune_, lv_, d) : d;
     }
     const Obs& opp_back(int d) const { const int k = d < n_ - 1 ? d : n_ - 1; return ring_[(tick_ - 1 - k) % kRing]; }
 
@@ -548,6 +637,53 @@ private:
         for (unsigned j = 0; j < e.n; j++) { acc += w[j]; if (r < acc || j + 1 == e.n) { *wsel = sum > 0 ? w[j] / sum : 0; return gh.choi[e.first + j].action; } }
         return gh.choi[e.first].action;
     }
+    // pick() with a tune / filter on: the same weights times choice_mul, the tuned temperature, beta, window, no-repeat and close value;
+    // a zero-weight choice is never picked. (pick() above stays untouched: the plain ghost's stream.)
+    int pick_tuned(const Ghost& gh, const KeyEnt& e, uint64_t key, double u, double* wsel, bool house) const
+    {
+        double w[16], sum = 0;
+        const float t = tuned_temp(tune_, *g_, lv_);
+        const bool tn = tune_on(tune_);
+        const double beta = tn ? tune_->ngram_beta : kNgramBeta;
+        const int window = tn ? tune_->ngram_window : kNgramHitWindow;
+        const int limit = (tn && tune_->no_repeat) ? tune_->no_repeat : no_repeat_;
+        const double close = tn ? tune_->repeat_close : kRepeatClose;
+        int rep_j = -1;
+        uint32_t ng_ctx = 0; const bool ng = ngram_on_ && !house && !g_->ngram.empty() && last_pick_ >= 0 && !(last_pick_ & 0x10000)
+                                             && (int64_t)tick_ - opp_hit_at_ <= window;
+        if (ng) g_->ngram_count((uint16_t)last_pick_, 0xFFFF, &ng_ctx);
+        const bool ng_use = ng && ng_ctx >= kNgramMin;
+        if (ng_use) st_.ngram++;
+        for (unsigned j = 0; j < e.n; j++) {
+            const Choice& c = gh.choi[e.first + j];
+            const double m = choice_mul(tune_, filt_, gh, gh.act[c.action], ctx_);
+            double x = 0;
+            if (m > 0) {
+                x = std::pow((double)c.count, 1.0 / t);
+                auto it = punish_.find(key ^ ((uint64_t)(c.action | (house ? 0x8000u : 0u)) << 48));
+                if (it != punish_.end()) x *= it->second;
+                if (g_->style.on) x *= g_->style.cls[gh.act[c.action].cls & 7];
+                if (ng_use) x *= std::pow(1.0 + (double)g_->ngram_count((uint16_t)last_pick_, c.action, nullptr), beta);
+                x *= m;
+            }
+            w[j] = x; sum += x;
+            if (limit && same_run_ >= limit && (int)(c.action | (house ? 0x10000 : 0)) == last_pick_) rep_j = (int)j;
+        }
+        if (rep_j >= 0 && w[rep_j] > 0) {
+            bool cl = false;
+            for (unsigned j = 0; j < e.n; j++) if ((int)j != rep_j && w[j] > 0 && w[j] >= close * w[rep_j]) cl = true;
+            if (cl) { sum -= w[rep_j]; w[rep_j] = 0; st_.no_repeat++; }
+        }
+        int last = -1; double acc = 0; const double r = u * sum;
+        for (unsigned j = 0; j < e.n; j++) {
+            if (!(w[j] > 0)) continue;
+            acc += w[j]; last = (int)j;
+            if (r < acc) break;
+        }
+        if (last < 0) return -1;
+        *wsel = sum > 0 ? w[last] / sum : 0;
+        return gh.choi[e.first + last].action;
+    }
     void decide(const Obs& me, const Obs& opp, int32_t vg, Trace* tr, bool* decided)
     {
         const double ud = rng_.unit(), um = rng_.unit(), up = rng_.unit();   // always three draws: the stream never shifts
@@ -559,7 +695,8 @@ private:
         features(*g_, me, opp, opp_back(d), vg, prev_cls_, f);
         int level = -1; uint64_t key = 0; double wsel = 0; int src = kSrcCpu, action = -1;
         const char* why = "";
-        if (um * 1000.0 < lvl().mistakes) {   // a mistake: stand still a moment, or a random answer from the coarsest table
+        if (active()) decide_tuned(f, um, up, &level, &key, &wsel, &src, &action, &why);
+        else if (um * 1000.0 < lvl().mistakes) {   // a mistake: stand still a moment, or a random answer from the coarsest table
             src = kSrcMistake; why = "mistake";
             const uint64_t k3 = make_key(3, f);
             const KeyEnt* e = g_->find(3, k3);
@@ -585,7 +722,45 @@ private:
         if (tr) *tr = Trace{ (uint32_t)(tick_ - 1), (uint8_t)src, (uint8_t)(level < 0 ? 15 : level), (uint8_t)d, (uint8_t)(action >= 0 ? act_of(action).cls : 15), key, action, wsel, why };
     }
 
+    // decide() with a tune / filter on: the drill hold, mistakes that respect bans, the ladder with the all-zero skip (then the house
+    // ghost, then the CPU; under a filter a hold instead of the CPU). decide() made the three draws before.
+    void decide_tuned(const uint8_t f[kFeats], double um, double up, int* level, uint64_t* key, double* wsel, int* src, int* action, const char** why)
+    {
+        st_.tuned++;
+        ctx_.dband = f[fD]; ctx_.opp_cls = f[fO]; ctx_.prev_cls = prev_cls_;
+        ctx_.whiffed = !atk_on_ && !atk_hurt_ && (int64_t)tick_ - atk_end_ <= kPunishWatch;
+        const bool fil = filter_on(filt_);
+        auto hold = [&](const char* w) { *src = kSrcHold; *why = w; mist_wait_ = kHold; cur_ = -1; };
+        if (fil && !filter_situation(*filt_, f)) { hold("hold: not the drill's situation"); return; }
+        if (um * 1000.0 < lvl().mistakes) {   // a mistake: as the plain ghost, but a random answer is never a banned / filtered one
+            *src = kSrcMistake; *why = "mistake";
+            const uint64_t k3 = make_key(3, f);
+            const KeyEnt* e = g_->find(3, k3);
+            int pickj = -1;
+            if (!(up < 0.5) && e) {
+                const unsigned j0 = (unsigned)(up * 2.0 * e->n) % e->n;
+                for (unsigned q = 0; q < e->n && pickj < 0; q++) { const unsigned j = (j0 + q) % e->n;
+                    if (choice_mul(tune_, filt_, *g_, g_->act[g_->choi[e->first + j].action], ctx_) > 0) pickj = (int)j; }
+            }
+            if (pickj < 0) { mist_wait_ = 6 + (int)(up * 12.0); cur_ = -1; }
+            else { *action = g_->choi[e->first + pickj].action; *level = 3; *key = k3; }
+            return;
+        }
+        const KeyEnt* e = tuned_ladder(tune_, filt_, *g_, f, ctx_, level, key, &st_.ban_skips);
+        if (e) { const int a = pick_tuned(*g_, *e, *key, up, wsel, false); if (a >= 0) { *src = *level; *action = a; *why = "key"; return; } }
+        if (h_) {
+            e = tuned_ladder(tune_, filt_, *h_, f, ctx_, level, key, &st_.ban_skips);
+            if (e) { const int a = pick_tuned(*h_, *e, *key, up, wsel, true); if (a >= 0) { *src = kSrcHouse; *action = a | 0x10000; *why = "house"; return; } }
+        }
+        *level = -1;
+        if (fil) { hold("hold: no answer of the drill's"); return; }
+        *src = kSrcCpu; *why = "miss: the game's CPU"; cpu_until_ = tick_ + kCpuStay; cur_ = -1;
+    }
+    static constexpr int kHold = 6;   // ticks a drill hold stands still before the ghost looks again
+
     const Ghost* g_ = nullptr; const Ghost* h_ = nullptr;
+    const Tune* tune_ = nullptr; const Filter* filt_ = nullptr;   // creative control (kept across reset)
+    bool atk_on_ = false, atk_hurt_ = false; int32_t atk_hp_ = 0; int64_t atk_end_ = -1000; TuneCtx ctx_;
     int lv_ = 4;
     Rng rng_;
     int cur_ = -1, step_ = 0, left_ = 0, ran_ = 0, prev_cls_ = -1, react_ = 0, mist_wait_ = 0;
