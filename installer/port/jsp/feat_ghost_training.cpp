@@ -624,6 +624,13 @@ extern "C" void jsp_gt_tick(void)
     // away, or the driver letting go: whichever comes first, counted once
     if (g_run_match && !g_counted && g_end_state <= 0 && rule_time_up()) g_end_state = 3;
     const bool hud_gone = !fight && !paused && down_since && now - down_since >= 3000;
+    // a new round after a counted end without our Restart request (the game's own Restart or Fight again from its pause): the HUD went away
+    // and is steady again, so the next match is tracked afresh (end word, panel log, rewards copy)
+    static bool gone_after_end = false;
+    if (g_counted && hud_gone) gone_after_end = true;
+    if (g_counted && gone_after_end && fight_steady && g_flow.live()) {
+        gone_after_end = false; g_counted = false; g_end_state = -1; g_log.reset(); say("a new ghost match round (the game's own Restart)");
+    }
     const bool decided = g_run_match && !g_counted && (g_end_state > 0 || hud_gone || (g_was_live && !live));
     if (g_was_live && !live && !g_run_match && !g_counted) say("the ghost let go of slot 2 (a drill or practice: not counted)");
     if (g_was_live && !live) g_counted = false;
