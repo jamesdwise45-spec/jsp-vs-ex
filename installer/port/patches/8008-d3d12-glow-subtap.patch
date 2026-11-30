@@ -1,0 +1,140 @@
+Patch 8008 (after 8007): GLOW_SUBTAP=1, sub-sampled taps in the game's glow and blur chain at RES_SCALE (off by default).
+
+At RES_SCALE S every surface of the glow chain is S times finer, but its passes still step in guest texels (FXK_LOG
+8002/8006), so each tap reads one render texel out of S x S and the chain undersamples: grain and shimmer in motion.
+With GLOW_SUBTAP=1, in the listed programs only (code hash as FXK_LOG's fh; default 1A397F92, DDEF01FF, D940AFC5 and
+B207A282:b, replaced by GLOW_SUBTAP_FH=<hex>[:b],...), each read of a unit 0-3 whose source is a colour surface at
+backing scale >= 1.5 becomes the mean of n x n reads one render texel apart (n = the scale rounded, at most
+GLOW_SUBTAP_MAX, default 4): the one guest texel the tap meant, so the glow keeps its width with 720p smoothness. A
+resample program sub-taps only where source and target sizes differ (a full-size copy of the scene stays sharp); a
+":b" program (a same-size blur) always does. The backing scale and the same-size flag ride in rsx_texscale[u].zw,
+which were always 0. RES_SCALE below 1.5: off. Log: "[GLOW] on: ...", "[GLOW] fp=... fh=... N read(s) sub-sampled".
+Presentation only: our HLSL text and our own constant buffer; nothing the guest reads changes.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 3db06bf..6143363 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4182,6 +4182,98 @@ static u32 dr_unnorm_units(const D3D12DrawRecord* dr, u32 dim[16][3])
+  * so the pipeline key can compare them: enabled (2 bits) | func<<2 | linear<<5 | unnormalized<<6. */
+ static int off_rt_find(u32 off);
+ static int off_ds_find(u32 off);
++/* 8008 GLOW_SUBTAP=1 (presentation only, off by default): the game's glow and blur chain at RES_SCALE. Its passes sample
++ * with offsets in guest texels (FXK_LOG 8002/8006: 1A397F92 takes the scene 1280x720 down to 320x180 with taps 0.25/320
++ * apart, DDEF01FF goes 320x180 -> 80x45 and back, B207A282 blurs 320x180, D940AFC5 takes the scene to 320x180), and every
++ * surface of the chain is RES_SCALE times finer, so each tap reads one render texel out of S x S: the chain undersamples
++ * (grain and shimmer in motion, not a narrower glow). With GLOW_SUBTAP on, in the listed programs only, each texture
++ * read of a unit (0-3) whose source is a colour surface at backing scale S >= 1.5 becomes the mean of n x n reads one
++ * render texel apart (n = S rounded, at most GLOW_SUBTAP_MAX, default 4), which covers the one guest texel the tap
++ * meant: the 720p footprint at the same width. A resample program (target size differs from the source) sub-taps only
++ * when the sizes differ, so a full-size copy of the scene stays sharp; a ":b" program (a same-size blur) always does.
++ * GLOW_SUBTAP_FH=<hex code hash>[:b],... replaces the list (the code hash is FXK_LOG's fh). The per-draw scale and
++ * size flag ride in rsx_texscale[u].zw (unused until now; .xy is unchanged). Nothing the guest reads changes: our HLSL
++ * text and our own constant buffer only. RES_SCALE below 1.5: nothing to do. */
++#define GST_MAX_FH 32
++static volatile int s_gst_n = -1;
++static u32 s_gst_fh[GST_MAX_FH]; static u8 s_gst_blur[GST_MAX_FH]; static int s_gst_max = 4;
++static int glow_subtap_on(void)
++{
++    if (s_gst_n >= 0) return s_gst_n > 0;
++    const char* e = getenv("GLOW_SUBTAP");
++    if (!e || !*e || *e == '0') { s_gst_n = 0; return 0; }
++    if (s_rs < 1.5f) {
++        fprintf(stderr, "[GLOW] GLOW_SUBTAP: RES_SCALE %g is below 1.5, nothing to sub-sample%c", (double)s_rs, 10);
++        s_gst_n = 0; return 0;
++    }
++    const char* m = getenv("GLOW_SUBTAP_MAX");
++    int mx = m && *m ? atoi(m) : 4; if (mx < 2) mx = 2; if (mx > 4) mx = 4;
++    const char* l = getenv("GLOW_SUBTAP_FH");
++    if (!l || !*l) l = "1A397F92,DDEF01FF,D940AFC5,B207A282:b";
++    int n = 0;
++    for (const char* q = l; *q && n < GST_MAX_FH; ) {
++        char* end; const unsigned long v = strtoul(q, &end, 16);
++        if (end == q) break;
++        s_gst_fh[n] = (u32)v; s_gst_blur[n] = (end[0] == ':' && (end[1] == 'b' || end[1] == 'B')) ? 1 : 0; n++;
++        q = strchr(end, ','); if (!q) break; q++;
++    }
++    s_gst_max = mx;
++    fprintf(stderr, "[GLOW] on: sub-taps up to %dx%d at RES_SCALE %g in %d glow program(s) (display-only)%c", mx, mx, (double)s_rs, n, 10);
++    s_gst_n = n;
++    return n > 0;
++}
++static const char* gst_paren_end(const char* p)   /* p[0] == '(' : its matching ')' or NULL */
++{
++    int d = 0;
++    for (; *p; p++) { if (*p == '(') d++; else if (*p == ')') { if (--d == 0) return p; } else if (*p == '\n') return NULL; }
++    return NULL;
++}
++/* Rewrites "rsx_tex[u].Sample(rsx_samp[u], ARG)" (u 0-3) into "_gstr/_gstb(rsx_tex[u], rsx_samp[u], rsx_texscale[u], ARG)"
++ * in a listed program; returns the number of reads changed. */
++static int glow_subtap_fp(char* hlsl, size_t cap, u32 fp_addr, u32 fh)
++{
++    int k = -1;
++    for (int i = 0; i < s_gst_n; i++) if (s_gst_fh[i] == fh) { k = i; break; }
++    if (k < 0 || !strstr(hlsl, "float4 rsx_texscale[4];")) return 0;
++    int nrep = 0;
++    for (char* q = strstr(hlsl, "rsx_tex["); q; q = strstr(q + 1, "rsx_tex[")) {
++        const char u = q[8];
++        if (u < '0' || u > '3' || strncmp(q + 9, "].Sample(rsx_samp[", 18) || q[27] != u || strncmp(q + 28, "], ", 3)) continue;
++        if (!gst_paren_end(q + 17)) continue;   /* the "(" of Sample( */
++        char head[64];
++        const int hl = snprintf(head, sizeof head, "%s(rsx_tex[%c], rsx_samp[%c], rsx_texscale[%c], ", s_gst_blur[k] ? "_gstb" : "_gstr", u, u, u);
++        const size_t len = strlen(hlsl);
++        if (len + (size_t)hl - 31 + 1 >= cap) break;
++        memmove(q + hl, q + 31, len - (size_t)(q + 31 - hlsl) + 1);
++        memcpy(q, head, (size_t)hl);
++        q += hl - 1;
++        nrep++;
++    }
++    if (nrep) {
++        char pre[1400];
++        const int pl = snprintf(pre, sizeof pre,
++            "float4 _gst_avg(Texture2D t, SamplerState s, float2 uv, float4 ts, bool on) {\n"
++            "    float4 c = t.Sample(s, uv);\n"
++            "    const int n = (int)min(floor(ts.z + 0.5), %d.0);\n"
++            "    [branch] if (on && n >= 2) {\n"
++            "        float w, h; t.GetDimensions(w, h);\n"
++            "        const float2 px = float2(1.0 / w, 1.0 / h);\n"
++            "        const float2 o = uv - px * (0.5 * (float)(n - 1));\n"
++            "        float4 a = (float4)0;\n"
++            "        [loop] for (int j = 0; j < n; j++) { [loop] for (int i = 0; i < n; i++) a += t.SampleLevel(s, o + px * float2(i, j), 0.0); }\n"
++            "        c = a / (float)(n * n);\n"
++            "    }\n"
++            "    return c;\n"
++            "}\n"
++            "float4 _gstr(Texture2D t, SamplerState s, float4 ts, float2 uv) { return _gst_avg(t, s, uv, ts, ts.w < 0.5); }\n"
++            "float4 _gstb(Texture2D t, SamplerState s, float4 ts, float2 uv) { return _gst_avg(t, s, uv, ts, true); }\n", s_gst_max);
++        const size_t len = strlen(hlsl);
++        if (pl > 0 && len + (size_t)pl + 1 < cap) { memmove(hlsl + pl, hlsl, len + 1); memcpy(hlsl, pre, (size_t)pl); }
++        static int _n = 0; if (PS3_LOG_FIRST(_n, 32))
++            fprintf(stderr, "[GLOW] fp=0x%08X fh=%08X %d read(s) sub-sampled (%s)%c", fp_addr, fh, nrep, s_gst_blur[k] ? "blur" : "resample", 10);
++    }
++    return nrep;
++}
+ /* ZPASS_ARGB_TXP (default on, =0 off; from the v0.15 port): J-Stars reads its shadow maps (D24S8 surfaces) through
+  * an A8R8G8B8 view with a depth func in TEXTURE_ADDRESS, two ways. Its materials take TXP taps and sum .x as
+  * comparison results; its fog pass reads the same kind of view with TEX and rebuilds depth from the bytes. Only
+@@ -4762,6 +4854,7 @@ static ID3DBlob* vp_fp_compile_blob(u32 fp_addr, u32 off, u32 ctrl, u32 cube_mas
+             }
+         }
+     }
++    if (glow_subtap_on()) glow_subtap_fp(hlsl, sizeof hlsl, fp_addr, rsx_fp_code_hash(fp_bytes(off), 0x10000));   /* 8008 GLOW_SUBTAP */
+     /* FP_FORCE=1: replace the translated body with solid magenta -- isolates
+      * geometry/transform problems from texture/blend problems. */
+     if (getenv("FP_FORCE")) {
+@@ -6568,6 +6661,15 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+             }
+             ts[_u*4+0] = sx; ts[_u*4+1] = sy; ts[_u*4+2] = 0.0f; ts[_u*4+3] = 0.0f;
+         }
++        /* 8008 GLOW_SUBTAP: a colour surface's backing scale in rsx_texscale[u].z, and in .w whether it is the target's size */
++        if (dr && glow_subtap_on())
++            for (int _u = 0; _u < 4; _u++) {
++                if (!dr->tex[_u].set || !dr->tex[_u].w || !dr->tex[_u].h) continue;
++                const int tr = off_rt_find(dr->tex[_u].raw);
++                if (tr < 0 || !(s_d3d.off_rt[tr].sc >= 1.5f)) continue;
++                ts[_u*4+2] = s_d3d.off_rt[tr].sc;
++                ts[_u*4+3] = (dr->tex[_u].w == dr->rt_w && dr->tex[_u].h == dr->rt_h) ? 1.0f : 0.0f;
++            }
+         /* rsx_alphatest (b1[4]): x=enable, y=ref/255, z=func-0x200. D3D12
+          * has no fixed alpha test; guest FPs discard on it dynamically
+          * (wave's colour wheel is a disc via alpha test -- without it the

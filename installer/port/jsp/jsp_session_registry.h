@@ -122,6 +122,7 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "BLOOM", "video: presentation only (toolkit 8004, present-time glow; BLOOM_STRENGTH/THRESHOLD)" },
     { "LIGHT", "video: presentation only (toolkit 8005, present-time shadow lift / highlight shoulder; LIGHT_SHADOWS/SHOULDER)" },
     { "HDR", "video: presentation only (toolkit 8007, HDR10 output when the display is in HDR mode; HDR_PAPER_WHITE/PEAK)" },
+    { "GLOW_SUBTAP", "video: presentation only (toolkit 8008, sub-sampled taps in the game's glow chain at RES_SCALE; GLOW_SUBTAP_FH/MAX)" },
     // anchor gfx-cel 8011-8019
     { "CEL_SMOOTH", "video: presentation only (toolkit 8012, smooth two-tone terminator; off until its sheet is approved)" },
     // anchor gfx-fx 8021-8029
