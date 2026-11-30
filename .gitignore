@@ -221,6 +221,7 @@ __pycache__/
 !/installer/tools/ghost_ui_test.sh
 !/installer/tools/ghost_advice_test.cpp
 !/installer/tools/ghost_advice_test.sh
+!/installer/tools/ghost_build_parity_test.sh
 !/installer/tools/ghost_stats_vectors.csv
 !/installer/tools/snapshot_hostthr_test.cpp
 !/installer/tools/snapshot_hostthr_test.sh

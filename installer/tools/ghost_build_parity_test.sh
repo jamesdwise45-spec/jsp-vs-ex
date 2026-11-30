@@ -2,16 +2,22 @@
 # Parity test of the in-game ghost builder (installer/port/jsp/jsp_ghost_build.cpp, lane 3) against the Python builder
 # (installer/tools/ghost_build.py build --source pad): for the same recordings and switches the two .jghost files must be BYTE-IDENTICAL.
 # Synthetic pad recordings (offline, an online _net side, format 1 and 3, action words a frame late, combos, hits) are made here; the
-# peer's _opp side and a CPU-only file must be left out by scan_headers. No game, no GPU: needs Python 3.11+ and g++ or clang++ (C++20).
-# CXX=<compiler> picks one. Optional: GHOST_PARITY_RECS=<folder of real recordings> adds a build of those (they stay on this PC: only
-# the result line is printed, no file is copied). GHOST_PARITY_CHAR=<id> picks their character (default 39).
+# peer's _opp side and a CPU-only file must be left out by scan_headers. Edge fixtures (rec/edge): online _net sides, an _opp file given
+# by hand, non-pad slots, header-only / 59 / 60 / 300-row files, nan / inf cells and short rows, nan health and bad floats (skipped
+# files), several characters, 1 / 2 / 3 / 0 recordings; where both builders refuse, both must and neither may leave a file. A mismatch
+# prints the first differing byte and its header field or section (and the first body byte when only the body SHA-256 shows it).
+# No game, no GPU: needs Python 3.11+ and g++ or clang++ (C++20). CXX=<compiler> picks one, CXXFLAGS_EXTRA adds flags, JGB_BIN=<exe>
+# reuses a prebuilt jsp_ghost_build.cpp -DJSP_GHOST_BUILD_MAIN. Optional: GHOST_PARITY_RECS (or GHOST_PARITY_REAL)=<folder of real
+# recordings> adds a build of those (they stay on this PC: only the result line is printed, no file is copied; never commit them).
+# GHOST_PARITY_CHAR=<id> picks their character (default 39).
 #   bash installer/tools/ghost_build_parity_test.sh
 set -e
 d=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d "${TMPDIR:-/tmp}/jsp_ghost_parity_test.XXXXXX")
 trap 'rm -rf "$t"' EXIT
 py=${PYTHON:-python}
-cxx=${CXX:-$(command -v g++ || command -v clang++)}
+cxx=${CXX:-$(command -v g++ || command -v clang++ || true)}
+[ -n "${JGB_BIN:-}" ] || [ -n "$cxx" ] || { echo "FAIL: no C++ compiler (set CXX=<g++ or clang++>, or JGB_BIN=<a prebuilt one>)"; exit 1; }
 if [ -n "${JGB_BIN:-}" ]; then cp "$JGB_BIN" "$t/jgb"   # a prebuilt jsp_ghost_build.cpp -DJSP_GHOST_BUILD_MAIN (faster reruns)
 else "$cxx" -std=c++20 -O2 -Wall -Wextra ${CXXFLAGS_EXTRA:-} -DJSP_GHOST_BUILD_MAIN -I "$d/../port/jsp" -o "$t/jgb" "$d/../port/jsp/jsp_ghost_build.cpp"; fi
 mkdir -p "$t/rec"
@@ -34,7 +40,11 @@ def aw_of(b, lx, ly):
     if x > 0.5: s |= 8
     if s: s |= 1 << 20
     return w | s
-def rec(name, seed, fmt=3, n=2400, slots="39/0/0 -1/-1/-1 17/2/1 -1/-1/-1", extra="", late=1, date="20261130-120000"):
+def rec(name, seed, fmt=3, n=2400, slots="39/0/0 -1/-1/-1 17/2/1 -1/-1/-1", extra="", late=1, date="20261130-120000", sub=None,
+        nan=(), poison=None, chop=(), still=40, poke=False):
+    # Edge fixtures: nan = ticks whose fighter 0 x and yaw read nan and fighter 2 z reads inf / -inf (the rows still load);
+    # poison = (tick, column, text): a cell int() / float() refuse (the whole file is skipped); chop = ticks whose row loses its last
+    # column (only that row is skipped); still = rows of the still end; poke = a change at the last tick (no trim); sub = a subfolder
     rnd = random.Random(seed)
     cols = "tick,buttons,lx,ly,rx,ry,connected,timer,vg0,vg1" + "".join(f",f{k}_{c}" for k in range(4) for c in
            ("ok", "x", "y", "z", "yaw", "hp", "hpmax", "hprec", "st", "stmax", "act", "mot"))
@@ -67,9 +77,15 @@ def rec(name, seed, fmt=3, n=2400, slots="39/0/0 -1/-1/-1 17/2/1 -1/-1/-1", extr
             w = aw_of(b, lx, ly)
             row += [prev_aw if late else w, -1, -1, -1]; prev_aw = w
         if fmt >= 3: row += [combo] + dmg
+        if poke and t == n - 1: row[15] = me["hp"] - 1   # f0_hp
+        if t in nan: row[11], row[14], row[37] = "nan", "nan", ("inf" if t % 2 else "-inf")   # f0_x, f0_yaw, f2_z
+        if poison and t == poison[0]: row[poison[1]] = poison[2]
+        if t in chop: row = row[:-1]
         lines.append(",".join(str(v) for v in row))
-    lines += [lines[-1]] * 40   # a still end (trimmed)
-    open(os.path.join(out, name), "w", newline="\n").write("\n".join(lines) + "\n")
+    if n: lines += [lines[-1]] * still   # a still end (trimmed)
+    dd = os.path.join(out, sub) if sub else out
+    os.makedirs(dd, exist_ok=True)
+    open(os.path.join(dd, name), "w", newline="\n").write("\n".join(lines) + "\n")
 rec("20261128-100000_39-x-17-x.csv", 1, fmt=3, late=1, date="20261128-100000")
 rec("20261128-110000_39-x-17-x.csv", 2, fmt=3, late=0, date="20261128-110000")
 rec("20261129-090000_39-x-17-x.csv", 3, fmt=1, date="20261129-090000")
@@ -77,12 +93,74 @@ rec("20261129-200000_39-x-17-x_net.csv", 4, fmt=3, slots="39/0/0 -1/-1/-1 17/0/1
 rec("20261129-200000_39-x-17-x_opp.csv", 5, fmt=3, slots="39/0/0 -1/-1/-1 17/0/1 -1/-1/-1", extra="# online 1\n# side opponent\n", date="20261129-200000")
 rec("20261130-080000_17-x-39-x.csv", 6, fmt=3, slots="17/0/0 -1/-1/-1 39/2/1 -1/-1/-1", date="20261130-080000")
 rec("20261130-090000_39-x-17-x.csv", 7, fmt=3, slots="39/2/0 -1/-1/-1 17/2/1 -1/-1/-1", date="20261130-090000")
+# edge fixtures (rec/edge): online sides, non-pad slots, short / empty files, NaN and bad cells, several characters
+NET = "39/0/0 -1/-1/-1 17/0/1 -1/-1/-1"
+E = dict(sub="edge")
+rec("20261201-100000_39-x-17-x_net.csv", 11, slots=NET, extra="# online 1\n", late=1, date="20261201-100000", **E)
+rec("20261201-110000_39-x-17-x_net.csv", 12, slots=NET, extra="# online 1\n", late=0, n=900, date="20261201-110000", **E)
+rec("20261201-110000_39-x-17-x_opp.csv", 13, slots=NET, extra="# online 1\n# side opponent\n", n=900, date="20261201-110000", **E)
+rec("20261201-120000_39-x-17-x.csv", 14, slots="39/2/0 -1/-1/-1 17/2/1 -1/-1/-1", date="20261201-120000", **E)          # CPU vs CPU
+rec("20261201-130000_17-x-39-x.csv", 15, slots="17/0/0 -1/-1/-1 39/0/1 -1/-1/-1", date="20261201-130000", **E)          # 39 = 2nd pad
+rec("20261201-140000_39-x-17-x.csv", 16, n=0, date="20261201-140000", **E)                                             # header only
+rec("20261201-140100_39-x-17-x.csv", 17, n=59, still=0, poke=True, date="20261201-140100", **E)                       # 59 rows
+rec("20261201-140200_39-x-17-x.csv", 18, n=60, still=0, poke=True, date="20261201-140200", **E)                       # 60 rows
+rec("20261201-140300_39-x-17-x.csv", 19, n=300, date="20261201-140300", **E)                                           # a short fight
+rec("20261201-150000_39-x-17-x.csv", 20, nan=set(range(400, 406)) | {900, 1501}, chop=(700, 701), date="20261201-150000", **E)
+rec("20261201-150100_39-x-17-x.csv", 21, poison=(300, 15, "nan"), date="20261201-150100", **E)                       # nan health
+rec("20261201-150200_39-x-17-x.csv", 22, poison=(300, 11, "1.2.3"), date="20261201-150200", **E)                     # bad float
+rec("20261201-160000_39-17-17-22.csv", 23, slots="39/0/0 39/2/0 17/2/1 22/2/1", date="20261201-160000", **E)         # 2v2, 39 twice
+rec("20261201-170000_17-x-39-x.csv", 24, slots="17/0/0 -1/-1/-1 39/2/1 -1/-1/-1", date="20261201-170000", **E)
+rec("20261201-180000_39-x-17-x.csv", 25, fmt=1, n=1500, date="20261201-180000", **E)
 EOF
 pass=0; fail=0
 ok() { echo "ok   $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL $1"; fail=$((fail + 1)); }
+# where PYFILE CFILE: the first differing byte and the part of the .jghost it falls in (a header field, or a section + offset)
+cat > "$t/where.py" <<'EOF'
+import struct, sys
+a, b = (open(p, "rb").read() for p in sys.argv[1:3])
+i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
+HF = [(0, "magic"), (8, "version"), (10, "header size"), (12, "gameplay id"), (16, "schema id"), (20, "mask"), (22, "char"), (24, "costume"),
+      (26, "opponent"), (28, "level"), (29, "flags"), (30, "reserved"), (32, "alias"), (64, "created"), (72, "matches"), (76, "ticks"),
+      (80, "body size"), (84, "body sha256"), (116, "build"), (120, "reserved")]
+def part(d, i):
+    if i >= len(d): return "end of file"
+    if i < 160: return "header " + [n for o, n in HF if o <= i][-1]
+    body, j = d[160:], i - 160
+    if len(body) < 4: return "body"
+    n = struct.unpack_from("<H", body, 0)[0]
+    if j < 4: return "section count"
+    if j < 4 + 12 * n: return f"section table entry {(j - 4) // 12}"
+    for e in range(n):
+        if 4 + 12 * e + 12 > len(body): break
+        tag, off, size = struct.unpack_from("<4sII", body, 4 + 12 * e)
+        if off <= j < off + size: return f"section {tag.decode(errors='replace')} +{j - off} of {size}"
+    return "past the sections"
+msg = f"first difference at byte {i} (0x{i:x}): python {part(a, i)}, C++ {part(b, i)}"
+if 84 <= i < 116:   # the body SHA-256 differs whenever the body does: name the first body byte that differs too
+    k = next((k for k in range(160, min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
+    msg += f"; first body difference at byte {k} (0x{k:x}): python {part(a, k)}, C++ {part(b, k)}"
+print(msg + f"; sizes {len(a)} / {len(b)}")
+EOF
 same() {   # same NAME PYFILE CFILE
-    if cmp -s "$2" "$3"; then ok "$1: byte-identical ($(wc -c < "$2") bytes)"; else bad "$1: the files differ ($(cmp "$2" "$3" 2>&1 | head -1))"; fi
+    if [ ! -e "$2" ] || [ ! -e "$3" ]; then bad "$1: a file is missing (python $([ -e "$2" ] && echo made || echo none), C++ $([ -e "$3" ] && echo made || echo none))"
+    elif cmp -s "$2" "$3"; then ok "$1: byte-identical ($(wc -c < "$2") bytes)"; else bad "$1: $("$py" -I "$t/where.py" "$2" "$3")"; fi
+}
+# pair NAME TAG [build switches --] RECORDINGS...: ghost_build.py build --source pad and the C++ builder with the same switches and files
+# (format 2 in game unless the switches say otherwise), then same. Both may refuse (no recordings / no decisions): then both must, and
+# neither may leave a file or a .part.
+pair() {
+    local name=$1 tag=$2; shift 2
+    local sw=(--format 2 --ghost-id $gid --in-game --created $T0)
+    if [ "$1" = "--sw" ]; then sw=(); shift; while [ "$1" != "--" ]; do sw+=("$1"); shift; done; shift; fi
+    local pe=0 ce=0
+    "$py" -I "$d/ghost_build.py" build --source pad "${sw[@]}" --out "$t/p_$tag.jghost" "$@" > "$t/p_$tag.txt" 2>&1 || pe=$?
+    "$t/jgb" "${sw[@]}" --out "$t/c_$tag.jghost" "$@" > "$t/c_$tag.txt" 2>&1 || ce=$?
+    if [ $pe -ne 0 ] && [ $ce -ne 0 ]; then
+        if [ ! -e "$t/p_$tag.jghost" ] && [ ! -e "$t/c_$tag.jghost" ] && [ ! -e "$t/c_$tag.jghost.part" ]; then ok "$name: both refuse ($(tail -1 "$t/p_$tag.txt" | cut -c1-60)), no file"
+        else bad "$name: both refuse but a file was left"; fi
+    elif [ $pe -ne 0 ] || [ $ce -ne 0 ]; then bad "$name: python exit $pe, C++ exit $ce ($(tail -1 "$t/p_$tag.txt" | cut -c1-80) / $(tail -1 "$t/c_$tag.txt" | cut -c1-80))"
+    else same "$name" "$t/p_$tag.jghost" "$t/c_$tag.jghost"; fi
 }
 R="$t/rec"
 own=("$R/20261128-100000_39-x-17-x.csv" "$R/20261128-110000_39-x-17-x.csv" "$R/20261129-090000_39-x-17-x.csv" "$R/20261129-200000_39-x-17-x_net.csv")
@@ -120,7 +198,60 @@ grep -q "cancelled" "$t/cancel.txt" && cmp -s "$t/p2.jghost" "$t/old.jghost" && 
 "$t/jgb" --cancel --char 39 --out "$t/c7.jghost" "${own[@]}" 2>/dev/null && bad "a cancel before the first file builds" || { [ ! -e "$t/c7.jghost" ] && ok "cancel before the first file: no file"; }
 # 5: the Python reader agrees with the C++ file (dump parses it and checks the SHA)
 "$py" -I "$d/ghost_build.py" dump "$t/c1.jghost" --top 0 >/dev/null && ok "ghost_build.py dump reads the C++ file" || bad "dump of the C++ file"
-# 6: optional, real recordings on this PC (never copied)
+# 6: edge fixtures (rec/edge)
+X="$R/edge"
+net1="$X/20261201-100000_39-x-17-x_net.csv"; net2="$X/20261201-110000_39-x-17-x_net.csv"; opp="$X/20261201-110000_39-x-17-x_opp.csv"
+cpu="$X/20261201-120000_39-x-17-x.csv"; pad2="$X/20261201-130000_17-x-39-x.csv"; empty="$X/20261201-140000_39-x-17-x.csv"
+r59="$X/20261201-140100_39-x-17-x.csv"; r60="$X/20261201-140200_39-x-17-x.csv"; r300="$X/20261201-140300_39-x-17-x.csv"
+nanf="$X/20261201-150000_39-x-17-x.csv"; nanhp="$X/20261201-150100_39-x-17-x.csv"; badf="$X/20261201-150200_39-x-17-x.csv"
+duo="$X/20261201-160000_39-17-17-22.csv"; m17="$X/20261201-170000_17-x-39-x.csv"; f1="$X/20261201-180000_39-x-17-x.csv"
+# online: the _net own side (action words read with a -1/0/+1 shift), alone and with an offline file
+pair "online _net own sides (2 files, action words late and on time)" net --char 39 "$net1" "$net2"
+pair "online _net + an offline format 1 file, format 1" netf1 --sw --created $T0 -- --char 39 "$net1" "$f1"
+# the peer's _opp side: scan_headers leaves it out; given by hand both builders use it and set the idnt opponent-side flag
+pair "an _opp file given by hand (idnt opponent-side flag)" opp --char 39 "$net2" "$opp"
+"$py" -I - "$t/c_opp.jghost" <<'EOF' && ok "the _opp build's idnt carries the opponent-side flag (16)" || bad "the _opp build's idnt flag"
+import struct, sys
+d = open(sys.argv[1], "rb").read(); b = d[160:]; n = struct.unpack_from("<H", b, 0)[0]
+for e in range(n):
+    tag, off, size = struct.unpack_from("<4sII", b, 4 + 12 * e)
+    if tag == b"idnt": sys.exit(0 if b[off + 64] & 16 else 1)   # u8 flags at +64 (I_OPPONENT_SIDE = 16)
+sys.exit(1)
+EOF
+# not a pad: a CPU-only fight, the character on a local 2nd pad (not the recorded slot)
+pair "a CPU-only fight alone" cpuonly --char 39 "$cpu"
+pair "the character only on a 2nd local pad" pad2only --char 39 "$pad2"
+pair "non-pad files mixed with an own fight" nonpad --char 39 "$cpu" "$pad2" "$r300" "$m17"
+# short and empty: a header-only file and 59 rows are skipped (under 60), 60 rows load
+pair "header only + 59 rows alone" shortonly --char 39 "$empty" "$r59"
+pair "header only, 59, 60 and 300 rows" short --char 39 "$empty" "$r59" "$r60" "$r300"
+pair "60 rows alone (one recording, a handful of decisions)" r60 --char 39 "$r60"
+pair "a 300-row fight alone, format 1, no check" r300 --sw --created $T0 --no-eval -- --char 39 "$r300"
+# NaN: nan / inf / -inf floats load (rows kept), a short row is dropped; nan health or a bad float skips the whole file
+pair "nan / inf positions and short rows" nan --char 39 "$nanf"
+pair "nan health and a bad float are skipped files" nanskip --char 39 "$nanhp" "$badf" "$r300"
+pair "the same without the bad files" nanskip0 --char 39 "$r300"
+cmp -s "$t/c_nanskip.jghost" "$t/c_nanskip0.jghost" && ok "a skipped file changes nothing (same bytes as without it)" || bad "the skipped files changed the C++ ghost"
+pair "only bad files" nanonly --char 39 "$nanhp" "$badf" "$empty"
+# several characters: only the chosen one; a 2v2 with the character twice (the CPU partner is not learnt)
+pair "several characters, 39" multi39 --char 39 "$duo" "$m17" "$pad2" "$r300"
+pair "several characters, 17" multi17 --char 17 "$duo" "$m17" "$pad2" "$r300"
+pair "several characters, 22 (only a CPU slot)" multi22 --char 22 "$duo" "$m17"
+# too few: one recording (blocks held out), two, three (the last one held out), none of this character
+pair "one recording" one --char 39 "$duo"
+pair "two recordings" two --char 39 "$duo" "$r300"
+pair "three recordings (the last held out)" three --char 39 "$duo" "$r300" "$net1"
+pair "no recording of this character" none --char 6 "$duo" "$r300"
+# the game's path over the edge folder: scan_headers, then build() = ghost_build.py on the files it picked
+escan=$("$t/jgb" --scan "$X"/*.csv)
+echo "$escan" | grep -q "_opp\|20261201-120000" && bad "scan_headers kept the _opp side or the CPU-only fight" || ok "scan_headers over the edge folder: no _opp side, no CPU-only fight"
+mapfile -t epick < <(echo "$escan" | awk '$5 == 39 {print $1}' | sort)
+efiles=(); for b in "${epick[@]}"; do efiles+=("$X/$b"); done
+"$py" -I "$d/ghost_build.py" build --source pad --char 39 --alias Tester_1 --format 2 --ghost-id $gid --in-game --created $T0 --out "$t/pe.jghost" "${efiles[@]}" >/dev/null 2>&1 || true
+"$t/jgb" --pick --char 39 --alias Tester_1 --ghost-id $gid --created $T0 --out "$t/ce.jghost" "$X"/*.csv >/dev/null 2>&1 || true
+same "build() over the edge folder (${#efiles[@]} picked) = ghost_build.py on the same files" "$t/pe.jghost" "$t/ce.jghost"
+# 7: optional, real recordings on this PC (never copied). GHOST_PARITY_REAL is the same as GHOST_PARITY_RECS.
+GHOST_PARITY_RECS=${GHOST_PARITY_RECS:-${GHOST_PARITY_REAL:-}}
 if [ -n "${GHOST_PARITY_RECS:-}" ] && [ -d "$GHOST_PARITY_RECS" ]; then
     ch=${GHOST_PARITY_CHAR:-39}
     mapfile -t real < <(find "$GHOST_PARITY_RECS" -name '*.csv' ! -name 'ghost_trace_*' | sort)
