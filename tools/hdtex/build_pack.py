@@ -41,12 +41,23 @@ MAXVOL = 32
 CONTAINER = 1
 READER_LEVEL = 1
 ALIGN = 4096
+RANGE_MAX = 1 << 20          # jsp_hdpak.h JHP_RANGE_MAX
+READ_MAX = 64 << 20          # jsp_hdpak.h JHP_READ_MAX: all ranges of one region
 KEY_RE = re.compile(r"^([0-9a-f]{16})_(\d+)x(\d+)_([0-9a-f]{2})$")
 CLASSES = {"other": 0, "fighter": 1, "stage": 2, "effect": 3, "menu": 4, "hud": 5, "data": 6, "font": 7, "movie": 8}
 DEFAULT_FILES = ("PS3_GAME/USRDIR/data/PS3/partition_op_character_ps3.cpk",
                  "PS3_GAME/USRDIR/data/PS3/partition_op_map_ps3.cpk",
                  "PS3_GAME/USRDIR/data/PS3/partition_op_progress_ps3.cpk")
 DXGI_BC = {71: "BC1", 72: "BC1", 74: "BC2", 75: "BC2", 77: "BC3", 78: "BC3", 80: "BC4", 98: "BC7", 99: "BC7"}
+
+
+def path_ok(rel):
+    """The reader's rule (jhp_path_ok): relative, '/'-separated, no '..' segment, no '\\', ':' or control characters."""
+    if not rel or rel.startswith("/") or len(rel.encode()) > 400:
+        return False
+    if any(ord(c) < 0x20 or c in "\\:\x7f" for c in rel):
+        return False
+    return ".." not in rel.split("/")
 
 
 def nonce(build_id, i):
@@ -133,15 +144,26 @@ def main(argv=None):
     ap.add_argument("--files", default=",".join(DEFAULT_FILES), help="comma-separated disc files the key comes from")
     ap.add_argument("--default-class", default=None, help="class for DDS files without a csv row (default: refuse them)")
     ap.add_argument("--app-ver", default="01.00")
-    ap.add_argument("--seed", default=None, help="TEST ONLY: derive build id, CEK, salts and range choice from this text")
+    ap.add_argument("--seed", default=None, help="TEST ONLY (needs JSP_HDPAK_TEST=1): derive build id, CEK, salts and ranges from "
+                    "this text. Two packs from one seed would reuse (key, nonce), so a real pack never uses it")
     a = ap.parse_args(argv)
     if AESGCM is None:
         raise SystemExit("build_pack.py needs the Python package `cryptography` (AES-GCM, HKDF)")
+    if a.seed is not None and os.environ.get("JSP_HDPAK_TEST") != "1":
+        raise SystemExit("--seed is for the host test only (set JSP_HDPAK_TEST=1): a seeded CEK repeats (key, nonce) between packs")
+    if not 1 <= a.ranges <= 255:
+        raise SystemExit("--ranges must be 1..255")
+    if not ALIGN <= a.range_len <= RANGE_MAX or a.range_len % ALIGN:
+        raise SystemExit(f"--range-len must be a multiple of {ALIGN} from {ALIGN} to {RANGE_MAX} (the reader's limit)")
     ver = tuple(int(x) for x in a.version.split("."))
     if len(ver) != 3 or any(not 0 <= v < 65536 for v in ver):
         raise SystemExit("--version must be N.N.N")
     name = a.name or f"jsphd-{a.version}"
     files = [f.strip() for f in a.files.split(",") if f.strip()]
+    if not 1 <= len(files) <= 255 or any(not path_ok(f) for f in files):
+        raise SystemExit("--files: 1..255 relative '/'-separated paths under the disc root (no '..', '\\', ':')")
+    if len(files) * a.ranges * a.range_len > READ_MAX:
+        raise SystemExit(f"--files x --ranges x --range-len reads over {READ_MAX >> 20} MiB at every start (the reader refuses that)")
 
     def rnd(label, n):
         if a.seed is None:

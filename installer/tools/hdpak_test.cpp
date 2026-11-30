@@ -167,6 +167,17 @@ static void packs(const std::string& sc, const std::string& py, const std::strin
     CHECK(write_file(sc + "\\classes.csv", std::vector<uint8_t>(csv.begin(), csv.end())));
     const std::string common = "\"" + py + "\" \"" + builder + "\" --dds \"" + ddsdir + "\" --classes \"" + sc + "\\classes.csv\" --ranges 4 --range-len 65536"
                                " --seed hdpak-test --version 1.2.3";
+    // the builder's guards: --seed only for this test (a seeded CEK would repeat (key, nonce) between packs), the reader's limits
+    _putenv("JSP_HDPAK_TEST=");
+    CHECK(run(common + " --out \"" + sc + "\\pack_seed\" --region \"BLUS31519=" + disc + "\"") != 0);
+    CHECK(GetFileAttributesA((sc + "\\pack_seed").c_str()) == INVALID_FILE_ATTRIBUTES);
+    _putenv("JSP_HDPAK_TEST=1");
+    CHECK(run(common + " --out \"" + sc + "\\pack_lim\" --region \"BLUS31519=" + disc + "\" --ranges 256") != 0);
+    CHECK(run(common + " --out \"" + sc + "\\pack_lim\" --region \"BLUS31519=" + disc + "\" --range-len 2097152") != 0);
+    CHECK(run(common + " --out \"" + sc + "\\pack_lim\" --region \"BLUS31519=" + disc + "\" --range-len 1000") != 0);
+    CHECK(run(common + " --out \"" + sc + "\\pack_lim\" --region \"BLUS31519=" + disc + "\" --files ../outside.bin") != 0);
+    CHECK(run(common + " --out \"" + sc + "\\pack_lim\" --region \"BLUS31519=" + disc + "\" --ranges 30 --range-len 1048576") != 0);   // 90 MiB > 64
+    CHECK(GetFileAttributesA((sc + "\\pack_lim").c_str()) == INVALID_FILE_ATTRIBUTES);
     // pack 1: US only, small volumes (several volumes)
     CHECK(run(common + " --volume-max 20000 --out \"" + out + "\" --region \"BLUS31519=" + disc + "\"") == 0);
     // pack 2: US + EU, one volume
@@ -272,6 +283,25 @@ static void packs(const std::string& sc, const std::string& py, const std::strin
         std::vector<uint8_t> d2 = read_file(out + "\\jsphd-1.2.3.pak.000");
         const uint64_t ioff = jhp_u64(&d2[64]); d2[(size_t)ioff + 5] ^= 1; CHECK(write_file(hd + "\\jsphd-1.2.3.pak.000", d2));
         CHECK(jhp_open(&p, hd.c_str(), disc.c_str(), NULL) == JHP_DAMAGED && strstr(p.why, "index"));
+    }
+    // 5b. a hostile region table (it is not authenticated): a file path that leaves the disc root is never opened
+    {
+        std::vector<uint8_t> d0 = read_file(out + "\\jsphd-1.2.3.pak.000");
+        const size_t path = (size_t)jhp_u64(&d0[48]) + 108 + 1 + 2;   // region 0: fixed part, n_files, path_len
+        CHECK(!memcmp(&d0[path], "PS3_GAME/", 9));
+        CHECK(jhp_path_ok("PS3_GAME/USRDIR/x.cpk", 21) && jhp_path_ok("a/..b", 5) && !jhp_path_ok("a/../b", 6) && !jhp_path_ok("..", 2)
+              && !jhp_path_ok("/x", 2) && !jhp_path_ok("a\\b", 3) && !jhp_path_ok("C:x", 3) && !jhp_path_ok("a\nb", 3));
+        const char* bad[4] = { "../_GAME/", "PS3_GAME\\", "C:/_GAME/", "/S3_GAME/" };
+        for (const char* b : bad) {
+            std::vector<uint8_t> d = d0; memcpy(&d[path], b, 9); CHECK(write_file(hd + "\\jsphd-1.2.3.pak.000", d));
+            CHECK(jhp_open(&p, hd.c_str(), disc.c_str(), NULL) == JHP_DAMAGED && strstr(p.why, "region"));
+        }
+        // a range length over 1 MiB (the start-up read bound) in the first range of the first file
+        std::vector<uint8_t> d = d0;
+        const size_t pl = jhp_u16(&d0[path - 2]), r0 = path + pl + 9;   // size u64, n_ranges u8, then (offset u64, length u32)
+        d[r0 + 8 + 2] = 0x20;   // length 0x00200000 + the low bytes = over 2 MiB
+        CHECK(write_file(hd + "\\jsphd-1.2.3.pak.000", d));
+        CHECK(jhp_open(&p, hd.c_str(), disc.c_str(), NULL) == JHP_DAMAGED);
     }
     // 6. not installed: no folder, an empty folder
     CHECK(jhp_open(&p, (sc + "\\nope").c_str(), disc.c_str(), NULL) == JHP_NOT_INSTALLED);

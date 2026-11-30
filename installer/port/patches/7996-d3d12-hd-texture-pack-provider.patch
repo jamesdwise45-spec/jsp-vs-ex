@@ -13,7 +13,7 @@ only, as 7995: guest memory is never written, nothing waits for a load. Without 
 Code: libs/video/rsx_texpack.h only; host test libs/video/tests/test_texpack.c (`<tmp> provider` and `<tmp> deadpack` modes).
 
 diff --git a/libs/video/rsx_texpack.h b/libs/video/rsx_texpack.h
-index 40ee79d..4d0883f 100644
+index 40ee79d..aabeace 100644
 --- a/libs/video/rsx_texpack.h
 +++ b/libs/video/rsx_texpack.h
 @@ -19,8 +19,17 @@
@@ -219,7 +219,7 @@ index 40ee79d..4d0883f 100644
      HANDLE th = CreateThread(NULL, 0, hdt_loader_main, (LPVOID)d, 0, NULL);
      if (!th) return 0;
      SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
-@@ -652,6 +717,34 @@ static hdt_ent* hdt_find_ent(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt
+@@ -652,6 +717,40 @@ static hdt_ent* hdt_find_ent(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt
      return (hdt_ent*)bsearch(&k, s_hdt_ents, (size_t)s_hdt_nents, sizeof k, hdt_ent_cmp);
  }
  
@@ -234,27 +234,33 @@ index 40ee79d..4d0883f 100644
 +    InterlockedExchange(&e->state, to);
 +    if (im) { free(im->owner); free(im); }
 +}
-+/* Patch 7996: the RAM cache is over HDTEX_RAM_MB: free the least recently used ready images (never `keep`) down to 7/8 of it. */
++/* Patch 7996: the RAM cache is over HDTEX_RAM_MB: free the least recently used ready images (never `keep`) down to 7/8 of it.
++ * One pass: list the ready entries once, sort them by last use, free from the oldest. */
++static int hdt_last_cmp(const void* a, const void* b)
++{
++    const uint64_t x = (*(const hdt_ent* const*)a)->last, y = (*(const hdt_ent* const*)b)->last;
++    return x < y ? -1 : x > y;
++}
 +static void hdt_evict(const hdt_ent* keep)
 +{
-+    while (s_hdt_ram > s_hdt_ram_max - (s_hdt_ram_max >> 3)) {
-+        hdt_ent* old = NULL;
-+        for (int i = 0; i < s_hdt_nents; i++) {
-+            hdt_ent* c = &s_hdt_ents[i];
-+            if (c != keep && c->state == 2 && (!old || c->last < old->last)) old = c;
-+        }
-+        if (!old) break;
-+        hdt_release_img(old, 0);
-+        if (InterlockedIncrement(&s_hdt_evicted) == 1)
-+            fprintf(stderr, "[hdtex] RAM cache full (%lld MB): the oldest HD textures are read again when needed%c",
-+                    (long long)(s_hdt_ram_max >> 20), 10);
-+    }
++    const LONG64 goal = s_hdt_ram_max - (s_hdt_ram_max >> 3);
++    if (s_hdt_ram <= goal) return;
++    hdt_ent** v = (hdt_ent**)malloc(sizeof *v * (size_t)(s_hdt_nents ? s_hdt_nents : 1));
++    if (!v) return;
++    int n = 0;
++    for (int i = 0; i < s_hdt_nents; i++) if (&s_hdt_ents[i] != keep && s_hdt_ents[i].state == 2) v[n++] = &s_hdt_ents[i];
++    qsort(v, (size_t)n, sizeof *v, hdt_last_cmp);
++    for (int i = 0; i < n && s_hdt_ram > goal; i++) hdt_release_img(v[i], 0);
++    free(v);
++    if (InterlockedIncrement(&s_hdt_evicted) == 1)
++        fprintf(stderr, "[hdtex] RAM cache full (%lld MB): the oldest HD textures are read again when needed%c",
++                (long long)(s_hdt_ram_max >> 20), 10);
 +}
 +
  /* Render thread. -> 0 no replacement (none listed, or it failed), 1 pending (draw the original; ask again later),
   * 2 ready (*img). A listed key is queued for loading on its first query. */
  static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const hdtex_img** img)
-@@ -662,14 +755,15 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
+@@ -662,14 +761,15 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
      hdt_ent* e = hdt_find_ent(hash, w, h, fmt);
      if (!e) return 0;
      const LONG st = e->state;
@@ -273,7 +279,7 @@ index 40ee79d..4d0883f 100644
      }
      return 1;
  }
-@@ -678,7 +772,8 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
+@@ -678,7 +778,8 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
  static void hdtex_mark_failed(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt)
  {
      hdt_ent* e = (s_hdt_ready && s_hdt_nents) ? hdt_find_ent(hash, w, h, fmt) : NULL;

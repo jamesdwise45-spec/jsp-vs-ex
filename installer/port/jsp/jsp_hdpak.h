@@ -1,7 +1,7 @@
 /* jsp_hdpak.h - the disc-locked HD texture pack reader (HD textures P3). Header only, C and C++, Windows only.
  * Used by the port (jsp_hdtex.cpp: the in-game loader's pack provider for toolkit patch 7996), by jsp-launcher.exe
  * (installer/launcher/launcher.c: `jsp-launcher.exe --hdtex-status`) and by the host test installer/tools/hdpak_test.cpp.
- * The builder is tools/hdtex/build_pack.py; the design is D:\jsp-audit\research\HD_TEXTURES_PLAN.md section 4.
+ * The builder is tools/hdtex/build_pack.py; the design is the HD textures plan, section 4.
  *
  * Files: <install>\hdtex\<name>.pak.000 .. .pak.NNN (volumes, each at most 2 GB) and <name>.sha256 (download check only).
  *
@@ -159,11 +159,11 @@ static inline int jhp_hkdf(const uint8_t* salt, size_t saltn, const uint8_t* ikm
 {
     uint8_t zero[32] = {0}, prk[32], t[32];
     if (out_n > 255 * 32) return 0;
-    if (!jhp_hmac(saltn ? salt : zero, saltn ? saltn : 32, ikm, ikmn, prk)) return 0;   /* extract */
+    if (!jhp_hmac(saltn ? salt : zero, saltn ? saltn : 32, ikm, ikmn, prk)) { SecureZeroMemory(prk, sizeof prk); return 0; }   /* extract */
     size_t done = 0, tn = 0;
     for (uint8_t i = 1; done < out_n; i++) {                                              /* expand */
         jhp_hash x; jhp_hash_begin(&x, prk, 32); jhp_hash_add(&x, t, tn); jhp_hash_add(&x, info, infon); jhp_hash_add(&x, &i, 1);
-        if (!jhp_hash_end(&x, t)) return 0;
+        if (!jhp_hash_end(&x, t)) { SecureZeroMemory(prk, sizeof prk); SecureZeroMemory(t, sizeof t); return 0; }
         tn = 32;
         const size_t k = out_n - done < 32 ? out_n - done : 32;
         memcpy(out + done, t, k); done += k;
@@ -280,6 +280,20 @@ static inline int jhp_find(const char* dir, char* base, size_t n)
     return found;
 }
 
+#define JHP_RANGE_MAX (1u << 20)          /* one range */
+#define JHP_READ_MAX  (64ull << 20)       /* all ranges of one region together: the disc check reads at most 64 MiB */
+/* A region file path: relative, '/'-separated, no ".." segment, no '\', ':' or control characters (a file under the disc root). */
+static inline int jhp_path_ok(const char* s, size_t n)
+{
+    if (!n || s[0] == '/') return 0;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == '\\' || c == ':' || c == 0x7F) return 0;
+        if (c == '.' && i + 1 < n && s[i + 1] == '.' && (i == 0 || s[i - 1] == '/') && (i + 2 == n || s[i + 2] == '/')) return 0;
+    }
+    return 1;
+}
+
 /* The disc digest of one region entry (r points at its n_files byte; end bounds the table). 1 = computed, 0 = a file is missing or
  * has another size (*why says which), -1 = the entry is malformed. *next = the byte after the entry. */
 static inline int jhp_disc_digest(const char* disc, const char* title10, const uint8_t* r, const uint8_t* end, uint8_t out[32],
@@ -287,6 +301,7 @@ static inline int jhp_disc_digest(const char* disc, const char* title10, const u
 {
     if (r >= end) return -1;
     const int nf = *r++;
+    uint64_t total = 0;
     jhp_hash d; jhp_hash_begin(&d, NULL, 0);
     jhp_hash_add(&d, "jsphd disc v1", 14);
     jhp_hash_add(&d, title10, 10);
@@ -297,6 +312,7 @@ static inline int jhp_disc_digest(const char* disc, const char* title10, const u
         const uint16_t pl = jhp_u16(r);
         if ((size_t)(end - r) < 2u + pl + 9u || pl == 0 || pl > 400) { ok = -1; break; }
         char rel[420]; memcpy(rel, r + 2, pl); rel[pl] = 0;
+        if (!jhp_path_ok(rel, pl)) { ok = -1; break; }   /* the region table is not authenticated: only plain paths under the disc root */
         const uint8_t* pp = r + 2;
         const uint64_t want = jhp_u64(r + 2 + pl);
         const int nr = r[10 + pl];
@@ -311,7 +327,8 @@ static inline int jhp_disc_digest(const char* disc, const char* title10, const u
         jhp_hash fh; jhp_hash_begin(&fh, NULL, 0);
         for (int k = 0; k < nr && ok == 1; k++, r += 12) {
             uint64_t off = jhp_u64(r); uint32_t len = jhp_u32(r + 8);
-            if (len > (1u << 20) || off + len > sz) { ok = -1; break; }
+            if (len > JHP_RANGE_MAX || off > sz || len > sz - off) { ok = -1; break; }
+            if ((total += len) > JHP_READ_MAX) { ok = -1; break; }   /* bounds the start-up reads of a hostile pack */
             if (!jhp_read_at(f, off, buf, len)) { snprintf(why, whyn, "%s could not be read", rel); ok = 0; break; }
             jhp_hash_add(&fh, buf, len);
         }
@@ -376,7 +393,7 @@ static inline int jhp_open(jhp_pack* p, const char* pack_dir, const char* disc_r
             jhp_close(p); return jhp_fail(p, JHP_DAMAGED, w);
         }
     }
-    if (roff + rlen > p->volsz[0] || ioff + ilen > p->volsz[0]) { jhp_close(p); return jhp_fail(p, JHP_DAMAGED, "bad header"); }
+    if (roff > p->volsz[0] || rlen > p->volsz[0] - roff || ioff > p->volsz[0] || ilen > p->volsz[0] - ioff) { jhp_close(p); return jhp_fail(p, JHP_DAMAGED, "bad header"); }
     /* the region of this disc */
     uint8_t* rt = (uint8_t*)malloc(rlen ? rlen : 1);
     if (!rt || !jhp_read_at(v0, roff, rt, rlen)) { free(rt); jhp_close(p); return jhp_fail(p, JHP_DAMAGED, "region table unreadable"); }
@@ -432,7 +449,7 @@ static inline int jhp_open(jhp_pack* p, const char* pack_dir, const char* disc_r
     for (uint32_t i = 0; i < icount; i++) {   /* bounds of every blob, once */
         const uint8_t* x = ib + (size_t)i * JHP_ENT;
         const unsigned vol = jhp_u16(x + 16); const uint64_t off = jhp_u64(x + 24); const uint32_t sl = jhp_u32(x + 32);
-        if ((int)vol >= nvol || sl < 16 + 128 || sl > (256u << 20) || off + sl > p->volsz[vol] || jhp_u32(x + 36) != sl - 16 || x[18] != 0) {
+        if ((int)vol >= nvol || sl < 16 + 128 || sl > (256u << 20) || off > p->volsz[vol] || sl > p->volsz[vol] - off || jhp_u32(x + 36) != sl - 16 || x[18] != 0) {
             jhp_close(p); return jhp_fail(p, JHP_DAMAGED, "index entry out of range");
         }
     }

@@ -463,11 +463,11 @@ namespace JStarsLauncher
         Label hdTexStatus;
         LinkLabel hdTexLink;
         // The HD texture pack is hosted as release assets of the fork (volumes under 2 GB each, plus a .sha256 per volume).
-        // The one place for its address: the release tag is set by the integration lane for each release.
+        // The one place for its address: the release tag is set by the integration lane for each release. The release step must
+        // attach the pack to that release, or the "Download..." link opens a release page without it.
         const string HdPackRepo = "jamesdwise45-spec/jsp-vs-ex";
         const string HdPackTag = "test-0.7.1-test16";
         static string HdPackPage() { return "https://github.com/" + HdPackRepo + "/releases/tag/" + HdPackTag; }
-        static string HdPackAsset(string file) { return "https://github.com/" + HdPackRepo + "/releases/download/" + HdPackTag + "/" + file; }
         CheckBox menuBox;   // MENU_PAGES for the game: the two-page Main Menu (and 3v3 with it), on by default; only the off choice is written
         CheckBox viewerBox; // MODEL_PREVIEW for the game: the 3D model on 1 Player Character Select, off by default
         CheckBox unlockBox;                  // ENHANCEMENT (opt-in): one start with everything unlocked; never saved to the settings file
@@ -2263,8 +2263,8 @@ namespace JStarsLauncher
             lines.Add("SHARPEN=" + SharpIds[sharpBox.SelectedIndex]);
             lines.Add("PIPE_SEEN=2");   // marks PIPE below as a choice made with the on-by-default window
             lines.Add("PIPE=" + (pipeBox.Checked ? "1" : "0"));
-            if (!menuBox.Checked) lines.Add("MENU_PAGES=0");
-            if (!hdTexBox.Checked) lines.Add("HD_TEXTURES=0");   // on is the default: nothing is written for it   // on is the default: nothing is written for it
+            if (!menuBox.Checked) lines.Add("MENU_PAGES=0");   // on is the default: nothing is written for it
+            if (!hdTexBox.Checked) lines.Add("HD_TEXTURES=0");   // on is the default: nothing is written for it
             lines.Add("MODEL_PREVIEW=" + (viewerBox.Checked ? "1" : "0"));
             lines.Add("SHADOW_SCALE=" + (shadowBox.SelectedIndex + 1));
             lines.Add("SHADOW_RANGE=" + (shadowRangeBox.SelectedIndex == 1 ? "2" : "1"));
