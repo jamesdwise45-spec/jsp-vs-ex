@@ -107,7 +107,7 @@ int g_cpu = envi("TRAIN_CPU", 0) % CPU_COUNT;
  * fight. -1: the old single CPU row. */
 int g_stars = -1;
 int eff_mode() { return g_stars < 0 ? g_cpu : g_stars > 0 ? CPU_FIGHT : (g_cpu > CPU_ATTACK ? CPU_STAND : g_cpu); }
-bool g_nocool = envi("TRAIN_NOCOOL", 0) == 1;   /* Support cooldown: Off */
+bool g_nocool = envi("TRAIN_NOCOOL", 0) == 1;   /* Infinite Support: On (no Support cooldown; the row was "Support cooldown: Off") */
 bool g_burst = envi("TRAIN_BURST", 0) == 1;     /* Infinite Victory Burst: On */
 
 /* This fight's fighters: their places and where each stood when the fight began. Kept through the pause menu (the
