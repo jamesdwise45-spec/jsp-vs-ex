@@ -149,6 +149,55 @@ void timer_step(bool fight, int want)
                 w.v.t1, w.v.secs, w.v.unlimited, plausible(world) ? (int)vm_read32(world + 8) : -1);
     std::fflush(stdout);
 }
+// ---- GT1: no rewards for a ghost match (the owner: "1v1, no rewards"; run g9b showed the game's Results screen granting "Earned JP 40") ----
+// The save's reward fields (jsp_unlock.cpp's layout: the live save buffer *(*(0x0095B90C)); +0x29A88 lifetime J-Points, +0x29A8C spendable
+// J-Points, +0x29A90/94/98 the Friendship / Effort / Triumph gauges, +0x29A9C.. owned characters and supports, coins to +0x29ADF; +0x29B54
+// titles and player icons to +0x29C10; +0x49810 the card bits) are copied when a ghost match starts. From then until the player is back in
+// a fight (or Training is left) every indirect call of the game compares the J-Points words and, on any change, puts the whole copy back
+// at once: in the live buffer, before any later call (a save write) can see it, as jsp_unlock.cpp edits it (the game stamps its own
+// checksum when it saves). The Results screen still shows (its numbers are drawn from its own copy). Ghost matches only: practice, drills,
+// Free Battle and every other mode are never guarded.
+// ASSUMPTION: the grant call itself was not found by static search (no direct store to these offsets in the lifted code); the first
+// change logs the call that came right after it, to find it later.
+struct RewardSpan { uint32_t off, len; };
+constexpr RewardSpan kRewardSpans[] = { { 0x29A88u, 0x58u }, { 0x29B54u, 0xBCu }, { 0x49810u, 0x3Cu } };
+constexpr uint32_t kRewardBytes = 0x58u + 0xBCu + 0x3Cu;
+uint8_t g_reward_copy[kRewardBytes];
+std::atomic<uint32_t> g_reward_buf{0};   // the live save buffer the copy is of (0: the guard is off)
+std::atomic<int> g_reward_restores{0};
+uint32_t save_buf()
+{
+    const uint32_t s = vm_read32(0x0095B90Cu); if (!plausible(s)) return 0;
+    const uint32_t b = vm_read32(s); return plausible(b) ? b : 0;
+}
+void reward_guard_on()
+{
+    const uint32_t b = save_buf();
+    if (!b || g_reward_buf.load()) return;
+    uint32_t k = 0;
+    for (const RewardSpan& s : kRewardSpans) for (uint32_t i = 0; i < s.len; i++) g_reward_copy[k++] = vm_read8(b + s.off + i);
+    g_reward_buf.store(b);
+    std::printf("[ghostgt] rewards guarded for this ghost match (J-Points %u / %u)\n", vm_read32(b + 0x29A88u), vm_read32(b + 0x29A8Cu)); std::fflush(stdout);
+}
+void reward_guard_off(const char* why)
+{
+    const uint32_t b = g_reward_buf.exchange(0);
+    if (!b) return;
+    std::printf("[ghostgt] reward guard off (%s): J-Points %u / %u, %d grant(s) undone\n", why, vm_read32(b + 0x29A88u), vm_read32(b + 0x29A8Cu), g_reward_restores.exchange(0));
+    std::fflush(stdout);
+}
+void reward_guard_icall(uint32_t target)
+{
+    const uint32_t b = g_reward_buf.load(std::memory_order_relaxed);
+    if (!b) return;
+    auto rd = [](const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; };
+    if (vm_read32(b + 0x29A88u) == rd(g_reward_copy) && vm_read32(b + 0x29A8Cu) == rd(g_reward_copy + 4) && vm_read32(b + 0x29A90u) == rd(g_reward_copy + 8)
+        && vm_read32(b + 0x29A94u) == rd(g_reward_copy + 12) && vm_read32(b + 0x29A98u) == rd(g_reward_copy + 16) && target != 0xFFFFFFFFu) return;
+    uint32_t k = 0, changed = 0;
+    for (const RewardSpan& s : kRewardSpans) for (uint32_t i = 0; i < s.len; i++, k++) if (vm_read8(b + s.off + i) != g_reward_copy[k]) { vm_write8(b + s.off + i, g_reward_copy[k]); changed++; }
+    if (!changed) return;
+    if (g_reward_restores.fetch_add(1) < 4) { std::printf("[ghostgt] a ghost match's reward was undone (J-Points back to %u; the next call 0x%08X)\n", rd(g_reward_copy), target); std::fflush(stdout); }
+}
 // run g9b: our 300 s ran out (the fight's time rule: counter at its limit while it has one we set)
 bool rule_time_up()
 {
@@ -427,6 +476,7 @@ jgt::Think think_now(jgh::Stats* st)
 // GT1: every indirect call of the game in Training (jsp_game.cpp training_icall): the fight's time rule object is its update's r3
 extern "C" void jsp_gt_icall(uint32_t target, const uint64_t* gpr)
 {
+    reward_guard_icall(target);
     if (target == 0x00085CECu && test_lowhp()) {   // TEST ONLY (JSP_GT_TEST_LOWHP): the fighters' health objects (class 0x00875198)
         const uint32_t o = (uint32_t)gpr[3];
         if (plausible(o) && vm_read32(o) == 0x00875198u) {
@@ -472,6 +522,7 @@ extern "C" void jsp_gt_tick(void)
         if (g_flow.armed() || g_flow.live() || g_flow.pending()) all_off("Training was left");
         if (g_rules.active()) state_set(g_rules.leave());
         restore_time("Training was left");
+        reward_guard_icall(0xFFFFFFFFu); reward_guard_off("Training was left");
         g_list_char = -2; fight_prev = false;
         return;
     }
@@ -539,6 +590,10 @@ extern "C" void jsp_gt_tick(void)
         } else fb_last = 0;
     }
     test_lowhp_step(g_flow.live() && fight && !paused && jsp_ghost_gt_live());
+    // GT1: no rewards for a ghost match: guarded from its fight until a practice fight is up again (the Results screen in between)
+    if (g_flow.live() && fight) reward_guard_on();
+    else if (fight && !g_flow.live() && !g_flow.pending()) reward_guard_off("a practice fight");
+    reward_guard_icall(0xFFFFFFFFu);   // once a tick: the whole copy (titles, cards) compared, not only the J-Points words
     if (!fight) g_nhealth = 0;
     // the match's end: the local win / loss count (no J-Points or records)
     const bool live = jsp_ghost_gt_live() != 0;
