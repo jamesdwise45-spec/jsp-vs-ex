@@ -2,7 +2,7 @@
 // game's fight builder really gave the players, agreed by every PC before the session starts. Pure code (no Windows, no game memory, no network) so
 // installer/tools/net_seat_test.cpp runs it on the host; jsp_net_game.cpp applies it.
 //
-// Why (testers' bundles of test15, one 2 vs 2 Rank Match, D:\jsp-audit\research\T15_TESTER_BUGS.md section 6): a ranked room's fighter records are empty
+// Why (the support bundles of the four PCs of one 2 vs 2 Rank Match on test15): a ranked room's fighter records are empty
 // before its first fight, so the link is planned by the member order (jsp4::room_claim Rank: members 1, 2, 3, 4 = rollback slots 0, 1, 2, 3). A ranked
 // battle room made of two pair rooms seats the players by pair: the builder wrote records 1/4/2/3 (member 1 in place 1, member 4 in place 2, ...), so three
 // of four PCs refused the session ("battle slot (X) is not the rollback slot (Y)"), and ranked plays one fight per room: rollback never ran in 2 vs 2.
