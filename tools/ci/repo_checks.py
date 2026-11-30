@@ -11,6 +11,7 @@ identities and no tool trailers. Needs only Python 3 and git.
 """
 import argparse
 import ast
+import collections
 import json
 import re
 import subprocess
@@ -32,10 +33,40 @@ ART_ALLOW_RE = re.compile(r"assets/nav/[a-z0-9-]+\.png")   # the README's menu b
 SMAA_ALLOW = {"installer/port/patches/2511-d3d12-edge-smoothing-fxaa-smaa.patch"}
 BANNED_NAMES = re.compile(r"(^|/)(EBOOT\.[^/]*|PARAM\.SFO)$", re.I)
 
+# The maintainers' own work folders (D:\jsp-audit, D:\jsp-own, D:\jsp-ghostnet and every other <drive>:\jsp-*): never in shipped text.
+PRIVATE_PATH = re.compile(r"[A-Za-z]:[\\/]+jsp-[^\s\"'`,;)]*", re.I)
+# The ones already public in test12-test15 comments and notes, allowed exactly: (file, the matched path), one entry per occurrence.
+# A new occurrence, in these files or any other, is a problem. Drop an entry when its comment is cleaned up.
+PRIVATE_PATH_ALLOW = [
+    ('CHANGELOG.md', 'D:\\jsp-audit\\ui\\round3\\tools\\r3.py'),
+    ('CHANGELOG.md', 'D:\\jsp-audit\\test14\\REVIEW-MENU.md'),
+    ('CHANGELOG.md', 'D:\\jsp-audit\\test14\\REVIEW-MENU-2.md'),
+    ('CHANGELOG.md', 'D:\\jsp-audit\\test14\\ONE-VS-ONE.md'),
+    ('docs/TESTING_ONLINE.md', 'D:\\jsp-audit\\test14\\ONE-VS-ONE.md'),
+    ('installer/port/jsp/jsp_discord_state.h', 'D:\\jsp-audit\\test14\\MENU-DISCORD-AUDIT.md'),
+    ('installer/port/jsp/jsp_net_1v1.h', 'D:\\jsp-audit\\test14\\ONE-VS-ONE.md.'),
+    ('installer/port/jsp/jsp_net_game.cpp', 'D:\\jsp-t12-quit'),
+    ('installer/port/jsp/jsp_net_game.cpp', 'D:\\jsp-audit\\test12\\REVIEW-QUIT.md'),
+    ('installer/port/jsp/jsp_net_pick_flow.h', 'D:\\jsp-audit\\test12\\REVIEW-QUIT.md'),
+    ('installer/port/jsp/jsp_net_ranked.h', 'D:\\jsp-audit\\test14\\RANKED-ROLLBACK.md'),
+    ('installer/port/jsp/jsp_net_ranked.h', 'D:\\jsp-audit\\test14\\REVIEW-RANKED.md.'),
+    ('installer/port/jsp/jsp_net_ranked.h', 'D:\\jsp-audit\\test15\\RANKED-ON.md'),
+    ('installer/port/jsp/jsp_net_ranked.h', 'D:\\jsp-audit\\test15\\RANKED-ON.md'),
+    ('installer/port/jsp/jsp_online_code.h', 'D:\\jsp-audit\\ui\\DATA-BACKENDS.md.'),
+    ('installer/port/jsp/jsp_online_menu.cpp', 'D:\\jsp-audit\\ui\\round3\\DESIGN-R3.md'),
+    ('installer/port/jsp/jsp_online_menu_layout.h', 'D:\\jsp-audit\\ui\\round3\\tools\\r3.py'),
+    ('installer/port/jsp/jsp_online_menu_layout.h', 'D:\\jsp-audit\\ui\\round3\\DESIGN-R3.md'),
+    ('installer/port/jsp/jsp_online_recent.h', 'D:\\jsp-audit\\ui\\DATA-BACKENDS.md.'),
+    ('installer/port/jsp/jsp_online_rooms.h', 'D:\\jsp-audit\\ui\\DATA-BACKENDS.md.'),
+    ('installer/port/jsp/jsp_ui_draw.h', 'D:\\jsp-audit\\ui\\round2\\tools\\ui.py'),
+    ('installer/port/patches/3012-audio-lock-fast-pace.patch', 'D:\\jsp-audit\\test12\\REVIEW-3012.md'),
+]
+
 TEXT_RULES = [
     ("personal path", re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+(?!Public\b|Default\b|%|\$|<)[^\\/\s\"'`]+", re.I)),
     ("personal path", re.compile(r"/home/(?!runner\b|<)[a-z_][a-z0-9_-]*/")),
     ("personal path", re.compile(r"/Users/(?!Shared\b|<)[A-Za-z][\w.-]*/")),
+    ("private work path", PRIVATE_PATH),
     ("AI tool or vendor name", re.compile(r"\b(Claude|Anthropic|Codex|ChatGPT|OpenAI|Copilot|Gemini)\b")),
     ("merge-conflict marker", re.compile(r"^(<{7}|>{7})( |$)|^={7}$", re.M)),
 ]
@@ -78,11 +109,22 @@ def check_files(problems):
             for m in sorted(set(DISCORD.findall(text))):
                 if m != invite:
                     problems.append(f"{path}: Discord invite {m} is not the one in data/nav.json")
+        allow = collections.Counter(m for f, m in PRIVATE_PATH_ALLOW if f == path)
         for n, line in enumerate(text.splitlines(), 1):
             if path == SELF:
                 break
             for name, rx in TEXT_RULES:
                 if name == "AI tool or vendor name" and path in AI_EXEMPT:
+                    continue
+                if rx is PRIVATE_PATH:
+                    new = []
+                    for m in rx.findall(line):
+                        if allow[m] > 0:
+                            allow[m] -= 1
+                        else:
+                            new.append(m)
+                    if new:
+                        problems.append(f"{path}:{n}: {name} ({new[0]})")
                     continue
                 if rx.search(line):
                     problems.append(f"{path}:{n}: {name}")
