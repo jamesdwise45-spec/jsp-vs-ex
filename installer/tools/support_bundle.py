@@ -243,7 +243,7 @@ def ghost_collect(app, appdata=None, cap=GHOST_ZIP_CAP):
         used += zsize
         files["ghost_rec/" + name] = data
         kept.append((name, rows, len(data), zsize, meta))
-    m = ["J-Stars Fan Revival ghost recordings (the ghost CPU's training data: D:\\jsp-audit\\ghost\\tools\\p1\\ghost_build.py reads these files)",
+    m = ["J-Stars Fan Revival ghost recordings (the ghost CPU's training data: the ghost builder reads these files)",
          f"kept {len(kept)} of {len(recs)} recording(s), {sum(k[2] for k in kept)} bytes ({used} compressed), budget {cap} bytes compressed, newest first",
          "", "file | rows | bytes | build | date | stage | time limit | local slot | slots char/driver/team"]
     for name, rows, size, zs, meta in kept:
