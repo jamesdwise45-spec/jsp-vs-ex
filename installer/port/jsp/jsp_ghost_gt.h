@@ -15,8 +15,11 @@
 // Every word is ASCII (the game's system font SpFt draws it: jsp_train_skin.h).
 #pragma once
 #include <algorithm>
+#include <cmath>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 #include "jsp_ghost_core.h"
@@ -430,7 +433,8 @@ private:
 // ---- the menu rows ----------------------------------------------------------------------------------------------------------------------
 // Practice (a Training fight): one "Ghost" category. A ghost match: "Ghost", "What would they do?" (entered on purpose), "This Match".
 enum RowId { G_GHOST = 0, G_LEVEL, G_START, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS,
-             G_VS, G_DELETE, G_LOST, G_GOTO, G_DRILL, G_ONLINE, kRowIds };   // GT1: G_VS your record against this ghost (ghost_progress.txt), G_DELETE
+             G_VS, G_DELETE, G_LOST, G_GOTO, G_DRILL, G_ONLINE,
+             G_STYLE, G_MYGHOST, G_ADV1, G_ADV2, G_ADV3, kRowIds };   // creative control (lane 5): Style: <preset>, My Ghost..., Advice 1-3   // GT1: G_VS your record against this ghost (ghost_progress.txt), G_DELETE
              // "Delete my recordings"; the after-match panel: G_LOST where you lost, G_GOTO their go-to punish, G_DRILL "Practice this"
 enum Kind { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
 // match: a ghost match is on; drill: a "Practice this" drill is on; report: a finished ghost match left its after-match panel
@@ -441,20 +445,41 @@ inline std::vector<int> rows_for(bool match, bool drill, bool report, bool onlin
     if (online) for (size_t i = 0; i < v.size(); i++) if (v[i] == G_RECORD) { v.insert(v.begin() + (long)i + 1, G_ONLINE); break; }
     return v;
 }
+// THE OWNER 2026-11-30: "i dont want the win vs loss data on the ghost showing like it did in the run i just saw". G_WINS ("Wins - losses")
+// and G_VS ("Your record") are in no row list any more; ghost_progress.txt still keeps the counts (local, never shown). No win / loss
+// count, record or streak is shown anywhere in the ghost screens (no_record() below cleans the advice words the same way).
 inline std::vector<int> rows_base(bool match, bool drill, bool report)
 {
     if (match) {
-        std::vector<int> v{ G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, G_VS };
+        std::vector<int> v{ G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH };   // no G_WINS / G_VS (owner 11-30)
         if (report) { v.push_back(G_LOST); v.push_back(G_GOTO); v.push_back(G_DRILL); }   // the last match's panel (a match in play: the one before)
         return v;
     }
     if (drill) return { G_DRILL, G_START, G_BACK, G_LOST, G_GOTO, G_GHOST, G_LEVEL };   // the drill: what it is, fight for real again, end it
-    if (report) return { G_START, G_LOST, G_GOTO, G_DRILL, G_GHOST, G_LEVEL, G_VS, G_RECORD, G_DELETE };   // after a match: its panel first
-    return { G_START, G_GHOST, G_LEVEL, G_VS, G_RECORD, G_DELETE };   // the first row starts a match: Start, Down, Cross, Cross, Up, Cross
+    if (report) return { G_START, G_LOST, G_GOTO, G_DRILL, G_GHOST, G_LEVEL, G_RECORD, G_DELETE };   // after a match: its panel first
+    return { G_START, G_GHOST, G_LEVEL, G_RECORD, G_DELETE };   // the first row starts a match: Start, Down, Cross, Cross, Up, Cross
 }
 inline std::vector<int> rows_for(bool match) { return rows_for(match, false, false); }
+// CREATIVE CONTROL (lane 5; GHOST_CREATIVE_CONTROL_DESIGN.md 10 screens 1-2): the same rows plus "Style: <preset>" and "My Ghost..." under
+// Level, and up to three Advice rows in the after-match panel (n_adv = the advice lines there are, 0..3; one row shows even with none: it
+// then says what is still needed). The four-argument rows_for above stays exactly as it was (GT1's screens), so nothing changes until the
+// glue (lane 4) asks for these.
+inline std::vector<int> rows_cc(bool match, bool drill, bool report, bool online, int n_adv)
+{
+    std::vector<int> v = rows_for(match, drill, report, online);
+    for (size_t i = 0; i < v.size(); i++) if (v[i] == G_LEVEL) { v.insert(v.begin() + (long)i + 1, { G_STYLE, G_MYGHOST }); break; }
+    if (report && !drill) {
+        const int n = n_adv < 1 ? 1 : n_adv > 3 ? 3 : n_adv;
+        std::vector<int> adv; for (int k = 0; k < n; k++) adv.push_back(G_ADV1 + k);
+        // in a match the panel ends on Practice this (its last row); after a match Advice follows Practice this
+        for (size_t i = 0; i < v.size(); i++) if (v[i] == G_DRILL) { v.insert(v.begin() + (long)i + (match ? 0 : 1), adv.begin(), adv.end()); break; }
+    }
+    return v;
+}
 inline int cat_of(int id, bool match = true)
 {
+    if (id == G_STYLE || id == G_MYGHOST) return 0;
+    if (id >= G_ADV1 && id <= G_ADV3) return match ? 2 : 0;
     if (id == G_VS) return match ? 2 : 0;
     if (id == G_DELETE) return 0;
     if (id == G_LOST || id == G_GOTO || id == G_DRILL) return match ? 2 : 0;
@@ -486,6 +511,11 @@ inline const char* row_label(int id)
     case G_GOTO: return "Their go-to punish";
     case G_DRILL: return "Practice this";
     case G_ONLINE: return "Also record online matches";
+    case G_STYLE: return "Style";
+    case G_MYGHOST: return "My Ghost...";
+    case G_ADV1: return "Advice 1";
+    case G_ADV2: return "Advice 2";
+    case G_ADV3: return "Advice 3";
     default: return "Ghost";
     }
 }
@@ -504,6 +534,9 @@ inline const char* row_help(int id)
     case G_LOST: return "Where the ghost did most of its damage to you in the last match.";
     case G_GOTO: return "The moves the ghost hit you with right after your attacks, most used first.";
     case G_DRILL: return "Cross: practice that spot against the ghost. Practice rules: no KO, health refills, no timer.";
+    case G_STYLE: return "Left / Right: a style preset for this ghost. Square: use the suggestions.";
+    case G_MYGHOST: return "Your ghost's style, with suggestions from your own matches. Cross: open.";
+    case G_ADV1: case G_ADV2: case G_ADV3: return "From your own matches. Cross: do it. Triangle: Why?";
     default: return "This match so far. Testers: please report these numbers.";
     }
 }
@@ -788,6 +821,55 @@ inline std::string drill_help(const Report& r, bool on)
     return "Cross: practice " + d.text + ". Practice rules: no KO, health refills, no timer. The ghost keeps playing.";
 }
 
+}  // namespace jgt
+// CREATIVE CONTROL (lane 5): the after-match panel's advice (lane 1) and the ghost's tuning (lane 2). Included here, after everything above,
+// so neither header may need jgt::Panel or anything below this line (they do not include this header).
+#include "jsp_ghost_tune.h"
+#include "jsp_ghost_advice.h"
+namespace jgt {
+
+// ---- CREATIVE CONTROL (lane 5): the style presets (design section 3; the slider values are jgp::preset_steps, lane 3) ----------------------
+inline constexpr int kPresets = 7, kSimplePresets = 5;   // the first five are the Simple page's (Zoner and Wild come with Advanced, next version)
+inline constexpr const char* kPresetIds[kPresets] = { "like_me", "my_best", "more_aggressive", "defensive", "combo_heavy", "zoner", "wild" };
+inline int preset_index(const std::string& id) { for (int i = 0; i < kPresets; i++) if (id == kPresetIds[i]) return i; return -1; }   // -1: custom
+inline const char* preset_name(const std::string& id)
+{
+    static const char* const n[kPresets] = { "Like me", "My best", "More aggressive", "Defensive", "Combo heavy", "Zoner", "Wild" };
+    const int i = preset_index(id);
+    return i >= 0 ? n[i] : id.empty() ? n[0] : "Custom";
+}
+// the help bar's limit (design 7.6): a help line or headline never runs past 90 ASCII letters; longer text is cut at a word with "..."
+inline constexpr size_t kTipMax = 90;
+inline std::string tip(std::string s, size_t max = kTipMax)
+{
+    for (char& c : s) if ((unsigned char)c < 32 || (unsigned char)c > 126) c = (c == '\n' || c == '\t') ? ' ' : '?';
+    if (s.size() <= max) return s;
+    size_t cut = s.rfind(' ', max - 3);
+    if (cut == std::string::npos || cut < max / 2) cut = max - 3;
+    while (cut > 0 && (s[cut - 1] == ',' || s[cut - 1] == ' ' || s[cut - 1] == ':')) cut--;
+    return s.substr(0, cut) + "...";
+}
+// The owner's rule above for words that come from elsewhere (lane 1's advice sides and headlines): "your 4 wins" / "your 5 losses" (a win /
+// loss count) become "the matches you won" / "the matches you lost"; the play numbers ("31 %", "41 of 340") stay.
+inline std::string no_record(std::string s)
+{
+    struct R { const char* w; const char* with; };
+    static const R rs[] = { { " wins", "the matches you won" }, { " losses", "the matches you lost" }, { " win", "the match you won" }, { " loss", "the match you lost" } };
+    for (size_t at = 0; at < s.size(); at++) {
+        // "your <digits> wins" (also "in your 6 wins")
+        if (s.compare(at, 5, "your ") != 0) continue;
+        size_t k = at + 5; while (k < s.size() && s[k] >= '0' && s[k] <= '9') k++;
+        if (k == at + 5) continue;
+        for (const R& r : rs) {
+            const size_t n = std::strlen(r.w);
+            if (s.compare(k, n, r.w) == 0 && (k + n == s.size() || !std::isalpha((unsigned char)s[k + n]))) { s.replace(at, k + n - at, r.with); break; }
+        }
+    }
+    // "wins vs losses" / "N - M" records are never built here; "Wins - losses" never appears (no row)
+    return s;
+}
+inline std::string pct_word(double p) { char b[16]; std::snprintf(b, sizeof b, "%d%%", int(std::floor(std::clamp(p, 0.0, 1.0) * 100.0 + 0.5))); return b; }
+
 // ---- GT1: the ghost screens' data in one place, for the menu painter (lane menu-a) ----------------------------------------------------------
 struct Panel {
     bool match = false;             // a ghost match is on
@@ -804,7 +886,58 @@ struct Panel {
     bool drill = false; Drill drill_spot;      // a "Practice this" drill is on / the spot it uses
     int result = 0;                 // the last match: 1 you won, 2 the ghost won, 0 unknown or a draw
     int end_state = -1;             // its round result word (1 red won, 2 blue won, 3 time up)
+    // CREATIVE CONTROL (lane 5 adds, lane 4 fills in jsp_ghost_gt_panel2): the advice from the player's own matches (lane 1's top lines,
+    // at most 3 shown), what is still waiting for data, how much of the ghost is still the player (lane 2), and the style preset in use
+    std::vector<jga::Advice> advice; std::vector<jga::Waiting> waiting; jgh::Likeness like; std::string preset;
 };
+
+// ---- CREATIVE CONTROL (lane 5): the after-match panel's Advice rows and the Ghost category's Style / My Ghost rows, in the rows' words ----
+// the advice's situation for a row label: the headline up to its first ':' ("Close range"), else "Advice N"
+inline std::string advice_label(const jga::Advice& a, int i)
+{
+    const size_t c = a.headline.find(':');
+    if (c != std::string::npos && c > 2 && c <= 24) return no_record(a.headline.substr(0, c));
+    return "Advice " + std::to_string(i + 1);
+}
+inline bool advice_row(const Panel& p, int i) { return i >= 0 && i < (int)p.advice.size() && i < 3; }
+inline std::string adv_label(const Panel& p, int i)
+{
+    if (advice_row(p, i)) return advice_label(p.advice[size_t(i)], i);
+    return i == 0 ? std::string("Advice") : "Advice " + std::to_string(i + 1);
+}
+// the value column (about 22 letters): the action ("Practice: close guard"), or what is still needed
+inline std::string adv_value(const Panel& p, int i)
+{
+    if (advice_row(p, i)) { const jga::Advice& a = p.advice[size_t(i)]; return tip(a.action_word.empty() ? std::string("Why? Triangle") : a.action_word, 26); }
+    if (i == 0 && !p.waiting.empty()) { const jga::Waiting& w = p.waiting[0]; return std::to_string(w.have) + " of " + std::to_string(w.need) + " seen"; }
+    return i == 0 ? "Not enough data yet" : "-";
+}
+inline std::string adv_help(const Panel& p, int i)
+{
+    if (advice_row(p, i)) return tip(no_record(p.advice[size_t(i)].headline));
+    if (i == 0 && !p.waiting.empty()) return tip(no_record(p.waiting[0].text));
+    return "Advice comes from your own matches. Play a few more ghost matches to see it.";
+}
+inline int adv_kind(const Panel& p, int i) { return advice_row(p, i) ? kAction : kInfo; }
+// the extra buttons a row takes (feat_training_menu.cpp names them on the guide strip): 1 Square, 2 Triangle, 4 Select
+enum RowKeys { kKeySquare = 1, kKeyTriangle = 2, kKeySelect = 4 };
+inline int row_keys(const Panel& p, int id)
+{
+    if (id >= G_ADV1 && id <= G_ADV3) { const int i = id - G_ADV1; if (!advice_row(p, i)) return 0; return kKeyTriangle | (!p.advice[size_t(i)].ghost_word.empty() ? kKeySquare : 0); }
+    if (id == G_STYLE) return kKeySquare;
+    return 0;
+}
+inline std::string style_value(const Panel& p) { return preset_name(p.preset); }
+inline std::string style_help(const Panel& p)
+{
+    std::string s = std::string(preset_name(p.preset)) + ". Still you " + pct_word(p.like.still_you) + ". Left / Right: preset. Square: use suggested.";
+    return tip(s);
+}
+inline std::string myghost_help(const Panel& p)
+{
+    if (!p.advice.empty()) return tip("Your ghost's style. " + std::to_string(p.advice.size()) + " suggestion" + (p.advice.size() == 1 ? "" : "s") + " from your own matches. Cross: open.");
+    return row_help(G_MYGHOST);
+}
 
 // ---- GT1: a two-press confirm (Delete my recordings): the first Cross asks, a second Cross does it; anything else forgets the ask -------
 class Confirm {

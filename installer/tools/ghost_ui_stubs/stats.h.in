@@ -1,0 +1,14 @@
+// TEST-ONLY STUB of lane 1's jsp_ghost_stats.h (L.2 signatures).
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "jsp_ghost_core.h"
+namespace jgs {
+struct Counter { uint32_t n = 0, d = 0; };
+struct MatchStats { Counter guard_band[3], punished, cont, far_special, air, repeat; uint32_t dmg_taken_spot[3][16] = {}, dmg_taken = 0, dmg_dealt = 0, openings = 0;
+                    uint32_t ticks_band[3] = {}, toward = 0, away = 0; };
+struct MatchLine { uint32_t day = 0; int character = -1, opponent = -1, level = 2, result = 0; double score = 0; std::string source; MatchStats s; };
+struct StatsFile { std::vector<MatchLine> lines; std::vector<std::string> other;
+                   bool parse(const std::string&) { return true; } std::string save() const { return ""; } void add(const MatchLine& l) { lines.push_back(l); } void clear() { lines.clear(); } };
+}  // namespace jgs

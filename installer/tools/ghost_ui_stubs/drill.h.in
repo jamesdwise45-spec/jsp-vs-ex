@@ -1,0 +1,17 @@
+// TEST-ONLY STUB of lane 4's jsp_ghost_drill.h (L.2 signatures).
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "jsp_ghost_advice.h"
+namespace jgd {
+struct DrillSpec { std::string name, ghost_id; int character = -1, band = 1, height = 0, your_state = 0xF, ghost_choices = 0;
+                   uint32_t family = 0; bool corner = false; int hp_you = 100, hp_ghost = 100, gauge = 0, stamina = 100, supports = 1;
+                   int reset = 0, goal = 0; int best_won = 0, best_of = 0; };
+struct DrillFile { std::vector<DrillSpec> drills; std::vector<std::string> other; bool parse(const std::string&) { return true; } std::string save() const { return ""; } };
+inline jgh::Filter filter_of(const DrillSpec&) { return jgh::Filter(); }
+inline DrillSpec from_advice(const jga::Advice& a, int character) { DrillSpec d; d.character = character; d.band = a.drill_band <= 0 ? 1 : a.drill_band == 1 ? 2 : 3; d.your_state = a.drill_doing; d.goal = a.drill_goal; return d; }
+inline std::string drill_code(const DrillSpec&, bool) { return ""; }
+inline bool from_code(const std::string&, DrillSpec*) { return false; }
+class Exchange { public: void tick(int32_t, int32_t, int, int) {} bool ended() const { return false; } int outcome() const { return 0; } };
+}  // namespace jgd

@@ -1,0 +1,35 @@
+// TEST-ONLY STUB of lane 3's jsp_ghost_profile.h (L.2 signatures; the preset table of design section 3).
+#pragma once
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+#include "jsp_ghost_tune.h"
+namespace jgp {
+struct Profile { int version = 1; std::string preset = "like_me"; int8_t step[jgh::kSliders] = {};
+                 std::vector<jgh::FamilyRule> fam; jgh::LevelOverride lvl[4]; std::string lvl_preset[4];
+                 std::string name; int icon_char = -1, icon_costume = 0; std::vector<uint32_t> rejected; std::vector<std::string> other;
+                 int8_t best[jgh::kSliders] = {}; bool best_ok = false; };
+inline std::string profile_id(const jgh::Ghost&) { return "0123456789abcdef"; }
+inline bool parse(const std::string&, Profile*) { return true; }
+inline std::string save(const Profile& p) { return "# jgtune 1\npreset=" + p.preset + "\n"; }
+inline jgh::Tune compile(const Profile& p, int) { jgh::Tune t; for (int i = 0; i < jgh::kSliders; i++) { t.step[i] = p.step[i]; if (p.step[i]) t.on = true; } return t; }
+inline void preset_steps(const std::string& preset, const int8_t my_best[jgh::kSliders], int8_t out[jgh::kSliders])
+{
+    //                                aggr def cont len var risk range (Range > 0 = Rushdown)
+    static const int8_t more[7] = {    2, -1,  1,  1,  0,  1,  1 }, def[7] = { -1, 2, 0, 0, 0, -1, 0 }, combo[7] = { 1, 0, 3, 3, 0, 0, 0 },
+                        zoner[7] = {  -1,  1,  0,  0,  0, -1, -2 }, wild[7] = { 0, 0, 0, 0, 3, 1, 0 };
+    const int8_t* s = nullptr;
+    if (preset == "my_best") { for (int i = 0; i < jgh::kSliders; i++) out[i] = i == jgh::kVar ? 0 : my_best[i]; return; }
+    if (preset == "more_aggressive") s = more; else if (preset == "defensive") s = def; else if (preset == "combo_heavy") s = combo;
+    else if (preset == "zoner") s = zoner; else if (preset == "wild") s = wild;
+    for (int i = 0; i < jgh::kSliders; i++) out[i] = s ? s[i] : 0;
+}
+inline int8_t clamp_step(int v) { return (int8_t)(v < -3 ? -3 : v > 3 ? 3 : v); }
+inline void apply_preset(Profile* p, const std::string& preset, const int8_t my_best[jgh::kSliders]) { p->preset = preset; preset_steps(preset, my_best ? my_best : p->best, p->step); }
+inline void set_simple_combos(Profile* p, int step) { p->step[jgh::kCmbCont] = p->step[jgh::kCmbLen] = clamp_step(step); p->preset = "custom"; }
+inline bool steps_match_preset(const Profile& p) { if (p.preset == "custom") return false; int8_t s[jgh::kSliders]; preset_steps(p.preset, p.best, s); return std::memcmp(s, p.step, sizeof s) == 0; }
+struct Selection { std::vector<std::pair<std::string, float>> recs; std::vector<std::string> other; };
+inline bool parse_sel(const std::string&, Selection*) { return true; }
+inline std::string save_sel(const Selection&) { return "# jgsel 1\n"; }
+}  // namespace jgp

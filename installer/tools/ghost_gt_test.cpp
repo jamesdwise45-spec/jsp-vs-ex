@@ -363,6 +363,29 @@ int main(int argc, char** argv)
         on.press(1); on.forget_ask(); CHECK(!on.on());                                      // the menu closed: not agreed
         CHECK(std::string(kOnlineConsentHelp).find("never uploaded") != std::string::npos && std::string(kOnlineConsentHelp).find("opponent") != std::string::npos && ascii(kOnlineConsentHelp) && ascii(kOnlineHelp));
     }
+    // lane 5
+    // ---- creative control (lane 5): the rows of the Ghost screens and their words ----
+    {
+        // the owner 2026-11-30: no win / loss data shown: "Wins - losses" and "Your record" are in no row list
+        for (bool m : { false, true }) for (bool d : { false, true }) for (bool r : { false, true }) for (bool on : { false, true }) for (int n = 0; n <= 3; n++) {
+            for (const std::vector<int>& v : { rows_for(m, d, r, on), rows_cc(m, d, r, on, n) })
+                for (int id : v) { CHECK(id != G_WINS && id != G_VS); CHECK(cat_of(id, m) < cats_for(m)); }
+            const std::vector<int> c = rows_cc(m, d, r, on, n);
+            size_t lv = 99; for (size_t i = 0; i < c.size(); i++) if (c[i] == G_LEVEL) lv = i;
+            CHECK(lv + 2 < c.size() && c[lv + 1] == G_STYLE && c[lv + 2] == G_MYGHOST);
+            CHECK(c.size() <= 32);
+        }
+        CHECK(rows_for(false)[0] == G_START && rows_cc(false, false, false, false, 0)[0] == G_START);
+        // advice words never print a win / loss count or record (the play numbers stay)
+        CHECK(no_record("In your 6 wins you guarded 31 %.") == "In the matches you won you guarded 31 %.");
+        CHECK(no_record("your 5 losses: 12 % (41 of 340)") == "the matches you lost: 12 % (41 of 340)");
+        CHECK(no_record("your 6 best matches") == "your 6 best matches" && no_record("your 1 win") == "the match you won" && no_record("your 3 winsome") == "your 3 winsome");
+        Panel p; jga::Advice a{}; a.headline = "Close range: your 4 losses 12 %, your 6 wins 31 %."; a.action_word = "Practice: close guard"; p.advice.push_back(a);
+        CHECK(adv_help(p, 0).find("wins") == std::string::npos && adv_help(p, 0).find("losses") == std::string::npos && adv_help(p, 0).find("31 %") != std::string::npos);
+        CHECK(adv_label(p, 0) == "Close range" && adv_value(p, 0) == "Practice: close guard" && adv_kind(p, 0) == kAction && adv_kind(p, 1) == kInfo);
+        for (int id = G_STYLE; id <= G_ADV3; id++) CHECK(std::strlen(row_help(id)) <= kTipMax && ascii(row_help(id)) && std::string(row_label(id)) != "Ghost");
+        CHECK(tip(std::string(200, 'a')).size() == kTipMax && style_value(p) == "Like me" && preset_index("defensive") == 3 && std::string(preset_name("custom")) == "Custom");
+    }
     std::printf("ghost_gt_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }
