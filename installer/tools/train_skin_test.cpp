@@ -1415,7 +1415,7 @@ static WsView next_view(bool rebuild_row = false)
     return nx;
 }
 static const char* const kW90 = "Your ghost KAZE plays like you: guards up close, long combos, dashes in when you are open.";
-static const char* const kW90b = "Saved on this PC only and never uploaded anywhere. You can switch it off any time you like";
+static const char* const kW90b = "Saved on this PC only, and never uploaded anywhere at all. You can switch it off any time.";
 static const char* const kN90 = "Wake-up and punish choices: pick what it does on wake-up, after a block and when it is hit";
 static void check_all(const Set& S, const char* tag)
 {
@@ -1434,6 +1434,17 @@ static void check_all(const Set& S, const char* tag)
         CHECK(all.find(squash(v.setup.body2)) != std::string::npos);
         CHECK(all.find("...") == std::string::npos);
         if (st == 1) CHECK(all.find("KAZE") != std::string::npos);
+        {   // the last line (and its descent) inside the info panel's stripes, clear of its bottom band
+            Canvas probe; probe.make(1, 1);
+            const float fw = st == 1 ? ws5e_face(probe, S, v, 0, 0, 104) : 0.0f;
+            const Ws5eSetupFit F = ws5e_setup_fit(S, v, float(d.w), ws5e_body_top(S), fw);
+            CHECK(F.box_h > 0 && F.box_y >= ws5e_body_top(S) - 0.01f && F.box_y + F.box_h <= 342.01f);
+            CHECK(F.last_base + 0.3f * F.last_lh <= F.box_y + F.box_h - 22);   // above the panel's bottom band
+            CHECK(F.box_y + F.box_h - F.content - 0.01f >= F.box_y + (F.box_h - F.content) * 0.5f - 0.01f);
+            for (const std::string& l : F.b1.l) CHECK(ws_tw(S, l, F.b1.sc) <= F.tw + 0.5f);
+            for (const std::string& l : F.b2.l) CHECK(ws_tw(S, l, F.b2.sc) <= F.tw + 0.5f);
+            if (!v.setup.body2.empty()) CHECK(!F.b2.l.empty() && F.b2.l.back().back() == v.setup.body2.back());   // the final period kept
+        }
         for (const std::string& w : sink) CHECK(!lane5c::has_record(w));
         const Pic q = paint_ws_dialog(S, v, 1.0f), h0 = paint_ws_dialog(S, v, 0.4f), h1 = paint_ws_dialog(S, v, 0.4f);
         CHECK(p.px == q.px && h0.px == h1.px);
@@ -1465,6 +1476,8 @@ static void check_all(const Set& S, const char* tag)
         float prev = kWs5eNextTop;
         for (const Ws5eNextRow& r : rows) { CHECK(r.y >= prev - 0.01f && r.y + r.h <= kWs5eNextBot + 0.01f && r.h > 0 && r.f.sc >= 0.5f); prev = r.y + r.h; }
         if (qi < 2) for (size_t i = 0; i < rows.size(); i++) CHECK(rows[i].f.l.size() == 1 && rows[i].f.sc >= 0.6f);   // the stock lines: one line each, full size
+        const float tw = float(d.w) - 56 - (56 + 22) + 8;   // the words' room on the row plate
+        for (const Ws5eNextRow& r : rows) CHECK(r.f.l.size() == 1 && ws_tw(S, r.f.l[0], r.f.sc) <= tw + 0.5f && r.lh <= r.h);   // every row one line, inside its plate
     }
     std::printf("lane 5e checks (%s): done\n", tag);
 }
