@@ -259,8 +259,7 @@ int main(int argc, char** argv)
             if (after > before + 1e-9) up++;
         }
         CHECK(tried > 0 && same_off == tried && edited > tried / 2 && sums == edited && moved == edited && up > edited / 2);
-        std::printf("preview with edits: %d entries, tune off = plain %d; %d edited: shares sane %d, favoured class never down %d, up %d
-", tried, same_off, edited, sums, moved, up);
+        std::printf("preview with edits: %d entries, tune off = plain %d; %d edited: shares sane %d, favoured class never down %d, up %d\n", tried, same_off, edited, sums, moved, up);
     }
 #endif
     std::printf("ghost_drill_test: %d checks, %d failures\n", checks, fails);

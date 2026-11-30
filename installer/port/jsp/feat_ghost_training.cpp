@@ -52,7 +52,7 @@
  * (the integration build: lane 4's merge sets it as the default below) turns a missing header into a hard #error, so a release can never
  * quietly ship without the feature. */
 #ifndef JSP_GHOST_CC_REQUIRED
-#define JSP_GHOST_CC_REQUIRED 0
+#define JSP_GHOST_CC_REQUIRED 1
 #endif
 #if defined(__has_include)
 #if __has_include("jsp_ghost_stats.h") && __has_include("jsp_ghost_advice.h") && __has_include("jsp_ghost_tune.h") && __has_include("jsp_ghost_profile.h")     && __has_include("jsp_ghost_reclist.h") && __has_include("jsp_ghost_build.h") && __has_include("jsp_ghost_ui.h") && __has_include("jsp_ghost_drill.h")
@@ -1344,9 +1344,7 @@ extern "C" const char* jsp_ghost_menu_value(int row)
     case jgt::G_HOUSE: g_val = jgt::summary_house(st); break;
     case jgt::G_CPU: g_val = jgt::summary_cpu(st); break;
     case jgt::G_PUNISH: g_val = jgt::summary_punished(st); break;
-    case jgt::G_WINS: { char b[32]; std::snprintf(b, sizeof b, "%d - %d", g_wins, g_losses); g_val = b; break; }
-    case jgt::G_VS: { read_progress(); const Item* it = picked();
-        g_val = it && it->ok ? jgt::vs_value(g_prog.find(it->e.alias, it->e.character, g_flow.live() ? g_flow.level() : g_flow.next_level())) : std::string("-"); break; }
+    // no G_WINS / G_VS: the owner 2026-11-30 wants no win / loss shown (ghost_progress.txt still counts them, never shown)
     case jgt::G_DELETE: if (g_rec_files < 0) g_rec_files = recordings(false); g_val = jgt::delete_value(g_rec_files, g_del.asked()); break;
     default: g_val = ""; break;
     }
@@ -1439,7 +1437,8 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
             if (g_flow.end_drill()) { g_place_kind = 0; jsp_ghost_gt_disarm("End drill");
 #if JSP_GT_CC
                 g_drill_cc = false;
-#endif say("the drill ended: practice as before"); g_gen++;
+#endif
+                say("the drill ended: practice as before"); g_gen++;
                 if (g_rules.active()) { state_set(g_rules.leave()); const int k = jsp_tr_redummy(); char b[16]; std::snprintf(b, sizeof b, "%d", k);
                                         say("practice settings put back (dummy pads back on their driver: %s)", b); } }   // g17: at once, not on a later tick
             return;
@@ -1510,7 +1509,7 @@ extern "C++" bool jsp_ghost_gt_panel2(jgt::Panel* p)
     const Item* it = picked();
     if (it) { p->alias = it->e.alias; p->matches = it->e.matches; p->house = it->e.house; p->tags = it->ok ? it->e.tags : std::vector<std::string>{ it->why }; }
     p->think = think_now(&p->stats);
-    if (it && it->ok) { if (const jgt::Progress::Row* r = g_prog.find(it->e.alias, it->e.character, p->level)) { p->have_vs = true; p->vs = *r; }
+    if (it && it->ok) {   // no have_vs / vs: no win / loss shown (owner 2026-11-30)
                         p->fight_label = jgt::fight_label(it->e.alias, p->level); }
     p->explainer_due = !jgt::explainer_seen(g_prog);
     // GT1: the after-match panel (the last finished ghost match) and the drill
