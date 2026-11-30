@@ -66,7 +66,7 @@ struct FakeRb : Fake {
 };
 static jgp::RecInfo rec(int ch, bool online = false, bool opp = false, const char* tag = "", int secs = 120, int local = 0)
 {
-    jgp::RecInfo r; r.file = "x.csv"; r.local = local; r.chars[local] = ch; r.chars[local ^ 2] = 3; r.online = online; r.opp_side = opp; r.tag = tag; r.secs = secs;
+    jgp::RecInfo r; r.file = "x.csv"; r.local = local; r.chars[local] = ch; r.ctl[local] = 0; r.chars[local ^ 2] = 3; r.online = online; r.opp_side = opp; r.tag = tag; r.secs = secs;
     return r;
 }
 static jga::Advice slider_adv(int id, int slider, int step, const char* stat)
@@ -421,7 +421,7 @@ int main(int argc, char** argv)
         CHECK(!own_rec(rec(7, true, true), 7, tag) && !own_rec(rec(7, false, true), 7, tag));             // the online peer's side (_opp): never
         CHECK(!own_rec(rec(7, false, false, "Ann"), 7, tag) && !own_rec(rec(8), 7, tag) && !own_rec(rec(7, false, false, "", 30), 7, tag));
         CHECK(own_rec(rec(7, false, false, "", 120, 2), 7, tag) && !own_rec(rec(3, false, false, "", 120, 2), 7, tag) && !own_rec(rec(7), -1, tag));
-        { jgp::RecInfo bad = rec(7); bad.local = 5; CHECK(!own_rec(bad, 7, tag)); }
+        { jgp::RecInfo bad = rec(7); bad.local = 5; CHECK(!own_rec(bad, 7, tag)); jgp::RecInfo cpu = rec(7); cpu.ctl[0] = 1; CHECK(!own_rec(cpu, 7, tag)); }
         // the row only for the player's own ghost, and only where the glue allows it
         { FakeRb f; f.can = 0; Model m(&f); m.open(); CHECK(find_row(m, R_REBUILD) < 0 && f.scans == 0); }
         { FakeRb f; f.own = false; Model m(&f); m.open(); CHECK(find_row(m, R_REBUILD) < 0 && find_row(m, R_PRACTICE) >= 0); }

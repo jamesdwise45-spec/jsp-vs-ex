@@ -91,6 +91,7 @@ inline bool own_rec(const jgp::RecInfo& r, int character, const std::string& tag
 {
     if (r.opp_side) return false;
     if (r.local < 0 || r.local > 3 || character < 0 || r.chars[r.local] != character) return false;
+    if (!r.own_side()) return false;        // lane 3b: the recorded slot was this PC's pad (the builder takes exactly these)
     if (!tag.empty() && !r.tag.empty() && r.tag != tag) return false;
     if (r.secs > 0 && r.secs < jgt::kRebuildShortSecs) return false;
     return true;
