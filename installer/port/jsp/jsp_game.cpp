@@ -117,6 +117,22 @@ void mp_tex_upload(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt);
 extern "C" __attribute__((weak)) int jsp_native_nav_busy(void);   /* jsp_net_native.cpp: 1 = a menu drive (hand-off / Discord Join) runs */
 extern "C" __attribute__((weak)) int jsp_ps_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);   /* feat_port_settings.cpp (may be absent): 1 = the screen used the input */
 extern volatile bool g_mp_training_start; extern volatile int g_mp_entry;
+/* jsp_ghost_rec.cpp (ENHANCEMENT, opt-in JSP_GHOST_RECORD=1: the ghost CPU recorder, offline fights only); weak: absent = no recorder */
+extern "C" volatile int g_ghost_rec_on;
+extern "C" __attribute__((weak)) void jsp_ghost_rec_install(void);
+extern "C" __attribute__((weak)) void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr);
+extern "C" __attribute__((weak)) void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint16_t rx, uint16_t ry);
+/* jsp_ghost.cpp (ENHANCEMENT, opt-in JSP_GHOST_PLAY=<file>: a ghost plays a CPU slot through its AI driver, offline fights only) */
+extern "C" volatile int g_ghost_play_on;
+/* feat_ghost_training.cpp (GT0, offline only): a ghost match in Training is a standard match; weak: absent = no ghost match */
+extern "C" __attribute__((weak)) int jsp_gt_match(void);        /* 1: this fight is a ghost match (Training's practice rules are off) */
+extern "C" __attribute__((weak)) int jsp_gt_stage_time(void);   /* the time limit Stage Select locks: 0 Unlimited, 300 a ghost match */
+extern "C" __attribute__((weak)) int jsp_gt_cs_can(void);       /* the opponent may be a ghost (an installed ghost of that fighter) */
+extern "C" __attribute__((weak)) int jsp_gt_cs_on(void);
+extern "C" __attribute__((weak)) void jsp_gt_cs_set(int on);
+extern "C" __attribute__((weak)) void jsp_gt_tick(void);
+extern "C" __attribute__((weak)) void jsp_gt_icall(uint32_t target, const uint64_t* gpr);   /* GT1: finds the fight's time rule object */
+extern "C" __attribute__((weak)) void jsp_gt_pad(uint32_t port, uint16_t* b);   /* GT1: moves the game's Restart box to Yes once for a ghost request */
 /* feat_3v3.cpp (3v3 Free Battle; weak: absent = no 3v3) */
 __attribute__((weak)) void six_pad_lock(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void six_pad_watch(uint32_t port, uint16_t* b);
@@ -1027,6 +1043,9 @@ bool training_pad_getter(uint32_t target)
 bool g_training_test = false;
 
 bool training_active() { return g_training_test || g_training_mode; }
+/* GT0 (the UX review B2): Training's practice rules (no KO, refill, readout, the dummy) hold in practice only; a ghost match is a standard
+ * match (feat_ghost_training.cpp). training_active() still says "Training" (the menus, the slot locks, the pause menu). */
+bool training_practice_rules() { return training_active() && !(jsp_gt_match && jsp_gt_match()); }
 
 /* Impossible AI (the maintainer's design, 2026-11-15/16; Free Battle only). On Character Select, Right at 5 stars on a
  * CPU's COM Level row turns it on for that slot (the level stays 5 stars; the stars turn orange-red, toolkit 2920), Left
@@ -1139,6 +1158,7 @@ bool g_readout_show = false;    /* the readout is to be seen now (readout_tick);
  * game's thread, cleared by readout_tick when the scene word shows a menu or a loading screen. The readout waits for it: it is not
  * shown over the intros (the maintainer 2026-11-25). Display only: nothing of the game is written. */
 std::atomic<bool> g_p1_can_move{false};
+int g_ghost_stage = -1, g_ghost_time = -1;   /* Stage Select's +0x6C and +0x78 as last seen, for the ghost recorder's header */
 bool g_readout_carried = false; /* feat_training_opts.cpp's drawing carries the readout (its key line is on the same layer) */
 
 FILE* bal_file()
@@ -1547,6 +1567,7 @@ void act_swap(uint32_t state)
 /* The pads seen in this fight and the training dummy's (reset between fights). */
 uint32_t g_pads[8]; int g_npads = 0;
 uint32_t g_dummy_pads[4]; int g_ndummy = 0;
+uint32_t g_undummied[4]; uint32_t g_undummied_v18[4], g_undummied_v1fc[4]; int g_nundummied = 0;   /* GT0 review G2: pads jsp_tr_undummy handed back */
 
 /* Pause menu (object with vtable 0x00876710). Its tables are the entries of an STPK the parent
  * object (+4) holds; 0x00498D48 finds one as pack + the offset in entry N. A table is a count at +0,
@@ -2771,6 +2792,8 @@ void impossible_icall(uint32_t target, uint64_t* gpr)
 
 int training_icall(uint32_t target, uint64_t* gpr)
 {
+    if (g_ghost_rec_on && jsp_ghost_rec_icall) jsp_ghost_rec_icall(target, gpr);   /* the ghost recorder's notes (read only); 0 = off, the default */
+    if (jsp_gt_icall) jsp_gt_icall(target, gpr);   /* GT1: the fight's time rule object, for the ghost match's 300 s (feat_ghost_training.cpp; one compare) */
     if (six_icall) six_icall(target, gpr);   /* feat_3v3.cpp */
     if (train_opt_icall) train_opt_icall(target, gpr);   /* feat_training_opts.cpp */
     if (arc_coop_icall) arc_coop_icall(target, gpr);   /* feat_arcade_coop.cpp */
@@ -2878,7 +2901,7 @@ int training_icall(uint32_t target, uint64_t* gpr)
             g_pads[g_npads++] = o;
             const uint32_t slot = vm_read32(o + 0x14);
             const int mask = dummy_mask | g_dummy_live | (g_tb_mode ? 0xE : 0);   /* Turn-based: no AI, whatever the stars */
-            if (training_active() && vm_read32(o + 0x18) == 3 && slot < 4 && ((mask >> slot) & 1) && g_ndummy < 4) {
+            if (training_practice_rules() && vm_read32(o + 0x18) == 3 && slot < 4 && ((mask >> slot) & 1) && g_ndummy < 4) {   /* GT0: never in a ghost match */
                 g_dummy_pads[g_ndummy++] = o;
                 vm_write32(o + 0x18, 1);
                 vm_write32(o + 0x1FC, 1);
@@ -2924,7 +2947,7 @@ int training_icall(uint32_t target, uint64_t* gpr)
         std::printf("[training] fighter 0x%08X max %d, test start at %d\n", obj, max / 100, training_low());
         return 0;
     }
-    if (target != 0x00085B84u || !training_active()) return 0;
+    if (target != 0x00085B84u || !training_practice_rules()) return 0;   /* GT0: real KOs in a ghost match */
     const uint32_t obj = (uint32_t)gpr[3];
     const int32_t max = (int32_t)vm_read32(obj + 0x98);
     if (max <= 0 || max > 1000000) return 0;
@@ -3006,7 +3029,7 @@ void training_tick()
         for (int i = 0; i < g_train_count; i++) vm_write32(g_train[i].obj + 0x1A4, 0);
     kd_dump(false);
     if (!training_fight_scene()) {
-        g_train_count = 0; g_ntmot = 0; g_npads = 0; g_ndummy = 0; g_ncombo_gauge = 0; g_combo_up = false; kd_restore();
+        g_train_count = 0; g_ntmot = 0; g_npads = 0; g_ndummy = 0; g_nundummied = 0; g_ncombo_gauge = 0; g_combo_up = false; kd_restore();
         { std::lock_guard<std::mutex> lk(g_readout_mu); g_readout.reset(); }   /* the fight is over: the next one starts blank */
         return;
     }
@@ -3034,7 +3057,7 @@ void training_tick()
           g_readout.set_vitals(i, (int32_t)vm_read32(o + 0x90), max, (int32_t)vm_read32(o + 0x9C), (int32_t)vm_read32(o + 0xA0), rr);
       }
     }
-    for (int i = 0; i < g_train_count; i++) {
+    for (int i = 0; i < g_train_count && training_practice_rules(); i++) {   /* GT0: no refill in a ghost match */
         const uint32_t obj = g_train[i].obj;
         const unsigned long long hit = g_train[i].last_hit;
         if (hit == 0 || up) continue;   /* 0: not hit yet; up: the combo number is still showing */
@@ -3084,7 +3107,7 @@ void readout_tick()
         on = jptr::key_on(jsp_setting_get(jptr::kKey, e, sizeof e) ? e : nullptr);
     }
     if (vm_read32(0x0094DEC4u) < 0xBu) g_p1_can_move.store(false);   /* a menu or a loading screen: the next fight has its own intros */
-    const bool show = on && training_active() && training_fight_scene() && !pause_up() && !g_set_hidehud && !g_tb_mode && g_p1_can_move.load();
+    const bool show = on && training_practice_rules() && training_fight_scene() && !pause_up() && !g_set_hidehud && !g_tb_mode && g_p1_can_move.load();
     std::string l1, l2;
     /* feat_training_opts.cpp keeps its key line on the same layer for the whole fight, and each begin() clears the layer. So while its
      * line (or one of its short messages) is up, its drawing carries the readout's box too (jsp_tr_readout_draw, below): here the
@@ -3265,6 +3288,17 @@ void training_charsel(uint16_t* b, uint16_t* lx)
             g_dummy[cursor] = true; want_zero = 0; hold = (dir != 0);
             std::printf("[training] slot %u: 0 stars (training dummy)\n", cursor);
         }
+        /* GT0: 5 stars -> Ghost -> 0 stars. Ghost only for the opponent (slot 2) and only when a ghost of that fighter is installed (else
+         * the game's way as before). Left at Ghost goes back to 5 stars. */
+        const bool gt_on = jsp_gt_cs_on && jsp_gt_cs_on() != 0;
+        if (!hold && cursor == 2 && jsp_gt_cs_set) {
+            if (gt_on && level != 4) { jsp_gt_cs_set(0); std::printf("[training] slot 2: Ghost off (no longer 5 stars)\n"); }
+            else if (gt_on && dir == LEFT && edge) { jsp_gt_cs_set(0); hold = true; std::printf("[training] slot 2: Ghost off (5 stars)\n"); }
+            else if (gt_on && dir == RIGHT && edge) { jsp_gt_cs_set(0); want_zero = 60; std::printf("[training] slot 2: Ghost off (on to 0 stars)\n"); }
+            else if (!gt_on && level == 4 && dir == RIGHT && edge && !want_zero && jsp_gt_cs_can && jsp_gt_cs_can()) {
+                jsp_gt_cs_set(1); hold = true; std::printf("[training] slot 2: Ghost\n");
+            } else if (gt_on && dir) hold = true;
+        }
         if (!hold) {
             if (g_dummy[cursor]) {
                 if (dir == RIGHT && edge) {          /* 0 -> 1: stay on the game's 1 star */
@@ -3279,7 +3313,7 @@ void training_charsel(uint16_t* b, uint16_t* lx)
             } else if (dir == LEFT && level == 0) {  /* 1 -> 0, also when Left is held */
                 g_dummy[cursor] = true; hold = true;
                 std::printf("[training] slot %u: 0 stars (training dummy)\n", cursor);
-            } else if (dir == RIGHT && level == 4) { /* 5 -> 0: the game goes to 1, the port adds 0 */
+            } else if (dir == RIGHT && level == 4 && !(jsp_gt_cs_on && jsp_gt_cs_on())) { /* 5 -> 0: the game goes to 1, the port adds 0 */
                 want_zero = 60;   /* the level can change after the press is let go */
             }
         }
@@ -3428,7 +3462,20 @@ const short k_cs2_dx = 286, k_cs2_dy = 1;
 
 int impossible_tint_rects(short (*r)[4], float (*rgb)[3], int max)
 {
-    if (training_active()) return 0;
+    if (training_active()) {   /* GT0: the Ghost slot's five lit stars on Training's Character Select, tinted blue */
+        if (!(jsp_gt_cs_on && jsp_gt_cs_on()) || !on_charsel() || max < 1) return 0;
+        static const short k_slot2_star1[2] = { 212, 413 };
+        const bool two = charsel_two_layout();
+        int n = 0;
+        r[n][0] = (short)(k_slot2_star1[0] - 2 + (two ? k_cs2_dx : 0)); r[n][1] = (short)(k_slot2_star1[1] - 1 + (two ? k_cs2_dy : 0)); r[n][2] = 5 * 30 + 2; r[n][3] = 24;
+        rgb[n][0] = 0.40f; rgb[n][1] = 0.70f; rgb[n][2] = 1.0f; n++;
+        const uint32_t cursor = charsel_cursor();
+        if (n < max && panel_open() == 2 && cursor == 2 && panel_level() == 4 && (!two || panel_first())) {
+            r[n][0] = (short)(790 + (two ? -635 : 0)); r[n][1] = (short)279; r[n][2] = 5 * 40 + 2; r[n][3] = 39;
+            rgb[n][0] = 0.40f; rgb[n][1] = 0.70f; rgb[n][2] = 1.0f; n++;
+        }
+        return n;
+    }
     if (!on_charsel()) {   /* the VS screen's classes keep getting calls while it fades to white and the tips come in; the scene step is 4 only while it shows */
         if (GetTickCount64() - g_vs_screen_ms > 400 || vm_read32(0x0094DEC4u) != 4) return 0;
         static const short k_vs_star[4][2] = { { 368, 459 }, { 368, 560 }, { 983, 459 }, { 983, 559 } };
@@ -3629,8 +3676,10 @@ const uint32_t* ko_stamp(short* x, short* y, short* w, short* h, short* show_w, 
 void stage_lock(uint16_t* b, uint16_t* lx)
 {
     if (!on_stagesel()) return;
-    vm_write32(g_seen_stage.obj + 0x78, 0);
-    vm_write32(g_seen_stage_time.obj + 0x40, 0);
+    /* GT0: a ghost match keeps the game's standard 300 s (choice 1 of the box's table at 0x00765CA4), locked the same way */
+    const int secs = jsp_gt_stage_time ? jsp_gt_stage_time() : 0;
+    vm_write32(g_seen_stage.obj + 0x78, (uint32_t)(secs > 0 ? 300 : 0));
+    vm_write32(g_seen_stage_time.obj + 0x40, secs > 0 ? 1u : 0u);
     /* The game's own lock, as Victory Road shows it: the Time Limit box's word +0x38 = 1 draws the gold padlock
      * badge on the box (Victory Road vs Free Battle dumps, bench\exp\stage-dumps; poke runs pokeB/pokeC). */
     vm_write32(g_seen_stage_time.obj + 0x38, 1);
@@ -3961,6 +4010,8 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
                 vm_write32(setup_field(2, 0x08), 0); vm_write32(setup_field(2, 0x0C), (uint32_t)force_opp);
                 if (pa >= 0) { vm_write32(setup_field(1, 0x08), 0); vm_write32(setup_field(1, 0x0C), (uint32_t)pa); }
                 if (pb >= 0) { vm_write32(setup_field(3, 0x08), 0); vm_write32(setup_field(3, 0x0C), (uint32_t)pb); }
+                /* AUTO_FB="none none" (test only, ghost P2): a 1 vs 1 Free Battle (with the supports): the partner slots take no part */
+                if (std::strncmp(fb, "none", 4) == 0) { vm_write32(setup_field(1, 0x08), 2); vm_write32(setup_field(3, 0x08), 2); }
                 if (force_sup >= 0) { vm_write32(setup_field(4, 0x08), 0); vm_write32(setup_field(4, 0x0C), (uint32_t)force_sup); }
                 /* Player 1 is a CPU too, so all four fight (AUTO_FB_P1=1 keeps Player 1 on the pad) */
                 { const char* p1 = std::getenv("AUTO_FB_P1"); if (!(p1 && p1[0] == '1')) vm_write32(setup_field(0, 0x00), 2); }
@@ -3977,7 +4028,7 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
               break;
           }
           off_since = 0; }
-        if (std::getenv("AUTO_FB")) { vm_write32(g_seen_stage.obj + 0x78, 0); vm_write32(g_seen_stage_time.obj + 0x40, 0); }   /* no time limit */
+        if (std::getenv("AUTO_FB") && !std::getenv("AUTO_FB_TIME")) { vm_write32(g_seen_stage.obj + 0x78, 0); vm_write32(g_seen_stage_time.obj + 0x40, 0); }   /* no time limit (AUTO_FB_TIME=1, test only: the game's own limit) */
         if (now - g_auto.t >= 500 && (stage_time() == 0 || now - g_auto.t > 10000)) {
             /* a chosen stage: Cross opens the stage list, the value goes in, Cross confirms it (m99) */
             static int stage_phase = 0;
@@ -4275,6 +4326,7 @@ static void tex_patch_all(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt)
 void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     if (port == 0) { shadow_range_tick(); fps_counter_apply(); }
+    if (port == 0 && g_ghost_rec_on && on_stagesel()) { g_ghost_stage = (int)vm_read32(g_seen_stage.obj + 0x6C); g_ghost_time = (int)vm_read32(g_seen_stage.obj + 0x78); }   /* the ghost recorder's header (read only) */
     if (port == 0 && on_stagesel()) g_presence_stage = presence_stage();   /* ENHANCEMENT (Discord presence): the stage chosen when the screen closes (read only; FIX: +0x6C, not the focused box) */
     if (!(jsp_ps_active && jsp_ps_active())) {   /* the feature files (not while the Port Settings screen is up) */
         if (train_menu_pad && train_menu_pad(port, b, lx, ly)) return;   /* the Training pause menu is up (feat_training_menu.cpp) */
@@ -4514,7 +4566,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (training_active()) {
             training_tick();
             bal_tick(*b, *lx, *ly);
-            g_dummy_live = training_dummy_mask();
+            g_dummy_live = training_practice_rules() ? training_dummy_mask() : 0;   /* GT0: never a dummy in a ghost match */
             static int dbg = -1;
             if (dbg < 0) { const char* e = std::getenv("TRAINING_DEBUG"); dbg = e && e[0] == '1'; }
             static unsigned long long last = 0;
@@ -4552,6 +4604,8 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
                 if (force_sup >= 0) { vm_write32(setup_field(4, 0x08), 0); vm_write32(setup_field(4, 0x0C), (uint32_t)force_sup); }
             }
         }
+        if (jsp_gt_tick) jsp_gt_tick();   /* GT0: the ghost match's rules and requests (feat_ghost_training.cpp; nothing without a ghost) */
+        if (jsp_gt_pad) jsp_gt_pad(port, b);
         imp_mode_tick(port, b, lx, ly);
         impossible_charsel(b, lx);
         if (training_active()) {
@@ -4565,6 +4619,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         if (g_probe_on != 2 && exp_env("TRAINING_PROBE")) probe_tick();
         probe_flag_tick();
     }
+    if (port == 0 && g_ghost_rec_on && jsp_ghost_rec_pad) jsp_ghost_rec_pad(b, lx, ly, g_cam_rx, g_cam_ry);   /* the ghost recorder: one row per frame (offline fights) */
     if (port == 1 && g_free_battle_box) free_battle_box(port, b, lx, ly);   /* player 2's pad (see free_battle_box) */
     if (g_exit_filter_on) exit_option_filter(port, b, lx, ly);
 }
@@ -4688,6 +4743,11 @@ extern "C" int jsp_model_viewer_allowed(int setting)
     if (setting == 1 && !on && !said) { said = true; std::printf("[modelpv] Model Viewer off for this run: rollback is on (JSP_ROLLBACK; the two PCs must not differ in the menus' heap layout)\n"); std::fflush(stdout); }
     return on ? 1 : 0;
 }
+/* for jsp_ghost_rec.cpp (read only): intros over, the stage and time limit Stage Select left (-1 not seen) */
+extern "C" int jsp_ghost_p1_can_move(void) { return g_p1_can_move.load() ? 1 : 0; }
+extern "C" int jsp_ghost_stage(void) { return g_ghost_stage; }
+extern "C" int jsp_ghost_time_limit(void) { return g_ghost_time; }
+extern "C" int jsp_ghost_training(void) { return training_active() ? (g_tb_mode ? 2 : 1) : 0; }   /* for jsp_ghost.cpp's mode allow-list (read only) */
 extern "C" int jsp_tr_session(void) { return jsp_session_on(); }
 extern "C" int jsp_tr_two_players(void) { return g_two_players ? 1 : 0; }
 extern "C" int jsp_tr_active(void) { return training_active() && !g_tb_mode && !jsp_tr_session() ? 1 : 0; }   /* plain Training (not Turn-based), and no online session */
@@ -4727,6 +4787,42 @@ extern "C" int jsp_tr_fighters(uint32_t* health, uint32_t* place, int* slot, int
     return n;
 }
 extern "C" int jsp_tr_dummy_pads(uint32_t* pads, int max) { int n = 0; for (; n < g_ndummy && n < max; n++) pads[n] = g_dummy_pads[n]; return n; }
+/* GT0 (feat_ghost_training.cpp, every tick of a ghost match): the opponent is never the training dummy. A pad the dummy rule handed to the
+ * human driver (Stand: +0x18 / +0x1FC = 1) goes back to the CPU driver (3), so the AI driver keeps being called for that unit (the ghost's
+ * route on its CPU slot, feat/ghost-p2); the list is cleared so its getters answer again. Returns how many pads were put back. */
+/* FIX (pre-merge review G2): the pads handed back are remembered (with their dummy values) so jsp_tr_redummy can make them the dummy again
+ * when a drill ends without a Restart (End drill) or ghost mode is left; a fight end forgets them with the pads (training_reset). */
+extern "C" int jsp_tr_undummy(void)
+{
+    int n = 0;
+    for (int k = 0; k < g_ndummy; k++) {
+        const uint32_t o = g_dummy_pads[k];
+        if (o >= 0x10000u && o < 0xF0000000u && vm_read32(o) == 0x00875858u && vm_read32(o + 0x18) != 3) {
+            bool have = false; for (int j = 0; j < g_nundummied; j++) if (g_undummied[j] == o) have = true;
+            if (!have && g_nundummied < 4) { g_undummied[g_nundummied] = o; g_undummied_v18[g_nundummied] = vm_read32(o + 0x18); g_undummied_v1fc[g_nundummied] = vm_read32(o + 0x1FC); g_nundummied++; }
+            vm_write32(o + 0x18, 3); vm_write32(o + 0x1FC, 3); n++;
+        }
+    }
+    g_ndummy = 0;
+    return n;
+}
+/* review G2: the pads jsp_tr_undummy handed to the CPU driver are the training dummy again (their old driver values, back on the dummy
+ * list so its getters go quiet again). Only in practice rules (never in a ghost match). Returns how many were put back. */
+extern "C" int jsp_tr_redummy(void)
+{
+    if (!training_practice_rules()) return 0;
+    int n = 0;
+    for (int j = 0; j < g_nundummied; j++) {
+        const uint32_t o = g_undummied[j];
+        if (o < 0x10000u || o >= 0xF0000000u || vm_read32(o) != 0x00875858u) continue;
+        vm_write32(o + 0x18, g_undummied_v18[j]); vm_write32(o + 0x1FC, g_undummied_v1fc[j]);
+        bool have = false; for (int k = 0; k < g_ndummy; k++) if (g_dummy_pads[k] == o) have = true;
+        if (!have && g_ndummy < 4) g_dummy_pads[g_ndummy++] = o;
+        n++;
+    }
+    g_nundummied = 0;
+    return n;
+}
 /* The battle numbers its fighters differently from the setup slots: unit 0 Player 1, unit 1 the other team's first fighter (slot 2),
  * unit 2 Player 1's partner (slot 1), unit 3 the other team's second (slot 3). */
 extern "C" int jsp_tr_unit_of_slot(int slot) { return slot == 0 ? 0 : slot == 2 ? 1 : slot == 1 ? 2 : 3; }
@@ -4964,6 +5060,7 @@ extern "C" void jsp_register_game_overrides(void)
       if (tr && tr[0] == '1') g_training_test = true; }
     { const char* fb = std::getenv("TRAINING_MODE");   /* TRAINING_MODE=0: no Free Battle box */
       if (fb && fb[0] == '0') g_free_battle_box = false; }
+    if (jsp_ghost_rec_install) jsp_ghost_rec_install();   /* JSP_GHOST_RECORD=1 sets g_ghost_rec_on; off: nothing */
     g_ppu_icall_hook = training_icall;
     g_rsx_copy_rects = training_copy_rects;
     g_rsx_stamp = stage_lock_stamp;

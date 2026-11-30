@@ -34,6 +34,12 @@ game decides it (Off, Delay over re-psn, Rollback direct or over re-psn with hos
 join address and online name only as "set" / "not set"; whether the rollback status badge JSP_ROLLBACK_BADGE is on) and, per launch, what the game's
 [net] lines say (rollback started, refused and why, path, session synchronized, rollback and desync counts, the badge and the last status line: path,
 input delay, last and largest rollback, the key lines), read before the size cap cuts anything.
+Ghost recordings (ENHANCEMENT, the ghost CPU: only present when the tester turned on JSP_GHOST_RECORD=1): the recorder's fight CSVs in
+game\\run\\ghost_rec go in under ghost_rec/, newest first, while their compressed size stays under GHOST_ZIP_CAP (a budget of its own, outside
+CAP_BYTES, so the logs keep their room); ghost_rec/MANIFEST.txt lists each file (rows, bytes, the build id, the fight's slots: character /
+driver / team), what was skipped and why, and the JSP_GHOST_* lines of the settings files (a path as its file name only). A recording holds
+pad values, positions, health and action ids: every line is checked to be one of the recorder's own lines (its '#' header keys, the column
+line, rows of numbers), and a file with any other line is left out whole, so no name or address can ride along. facts.txt gives the count.
 What never goes in: the EBOOT, disc files, saves (hdd0, .sav), lift output (.c/.h), shader caches, binaries, environment dumps.
 A total cap (CAP_BYTES, uncompressed) applies: over it, the oldest lines of the largest logs go first and facts.txt says what was cut
 (the netcode summary and key [net] lines in facts.txt are made before the cut, so they survive it).
@@ -60,21 +66,29 @@ CAP_BYTES = 20 * 1000 * 1000
 TEXT_KINDS = {".log", ".txt", ".ini", ".cmd"}
 # Same list as assemble_payload.FORBIDDEN (the kinds the game ships); repeated because the payload has no assemble_payload.py.
 # .sav: saves. They are never read, whatever folder they are in.
-DENIED_KINDS = {".elf", ".bin", ".sfo", ".psarc", ".edat", ".self", ".sprx", ".sav"}
+DENIED_KINDS = {".elf", ".bin", ".sfo", ".psarc", ".edat", ".self", ".sprx", ".sav", ".key"}   # .key: the ghost account / device keys (private)
 DENIED_DIRS = {"hdd0", "dev_hdd0", "dev_flash", "savedata", "shadercache", "shader_cache", "shaders"}
+GHOST_KEY_DIR = "ghost"   # the player's ghost key folder (%APPDATA%\JSP Fan Revival\ghost: account.key, device keys; ghostnet identity.py): never read
 # ENHANCEMENT (online menus, Recent opponents: installer/port/jsp/jsp_online_recent.h): other players' online names, kept on this PC only. Never read.
 DENIED_NAMES = {"recent_opponents.txt": "other players' online names (Recent opponents), never collected"}
 SETTINGS_NAMES = ("play_settings.txt", "settings_here.txt")
 REPORTS_KEPT = 10   # newest match reports taken from game\run\reports
+GHOST_ZIP_CAP = 16 * 1000 * 1000   # compressed bytes of ghost recordings per bundle (about 60 three-minute fights)
+GHOST_HEAD_KEYS = {"jsp", "build", "date", "stage", "time_limit", "local_slot", "slots", "keyconfig", "player", "online", "side"}   # the recorder's '#' lines (jsp_ghost_rec.h header())
+GHOST_SETTING_PATHS = {"JSP_GHOST_PLAY", "JSP_GHOST_HOUSE", "JSP_GHOST_FEED"}   # values that are paths: only the file name goes in
 NOTE = "[support_bundle: the oldest {n} lines ({b} bytes) of this file were cut to keep the bundle under {cap} MB]\n"
 
 
 def denied(rel):
     """Why a path is never read ('' when it may be): game data kinds, saves, game-data folders, an EBOOT by name."""
     parts = [p.lower() for p in pathlib.PurePosixPath(rel.replace("\\", "/")).parts]
+    if GHOST_KEY_DIR in parts[:-1] or (parts and parts[-1] == GHOST_KEY_DIR):
+        return "the ghost key folder (private keys), never collected"
     if any(p in DENIED_DIRS for p in parts[:-1]):
         return "game data or saves folder"
     name = parts[-1]
+    if pathlib.PurePosixPath(name).suffix == ".key":
+        return "a key file (private), never collected"
     if pathlib.PurePosixPath(name).suffix in DENIED_KINDS:
         return "game data or save kind"
     if name.startswith("eboot"):
@@ -105,7 +119,7 @@ def collect(app, appdata=None, temp=None):
         for d, dirs, files in os.walk(top):
             if not sub:
                 dirs[:] = []                                    # the install folder itself: top level only
-            dirs[:] = [x for x in dirs if x.lower() not in DENIED_DIRS and x != "__pycache__"]
+            dirs[:] = [x for x in dirs if x.lower() not in DENIED_DIRS and x.lower() != GHOST_KEY_DIR and x != "__pycache__"]
             for f in files:
                 p = pathlib.Path(d) / f
                 rel = p.relative_to(app).as_posix()
@@ -152,6 +166,109 @@ def collect(app, appdata=None, temp=None):
                 if keep == 2:
                     break
     return entries, refused, not_text
+
+
+_GHOST_ROW = re.compile(rb"^[0-9][0-9.,-]*\r?$")
+_GHOST_COLS = re.compile(rb"^tick,buttons,lx,ly,rx,ry,connected(,[a-z0-9_]+)*\r?$")
+
+
+def ghost_file_ok(data):
+    """(ok, rows, meta) for one recording: ok only when every line is the recorder's own (a '#' header key it writes, the column line,
+    a row of digits / '.' / ',' / '-'), so nothing else (a name, an address) can be in it."""
+    rows, meta = 0, {}
+    for line in data.split(b"\n"):
+        if not line.strip():
+            continue
+        if line.startswith(b"#"):
+            body = line[1:].strip().decode("ascii", "replace")
+            key = body.split(" ", 1)[0]
+            if key not in GHOST_HEAD_KEYS or not re.fullmatch(r"[A-Za-z0-9 _:/.,-]*", body):
+                return False, rows, meta
+            # format 2: a player tag (JSP_GHOST_NAME_P1 / _P2, the players agreed to share it) only in the recorder's exact form
+            if key == "player" and not re.fullmatch(r"player [0-3] [A-Za-z0-9_-]{1,31}", body):
+                return False, rows, meta
+            if key == "side" and body != "side opponent":   # an online recording of the peer side, exactly
+                return False, rows, meta
+            if key == "online" and body != "online 1":   # an online recording's marker (jsp_ghost_rec.h header), exactly
+                return False, rows, meta
+            if key in ("build", "date", "stage", "time_limit", "local_slot", "slots"):
+                meta[key] = body.split(" ", 1)[1].strip() if " " in body else ""
+        elif _GHOST_COLS.match(line):
+            continue
+        elif _GHOST_ROW.match(line):
+            rows += 1
+        else:
+            return False, rows, meta
+    return rows > 0, rows, meta
+
+
+def ghost_settings(app, appdata=None):
+    """the JSP_GHOST_* lines of the settings files ("file: KEY=value"), a path value as its file name only"""
+    out = []
+    files = [pathlib.Path(app) / n for n in SETTINGS_NAMES]
+    if appdata:
+        files += [pathlib.Path(appdata) / APPDIR / n for n in SETTINGS_NAMES]
+    for f in files:
+        if not f.is_file():
+            continue
+        try:
+            text = f.read_text("utf-8", "replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            m = re.match(r"\s*(JSP_GHOST_[A-Z_]+)\s*=(.*)$", line)
+            if not m:
+                continue
+            k, v = m.group(1), m.group(2).strip()
+            if k in GHOST_SETTING_PATHS and v:
+                v = re.split(r"[\\/]", v)[-1]
+            v = re.sub(r"[^A-Za-z0-9 _.,:-]", "_", v)[:80]
+            where = "appdata" if appdata and str(f).startswith(str(pathlib.Path(appdata))) else "install"
+            out.append(f"{where}/{f.name}: {k}={v}")
+    return out
+
+
+def ghost_collect(app, appdata=None, cap=GHOST_ZIP_CAP):
+    """-> (files {zip name: bytes}, MANIFEST.txt text or None, summary line). Nothing when the folder is missing or holds no .csv."""
+    import zlib
+    d = pathlib.Path(app) / "game" / "run" / "ghost_rec"
+    recs = [p for p in d.glob("*.csv") if p.is_file() and not p.is_symlink()] if d.is_dir() else []
+    if not recs:
+        return {}, None, ""
+    recs.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+    files, kept, skipped, used = {}, [], [], 0
+    for p in recs:
+        name = p.name if re.fullmatch(r"[0-9A-Za-z_.-]{1,80}\.csv", p.name) else None
+        if not name:
+            skipped.append(("(a file with an unexpected name)", "not a recorder file name"))
+            continue
+        try:
+            data = p.read_bytes()
+        except OSError:
+            skipped.append((name, "unreadable")); continue
+        ok, rows, meta = ghost_file_ok(data)
+        if not ok:
+            skipped.append((name, "not the recorder's format (left out whole)")); continue
+        zsize = len(zlib.compress(data, 6))
+        if used + zsize > cap:
+            skipped.append((name, f"over the ghost budget ({cap // 1000000} MB compressed); newer files came first")); continue
+        used += zsize
+        files["ghost_rec/" + name] = data
+        kept.append((name, rows, len(data), zsize, meta))
+    m = ["J-Stars Fan Revival ghost recordings (the ghost CPU's training data: the ghost builder reads these files)",
+         f"kept {len(kept)} of {len(recs)} recording(s), {sum(k[2] for k in kept)} bytes ({used} compressed), budget {cap} bytes compressed, newest first",
+         "", "file | rows | bytes | build | date | stage | time limit | local slot | slots char/driver/team"]
+    for name, rows, size, zs, meta in kept:
+        m.append(f"{name} | {rows} | {size} | {meta.get('build', '?')} | {meta.get('date', '?')} | {meta.get('stage', '?')} | {meta.get('time_limit', '?')} | "
+                 f"{meta.get('local_slot', '?')} | {meta.get('slots', '?').replace('char/ctl/team:', '').strip()}")
+    m += ["", "skipped: " + (str(len(skipped)) if skipped else "none")] + [f"  {n}: {w}" for n, w in skipped]
+    st = ghost_settings(app, appdata)
+    m += ["", "settings (JSP_GHOST_* lines; a path as its file name only): " + ("" if st else "none")] + [f"  {x}" for x in st]
+    m += ["", "Columns: tick, Player 1's pad (buttons, lx, ly, rx, ry, connected), fight timer, both teams' Victory gauges, then per fighter",
+          "slot 0-3: ok, x, y, z, yaw, hp, hpmax, hprec, st, stmax, act, mot; format 2 adds each fighter's action word (f0_aw..f3_aw),",
+          "the key config and player tags (installer/port/jsp/jsp_ghost_rec.h)."]
+    summary = f"ghost recordings: {len(kept)} file(s) in ghost_rec/" + (f", {len(skipped)} skipped (ghost_rec/MANIFEST.txt says why)" if skipped else "")
+    return files, "\n".join(m) + "\n", summary
 
 
 def read_raw(path):
@@ -993,7 +1110,7 @@ def cache_lines(app):
     return out or ["cache files (pipelines.bin, shader_cache.bin, pso_cache.bin): none found"]
 
 
-def facts(app, blobs, refused, not_text, cuts, names, net=None):
+def facts(app, blobs, refused, not_text, cuts, names, net=None, ghost=""):
     app = pathlib.Path(app)
     L = ["J-Stars Fan Revival support bundle", f"made: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}"]
     for n in ("VERSION.txt", "tree.txt"):
@@ -1041,6 +1158,8 @@ def facts(app, blobs, refused, not_text, cuts, names, net=None):
     L.append("shortened: " + ("; ".join(cuts) if cuts else "nothing"))
     L.append("refused (never read): " + ("; ".join(f"{n} ({w})" for n, w in refused[:40]) if refused else "nothing"))
     L.append(f"skipped as not text (binaries, lift output, caches): {not_text} files")
+    if ghost:
+        L.append(ghost)
     return head + firstrun.scrub("\n".join(N)) + net_scrub(firstrun.scrub("\n".join(L) + "\n"), net.get("secrets"))
 
 
@@ -1056,7 +1175,7 @@ def desktop():
     return str(d) if d.is_dir() else ""
 
 
-_FIXED_PARTS = {"game", "run", "logs", "build", "appdata", "setup-logs"}
+_FIXED_PARTS = {"game", "run", "logs", "build", "appdata", "setup-logs", "ghost_rec"}
 
 
 def zip_name(name, secrets=None):
@@ -1113,8 +1232,11 @@ def make(app, out=None, appdata=None, temp=None, cap=CAP_BYTES):
     net = {"mode": net_mode(ns), "logs": net_log_lines(net_logs or {}, secrets, shown), "secrets": secrets}   # before trim(): the summary sees every line
     net_logs = None
     cuts = trim(blobs, cap - 30000)                              # room for facts.txt
-    names = sorted(list(blobs) + ["facts.txt"])
-    f = facts(app, blobs, refused, not_text, cuts, names, net).encode("utf-8")
+    gfiles, gman, gsum = ghost_collect(app, appdata)              # the ghost recordings: a budget of their own (GHOST_ZIP_CAP)
+    if gman is not None:
+        gfiles["ghost_rec/MANIFEST.txt"] = gman.encode("utf-8")
+    names = sorted(list(blobs) + ["facts.txt"] + list(gfiles))
+    f = facts(app, blobs, refused, not_text, cuts, names, net, gsum).encode("utf-8")
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     zip_file = bundle_name(app, stamp)
     for d in ([pathlib.Path(out)] if out else [pathlib.Path(x) for x in (desktop(),) if x] + [app]):
@@ -1124,7 +1246,9 @@ def make(app, out=None, appdata=None, temp=None, cap=CAP_BYTES):
             with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
                 z.writestr("facts.txt", f)
                 for n in names:
-                    if n != "facts.txt":
+                    if n in gfiles:
+                        z.writestr(n, gfiles[n])
+                    elif n != "facts.txt":
                         z.writestr(n, blobs[n])
             return zp
         except OSError as e:
@@ -1147,6 +1271,8 @@ def main(argv=None):
     else:
         print(f"Support bundle written: {firstrun.scrub(str(zp))}")
         print("Attach this one file to your issue. It holds logs and settings only, with your user name removed.")
+        if any((pathlib.Path(a.root) / "game" / "run" / "ghost_rec").glob("*.csv")):
+            print("It also holds your ghost recordings (game\\run\\ghost_rec: fight data for the ghost CPU, no names, no addresses).")
     return 0
 
 

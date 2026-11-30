@@ -246,6 +246,9 @@ add_executable(${PROJECT_NAME}
     feat_arcade_coop.cpp  # ENHANCEMENT: Arcade for 2 Players (1 Player / 2 Players window; Player 2 plays the partner in split screen); ARC_COOP=0 off
     feat_model_preview.cpp  # ENHANCEMENT: the Model Viewer in place of the grid on the 1 Player Character Select (Gallery's viewer); MODEL_PREVIEW=0 off
     feat_3v3.cpp  # ENHANCEMENT: 3v3 Free Battle, on by default with the two-page menu (SIX=0 or MENU_PAGES=0 off); the team size window, 3v3 Character Select, six fighters in the fight
+    jsp_ghost_rec.cpp  # ENHANCEMENT: the ghost CPU recorder (Phase 0), off by default (JSP_GHOST_RECORD=1): offline fights to run/ghost_rec/*.csv, read only
+    jsp_ghost.cpp      # ENHANCEMENT: the ghost CPU driver (Phase 1), off by default (JSP_GHOST_PLAY=<file.jghost>): a ghost plays a CPU slot in offline fights
+    feat_ghost_training.cpp  # ENHANCEMENT: Ghost Training GT0, offline only: the Training menu's Ghost category, the COM-row Ghost, a ghost match = a standard match
     # ENHANCEMENT, EXPERIMENTAL rollback netcode: every file below does nothing unless JSP_ROLLBACK=1 (docs/ROLLBACK.md)
     jsp_rollback.cpp   # the entry points main.cpp and stubs.cpp call; each returns at once without JSP_ROLLBACK=1
     jsp_sound_preload.cpp # FIX: the sound archive held in RAM in a rollback session (jsp_net_game_install; JSP_SOUND_PRELOAD_MB, 0 off)

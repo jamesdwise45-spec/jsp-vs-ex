@@ -69,6 +69,11 @@ posix   | installer/tools/online_roomdata_test.sh
 # toolkit patch 7943 (the room tag in the external data, the port's own room list, on_search's 32-byte entry bound): the real sceNpMatching2.c, psnr stubbed
 posix   | installer/tools/np_room_tag_test.sh {toolkit} {scratch}
 posix   | installer/tools/native_fight_test.sh
+posix   | installer/tools/ghost_rec_test.sh
+all     | installer/tools/ghost_build_test.py
+posix   | installer/tools/ghost_core_test.sh
+posix   | installer/tools/ghost_gt_test.sh
+posix   | installer/tools/train_skin_test.sh
 posix   | installer/tools/fight_setup_rule_test.sh
 posix   | installer/tools/stall_rule_test.sh
 posix   | installer/tools/sharepad_wd_test.sh
@@ -156,6 +161,10 @@ exclude | installer/tools/online_recent_test.cpp | compiled and run by online_re
 exclude | installer/tools/online_roomdata_test.cpp | compiled and run by online_roomdata_test.sh
 exclude | installer/tools/np_room_tag_test.c | compiled and run by np_room_tag_test.sh
 exclude | installer/tools/native_fight_test.cpp | compiled and run by native_fight_test.sh
+exclude | installer/tools/ghost_rec_test.cpp | compiled and run by ghost_rec_test.sh
+exclude | installer/tools/ghost_core_test.cpp | compiled and run by ghost_core_test.sh
+exclude | installer/tools/ghost_gt_test.cpp | compiled and run by ghost_gt_test.sh
+exclude | installer/tools/train_skin_test.cpp | compiled and run by train_skin_test.sh
 exclude | installer/tools/fight_setup_rule_test.cpp | compiled and run by fight_setup_rule_test.sh
 exclude | installer/tools/stall_rule_test.cpp | compiled and run by stall_rule_test.sh
 exclude | installer/tools/sharepad_wd_test.cpp | compiled and run by sharepad_wd_test.sh

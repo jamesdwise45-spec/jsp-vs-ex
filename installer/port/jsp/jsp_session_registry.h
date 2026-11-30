@@ -172,10 +172,14 @@ inline constexpr DebugSwitch kDebugSwitches[] = {
     { "TRAINING", Trigger::NonZero }, { "TRAINING_MODE", Trigger::StartsWithZero }, { "TRAINING_TEST", Trigger::NonEmpty },
     { "TRAINING_TEST_LOW", Trigger::NonEmpty }, { "TRAINING_NODUMMY", Trigger::NonEmpty }, { "TRAINING_NOLOCK", Trigger::NonEmpty },
     { "TRAINING_DUMMY_TEST", Trigger::NonEmpty },
+    { "JSP_GHOST_PLAY", Trigger::NonEmpty }, { "JSP_GHOST_FEED", Trigger::NonEmpty },   // jsp_ghost.cpp / jsp_ghost_rec.cpp: a ghost or a test feed drives a pad (offline only)
     { "TRAIN_CPU", Trigger::NonZero }, { "TRAIN_NOCOOL", Trigger::NonZero }, { "TRAIN_BURST", Trigger::NonZero },   // feat_training_opts.cpp: a Training state set from the start (the file itself does nothing in a session: jsp_tr_session)
     // int/test16 LANE ANCHORS (debug switches; see INT16.md): add lines only directly under your own anchor. ghost-p1 keeps
     // JSP_GHOST_PLAY / JSP_GHOST_FEED after TRAINING_DUMMY_TEST.
     // anchor ghost-p1
+    { "JSP_GT_TEST_LOWHP", Trigger::NonZero },   // feat_ghost_training.cpp (gt0, test only): holds fighters' health low in a ghost match
+    { "JSP_GT_TEST_TIME", Trigger::NonEmpty },   // feat_ghost_training.cpp (gt0, test only): a ghost match's time limit other than 300 s
+    { "JSP_GHOST_SLOT", Trigger::NotEqual, "2" },   // jsp_ghost_core.h (ghost P1 test layout): the ghost drives Player 1's port
     // anchor gt-native-ui
     // anchor hdtex 7990-7999
     { "TEX_DUMP", Trigger::NonZero },   // toolkit 7995 (hdtex P1, dev-only): texture dump

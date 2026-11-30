@@ -129,6 +129,13 @@ static void test_model()
     CHECK(m3.size() == m.size() + 1 && m3[1].name == "Ghost" && m3[1].opts.size() == 3 && m3[1].game_row == 0);
     CHECK(m3[1].opts[0].kind == K_GHOST && m3[1].opts[2].id == V_GHOST0 + 2 && m3[1].opts[1].label == "Level" && m3[1].opts[2].label == "Ghost");
     CHECK(m3[1].opts[0].help == "Which ghost." && m3[1].opts[1].help.empty());
+    // GT0: a ghost match is a standard match: ghost rows in three categories, no practice settings, the game's Restart (row 3) is back
+    Flags gm = f; gm.ghost_rows = 5; gm.ghost_match = true; gm.ghost_cat = { 0, 0, 1, 1, 2 }; gm.ghost_cat_names = { "Ghost", "What would they do?", "This Match" };
+    const std::vector<Cat> m4 = build_model(gm);
+    CHECK(names(m4) == std::vector<std::string>({ "Ghost", "What would they do?", "This Match", "Camera / HUD", "Skill table", "Restart", "Re-select character(s)", "Return to main menu" }));
+    CHECK(m4[0].opts.size() == 2 && m4[1].opts.size() == 2 && m4[2].opts.size() == 1 && m4[2].opts[0].id == V_GHOST0 + 4);
+    CHECK(m4[3].opts.size() == 1 && m4[3].opts[0].id == V_HIDEHUD && m4[5].game_row == 3);
+    for (const Cat& c : m4) for (const Opt& o : c.opts) CHECK(o.id != V_STAMINA && o.id != V_BURST && o.id != V_COOLDOWN && o.id != V_FREECAM && o.id != V_STARS && o.kind != K_ACTION);
     // the game's own names when the set has them
     jpart::Art a = art(); Set S = set(a); S.words["PAU_003"] = "Tabla";
     CHECK(build_model(f, &S)[4].name == "Tabla");

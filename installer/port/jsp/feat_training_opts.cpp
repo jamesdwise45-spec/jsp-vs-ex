@@ -64,6 +64,7 @@
 #if JSP_US_CODE
 #include "jsp_overlay_api.h"
 
+extern "C" __attribute__((weak)) int jsp_gt_match(void);   // feat_ghost_training.cpp: 1 = this fight is a ghost match
 extern "C" int jsp_tr_active(void);     // jsp_game.cpp: plain Training (not Turn-based)
 extern "C" int jsp_tr_fight(void);      // a fight's health bars are up
 extern "C" int jsp_tr_paused(void);     // the pause menu is open
@@ -465,6 +466,12 @@ void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 {
     (void)lx; (void)ly;
     if (!enabled() || port > 1) return;
+    /* GT0 (feat_ghost_training.cpp): a ghost match is a standard match: no position keys, no key line, no dummy drivers, no intro skip;
+     * feat_ghost_training.cpp sets the CPU Level the fallback plays at (the think step below still applies it) */
+    if (jsp_gt_match && jsp_gt_match()) {
+        if (port == 0 && (g_hint_up || g_toast_until)) { g_hint_up = false; g_toast_until = 0; layer_close(); }
+        return;
+    }
     if (jsp_tr_session() || !jsp_tr_active() || scene() < 0xBu) {   /* also: an online session or a re-run tick (see train_opt_icall) */
         if (port == 0) { if (g_nspot || g_ndpad) forget(); g_p1_moved = false; g_fight_scene_ms = 0; g_hud_ms = 0;
             if (g_hint_up || g_toast_until) { g_hint_up = false; g_toast_until = 0; layer_close(); }   /* the fight is over: the key line goes */
