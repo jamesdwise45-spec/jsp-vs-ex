@@ -272,6 +272,18 @@ std::string run_dir()   // the folder of the game's run files (the exe's folder 
 #endif
 }
 
+// a path's file name (the logs reach support bundles: no folders, so no user names)
+std::string base_of(const std::string& p) { const size_t k = p.find_last_of("\\/"); return k == std::string::npos ? p : p.substr(k + 1); }
+// <name>.csv.part -> <name>.csv (replacing an old one of that name)
+bool finish_part(const std::string& part, const std::string& final_path)
+{
+#ifdef _WIN32
+    return MoveFileExA(part.c_str(), final_path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(part.c_str(), final_path.c_str()) == 0;
+#endif
+}
+
 void load_feed()   // TEST: JSP_GHOST_FEED=<csv> (feed format: tick,buttons,lx,ly,rx,ry,connected), one row per recorded tick
 {
     g_feed.clear(); g_feed_i = 0; g_feed_said = false;
@@ -288,7 +300,7 @@ void load_feed()   // TEST: JSP_GHOST_FEED=<csv> (feed format: tick,buttons,lx,l
         }
         std::fclose(fi);
     }
-    std::printf("[ghost] TEST feed: %zu rows from %s drive Player 1 in this recorded fight\n", g_feed.size(), fp); std::fflush(stdout);
+    std::printf("[ghost] TEST feed: %zu rows from %s drive Player 1 in this recorded fight\n", g_feed.size(), base_of(fp).c_str()); std::fflush(stdout);
 }
 
 bool g_write_err = false;   // a write, flush or close of this recording failed (a full disk): the file is deleted, never kept cut off
@@ -299,9 +311,11 @@ void close_file(const char* why)
     jgr::flush(g_f, &g_write_err);
     if (std::fclose(g_f) != 0) g_write_err = true;
     g_f = nullptr;
-    if (g_write_err) { std::remove(g_path.c_str()); std::printf("[ghost] recording INCOMPLETE (a write failed, disk full?) and deleted (%s) at tick %u: %s\n", why, g_tick, g_path.c_str()); }
-    else if (g_dropped) { std::remove(g_path.c_str()); std::printf("[ghost] recording dropped (%s): %s\n", why, g_path.c_str()); }
-    else std::printf("[ghost] recording closed (%s): %u ticks, %s\n", why, g_tick, g_path.c_str());
+    const std::string part = g_path + ".part";   // written as <name>.csv.part, renamed to <name>.csv only once complete
+    if (g_write_err) { std::remove(part.c_str()); std::printf("[ghost] recording INCOMPLETE (a write failed, disk full?) and deleted (%s) at tick %u: %s\n", why, g_tick, base_of(g_path).c_str()); }
+    else if (g_dropped) { std::remove(part.c_str()); std::printf("[ghost] recording dropped (%s): %s\n", why, base_of(g_path).c_str()); }
+    else if (!finish_part(part, g_path)) std::printf("[ghost] recording kept as %s (the rename failed)\n", base_of(part).c_str());
+    else std::printf("[ghost] recording closed (%s): %u ticks, %s\n", why, g_tick, base_of(g_path).c_str());
     std::fflush(stdout);
 }
 
@@ -344,14 +358,14 @@ void open_file()
     g_path = dir + "\\" + jgr::file_name(m);
     g_write_err = false;
     if (!disk_has_room(dir)) { std::printf("[ghost] under %u MB free on the recordings' drive: no recording of this fight\n", (unsigned)jgr::kMinFreeMB); std::fflush(stdout); return; }
-    g_f = std::fopen(g_path.c_str(), "wb");
-    if (!g_f) { std::printf("[ghost] cannot write %s: no recording\n", g_path.c_str()); std::fflush(stdout); return; }
+    g_f = std::fopen((g_path + ".part").c_str(), "wb");
+    if (!g_f) { std::printf("[ghost] cannot write %s: no recording\n", base_of(g_path).c_str()); std::fflush(stdout); return; }
     static char buf[1 << 16];
     std::setvbuf(g_f, buf, _IOFBF, sizeof buf);
     const std::string h = jgr::header(m);
     jgr::put(g_f, h.data(), h.size(), &g_write_err);
     g_dropped = false;
-    std::printf("[ghost] recording %s\n", g_path.c_str()); std::fflush(stdout);
+    std::printf("[ghost] recording %s\n", base_of(g_path).c_str()); std::fflush(stdout);
     load_feed();
 }
 
@@ -370,7 +384,7 @@ extern "C" void jsp_ghost_rec_install(void)
     if (!on && !ghost) return;
     g_rec_write = on;
     g_ghost_rec_on = 1;
-    if (on) { std::printf("[ghost] recorder on (JSP_GHOST_RECORD=1): offline fights go to %s\\ghost_rec\n", run_dir().c_str()); std::fflush(stdout); }
+    if (on) { std::printf("[ghost] recorder on (JSP_GHOST_RECORD=1): offline fights go to run\\ghost_rec\n"); std::fflush(stdout); }
 }
 
 extern "C" uint32_t jsp_ghost_mode_vt(void) { return mode_vt(); }
@@ -433,7 +447,7 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
 // ---- ENHANCEMENT (opt-in, off by default): ONLINE recording of CONFIRMED rollback ticks --------------------------------------------------------------
 // On only with JSP_GHOST_RECORD=1 AND JSP_GHOST_RECORD_ONLINE=1 (local settings: neither is a debug switch, so the rollback handshake is unchanged).
 // jsp_net_game.cpp calls, all on the main thread at the session's boundary, each behind one session flag of its own (off: nothing is called):
-//   jsp_ghost_net_begin    at the session start: this PC's GekkoNet slot, the player count, the 2-player peer's online name
+//   jsp_ghost_net_begin    at the session start: this PC's GekkoNet slot, the player count, the peer name argument (unused: always nullptr, review P1)
 //   jsp_ghost_net_input    every Advance event (the inputs of every slot, predicted or confirmed: the last delivery of a frame wins)
 //   jsp_ghost_net_save     every save (commit or hash_only): the guest memory holds that tick's state. Its row is READ here (guest reads only) and held
 //                          in jgr::NetPending until GekkoNet's final frame passes it; only then does it go to the writer thread
@@ -441,7 +455,7 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
 //   jsp_ghost_net_end      the session's end: the rows never confirmed are discarded, the files are closed
 // Nothing here writes guest memory, and nothing is part of the synced state (no setting is sent, nothing feeds the checksum). The writer thread only
 // formats rows and writes files. Files: run/ghost_rec/<date>_<chars>_net.csv from this PC's side and, with 2 players, <date>_<chars>_opp.csv from the
-// peer's side (local_slot = the peer's fighter, its pad = the peer's confirmed input, tagged with the peer's online name: "Opponent side online").
+// peer's side (local_slot = the peer's fighter, its pad = the peer's confirmed input, tagged "opponent", never the peer's name: "Opponent side online").
 #include <condition_variable>
 #include <deque>
 #include <thread>
@@ -455,8 +469,10 @@ jgr::NetPending g_pend;         // main thread
 bool g_fight_seen = false;
 uint64_t g_saves = 0, g_rows = 0;
 
-std::mutex g_qmu; std::condition_variable g_qcv; std::deque<Item> g_q; bool g_th_on = false;
-int g_local = -1, g_players = 0; std::string g_names[jgr::kFighters];   // under g_qmu
+// the writer thread is detached and may still run while the process exits: what it shares is allocated once and never destroyed
+std::mutex& g_qmu = *new std::mutex; std::condition_variable& g_qcv = *new std::condition_variable; std::deque<Item>& g_q = *new std::deque<Item>;
+bool g_th_on = false;
+int g_local = -1, g_players = 0; std::string* const g_names = new std::string[jgr::kFighters];   // under g_qmu
 constexpr size_t kQueueMax = 20000;   // about 11 minutes of rows the writer has not taken: past that rows are lost and the file is deleted as incomplete
 bool g_q_over = false;                // under g_qmu
 
@@ -468,8 +484,10 @@ void w_close(Side& s, bool incomplete, uint32_t ticks)
     jgr::flush(s.f, &s.err);
     if (std::fclose(s.f) != 0) s.err = true;
     s.f = nullptr;
-    if (s.err || incomplete) { std::remove(s.path.c_str()); std::printf("[ghost] online recording %s and deleted: %s\n", s.err ? "INCOMPLETE (a write failed)" : "incomplete (rows lost)", s.path.c_str()); }
-    else std::printf("[ghost] online recording closed: %u confirmed ticks, %s\n", ticks, s.path.c_str());
+    const std::string part = s.path + ".part";
+    if (!s.err && !incomplete && !finish_part(part, s.path)) { std::printf("[ghost] online recording kept as %s (the rename failed)\n", base_of(part).c_str()); std::fflush(stdout); return; }
+    if (s.err || incomplete) { std::remove(part.c_str()); std::printf("[ghost] online recording %s and deleted: %s\n", s.err ? "INCOMPLETE (a write failed)" : "incomplete (rows lost)", base_of(s.path).c_str()); }
+    else std::printf("[ghost] online recording closed: %u confirmed ticks, %s\n", ticks, base_of(s.path).c_str());
     std::fflush(stdout);
 }
 
@@ -508,11 +526,11 @@ void w_open(Side sides[2], const jgr::NetRow& nr, int local, int players, const 
         std::string fn = jgr::file_name(mi);
         fn = fn.substr(0, fn.size() - 4) + (i ? "_opp.csv" : "_net.csv");
         s.path = dir + "\\" + fn;
-        s.f = std::fopen(s.path.c_str(), "wb");
-        if (!s.f) { std::printf("[ghost] cannot write %s: no online recording of this side\n", s.path.c_str()); std::fflush(stdout); continue; }
+        s.f = std::fopen((s.path + ".part").c_str(), "wb");
+        if (!s.f) { std::printf("[ghost] cannot write %s: no online recording of this side\n", base_of(s.path).c_str()); std::fflush(stdout); continue; }
         const std::string h = jgr::header(mi);
         jgr::put(s.f, h.data(), h.size(), &s.err);
-        std::printf("[ghost] online recording (confirmed ticks only) %s\n", s.path.c_str()); std::fflush(stdout);
+        std::printf("[ghost] online recording (confirmed ticks only) %s\n", base_of(s.path).c_str()); std::fflush(stdout);
     }
 }
 
@@ -563,13 +581,10 @@ void push(Item&& it)
 // 1 = online recording is switched on (both keys, and the recorder installed), for jsp_net_game.cpp's session flag. Read once.
 extern "C" int jsp_ghost_net_on(void)
 {
-    static const int v = [] {
-        char a[8] = {}, b[8] = {};
-        const bool rec = jgr::key_on(jsp_setting_get(jgr::kKey, a, sizeof a) ? a : nullptr);
-        const bool onl = jgr::key_on(jsp_setting_get(jgr::kOnlineKey, b, sizeof b) ? b : nullptr);
-        return (jgr::net_gate(rec, onl) && g_ghost_rec_on && g_rec_write) ? 1 : 0;
-    }();
-    return v;
+    // review P2: asked at every session start, with the settings as they are now (the Record rows can change during a run)
+    char a[8] = {}, b[8] = {};
+    const bool rec = jsp_setting_get(jgr::kKey, a, sizeof a) != 0, onl = jsp_setting_get(jgr::kOnlineKey, b, sizeof b) != 0;
+    return jgr::net_enabled(rec ? a : nullptr, onl ? b : nullptr, g_ghost_rec_on != 0) ? 1 : 0;
 }
 
 extern "C" void jsp_ghost_net_begin(int local_gekko_slot, int players, const char* peer_name)
@@ -583,12 +598,13 @@ extern "C" void jsp_ghost_net_begin(int local_gekko_slot, int players, const cha
     {
         std::lock_guard<std::mutex> lk(g_qmu);
         g_local = local_gekko_slot; g_players = players;
-        for (auto& n : g_names) n.clear();
+        for (int i = 0; i < jgr::kFighters; ++i) g_names[i].clear();
         char nm[64] = {};
         if (local_gekko_slot >= 0 && local_gekko_slot < jgr::kFighters && jsp_setting_get("JSP_GHOST_NAME_P1", nm, sizeof nm))
             g_names[jgr::slot_of_unit((uint32_t)local_gekko_slot)] = jgr::clean_name(nm);
-        if (players == 2 && (local_gekko_slot == 0 || local_gekko_slot == 1) && peer_name && *peer_name)
-            g_names[jgr::slot_of_unit((uint32_t)(1 - local_gekko_slot))] = jgr::clean_name(peer_name);
+        if (players == 2 && (local_gekko_slot == 0 || local_gekko_slot == 1))   // privacy (review P1): never the peer's name, a fixed tag
+            g_names[jgr::slot_of_unit((uint32_t)(1 - local_gekko_slot))] = jgr::kPeerTag;
+        (void)peer_name;
     }
     g_active = true;
     std::printf("[ghost] online recorder armed: slot %d of %d players, confirmed ticks only, %s\n", local_gekko_slot, players, players == 2 ? "both sides" : "this PC's side");

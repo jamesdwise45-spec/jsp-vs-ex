@@ -2533,8 +2533,7 @@ void start_session(ppu_context* c)
     g.fight_seen = false; g.hud_mark = 0;
     g_ghost_net = !g.bench && jsp_ghost_net_on && jsp_ghost_net_on();   // ENHANCEMENT (ghost, online): JSP_GHOST_RECORD=1 + JSP_GHOST_RECORD_ONLINE=1, read only
     if (g_ghost_net) {
-        std::string pn; { std::lock_guard<std::mutex> lk(g.pump.mutex()); if (g.rrz) pn = g.rrz->peer_name(); }
-        jsp_ghost_net_begin((int)g.plan.local_first, (int)g.plan.total_players, pn.c_str());
+        jsp_ghost_net_begin((int)g.plan.local_first, (int)g.plan.total_players, nullptr);   // review P1: the peer's name is never passed
     }
     g.stall_told = false;   // FIX (review of the upstream merge): the stall's handshake Cancel, per match
     g_ko_track = 1;   // ENHANCEMENT (online match end): the KO counters are found even with the default KO count (jsp_fight_ko_winner, GameGlue::confirmed)
