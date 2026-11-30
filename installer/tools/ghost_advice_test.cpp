@@ -369,7 +369,7 @@ static void check_wording(const jga::Result& r)
         CHECK(count_pct(a.why) >= 2 || has(a.why, "a minute"));
         CHECK(!a.action_word.empty());
         for (const char* w : banned) { CHECK(!lower_has(a.headline, w)); CHECK(!lower_has(a.why, w)); CHECK(!lower_has(a.action_word, w)); }
-        if (a.headline.size() > 90 || count_pct(a.headline) < 2) std::printf("  wording: %s\n", a.headline.c_str());
+        if (a.headline.size() > 90 || (count_pct(a.headline) < 2 && !has(a.headline, " a minute"))) std::printf("  wording: %s\n", a.headline.c_str());
     }
     for (const jga::Waiting& w : r.waiting) { CHECK(w.text.rfind("Not enough", 0) == 0 && w.text.size() <= 90 && ascii(w.text)); }
     check_no_record(r);
@@ -389,10 +389,7 @@ static bool shows_record(std::string s)
     }
     for (const char* b : { "won ", "lost " }) for (size_t k = s.find(b); k != std::string::npos; k = s.find(b, k + 1)) {
         const size_t d = k + std::strlen(b);
-        if (d < s.size() && s[d] >= '0' && s[d] <= '9') {   // "won 3": a count, unless it is a share of exchanges ("lost 89 % of exchanges")
-            size_t e = d; while (e < s.size() && s[e] >= '0' && s[e] <= '9') e++;
-            if (s.compare(e, 2, " %") != 0) return true;
-        }
+        if (d < s.size() && s[d] >= '0' && s[d] <= '9') return true;   // "won 3", "lost 62 %": lost / won never next to a number
     }
     return false;
 }
@@ -486,7 +483,7 @@ static void test_advice(const jgh::Ghost& synth)
         // the scan itself: it catches every form of a record and lets exchange shares through
         CHECK(shows_record("3 wins") && shows_record("You won 4 of 6") && shows_record("Win rate 50 %") && shows_record("2 - 1 then 3-2") == true && shows_record("a 4 match streak"));
         CHECK(shows_record("5 lost, 7 won") && shows_record("Record: 3-1"));
-        CHECK(!shows_record("you lost 89 % of exchanges at mid range") && !shows_record("70 % in matches you won") && !shows_record("about 5 more"));
+        CHECK(shows_record("you lost 89 % of exchanges at mid range") && !shows_record("Against Goku: hit first in 60 % of mid-range exchanges") && !shows_record("70 % in matches you won") && !shows_record("about 5 more"));
     }
     // punished more lately (Risk Safe rides along only when simple_only is off), punishing openings less, the damage spot
     {
@@ -552,8 +549,17 @@ static void test_advice(const jgh::Ghost& synth)
         for (int i = 0; i < 20; i++) { Spec s; s.opp = i % 2 ? 7 : 4; if (s.opp == 7) { s.runs[1] = 20; s.open[1] = 5; } g.add(line_of(s, 20261101 + i)); }
         const jga::Result q = jga::advise(g, 39, nullptr, {});
         const jga::Advice* a = find(q, 207);
-        CHECK(a && a->drill_opponent == 7 && a->drill_band == 1 && a->drill_goal == jga::kGoalWinExchange && has(a->headline, "Against Goku:") && has(a->action_word, "vs Goku"));
+        CHECK(a && a->drill_opponent == 7 && a->drill_band == 1 && a->drill_goal == jga::kGoalWinExchange && has(a->headline, "Against Goku: hit first in ") && has(a->headline, " of mid-range exchanges (10 matches)") && has(a->why, "you got hit first in") && has(a->action_word, "vs Goku"));
         CHECK(q.matchups.size() == 2 && q.matchups[0].opponent == 4 && q.matchups[1].matches == 10);
+        check_wording(q);
+    }
+    // the longest fighter name (28, Gintoki Sakata) with 3-digit numbers still fits 90 characters with both numbers and the sample size
+    {
+        jgs::StatsFile g;
+        for (int i = 0; i < 200; i++) { Spec s; s.opp = i % 2 ? 28 : 4; if (s.opp == 28) { s.runs[0] = 30; s.open[0] = 0; } g.add(line_of(s, 20260101 + i)); }
+        const jga::Result q = jga::advise(g, 39, nullptr, {});
+        const jga::Advice* a = find(q, 228);
+        CHECK(a && a->headline.rfind("vs Gintoki Sakata: hit first in 100 % of close-range exchanges (100 matches), others ", 0) == 0);
         check_wording(q);
     }
     // the trend: close guarding up (a praise line), repeats up (Variety is not Simple: shown only with simple_only off)
