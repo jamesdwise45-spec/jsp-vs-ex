@@ -124,6 +124,8 @@ extern "C" void jsp_train_art_start(void)
                 jpart::MenuA* m = new jpart::MenuA(jpart::load_menu_a(io, log));
                 s->menu = m;
                 s->faces = new jlface::Faces(jlface::build_all(*m, s->art ? &s->art->font : nullptr));
+                /* the faces hold their own letters: the source label pictures (about 6 MB) are not needed any more */
+                std::vector<jpart::LabelSrc>().swap(m->chrome_off); std::vector<jpart::LabelSrc>().swap(m->chrome_on); std::vector<jpart::LabelSrc>().swap(m->gold);
                 for (const jlface::Face* f : { &s->faces->off, &s->faces->on, &s->faces->gold }) for (const std::string& l : f->log) log.push_back("face: " + l);
                 log.push_back("Style A: frame " + std::string(m->frame_ok() ? "yes" : "no") + "; " + s->faces->summary());
             }
