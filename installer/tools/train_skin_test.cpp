@@ -115,6 +115,7 @@ static void test_model()
     CHECK(names(m) == want);
     CHECK(m[0].opts.size() == 2 && m[0].opts[0].kind == K_STARS && m[0].opts[1].kind == K_BEHAVIOR);
     CHECK(m[1].opts.size() == 3 && m[1].opts[1].id == V_COOLDOWN && m[1].opts[2].id == V_BURST);
+    CHECK(m[1].opts[1].label == "Infinite Support" && m[1].opts[1].kind == K_ONOFF);   // FIX (test15 report): On = no cooldown (was "Support Cooldown", Off = none)
     CHECK(m[2].opts.size() == 5 && m[2].opts[4].id == V_RESET_SAVED);
     CHECK(m[3].opts.size() == 3 && m[3].opts[1].id == V_GROUPCAM && m[3].opts[2].id == V_HIDEHUD);
     CHECK(m[4].game_row == 2 && m[5].game_row == 4 && m[6].game_row == 5 && m[4].opts.empty());

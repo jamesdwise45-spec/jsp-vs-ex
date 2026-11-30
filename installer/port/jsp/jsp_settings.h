@@ -129,6 +129,7 @@ static const LauncherOnly k_launcher_only[] = {
     { "BOOST_OFF_ON_EXIT", "CPU boost off again at exit", "the launcher sets and restores the power plan around the game" },
     { "CPU_BOOST", "CPU boost while playing", "the launcher changes the power plan before the game starts" },
     { "PIPE", "Two-thread drawing", "on by default; the drawing thread starts with the game, so choose it before starting (PIPE=0 with PIPE_SEEN=2 turns it off)" },
+    { "HD_TEXTURES", "HD textures", "the pack is checked against the disc when the game starts; HD_TEXTURES=0 turns it off (an in-game row comes later)" },
     { "(disc, EBOOT)", "Game disc folder, EBOOT, rebuild", "chosen at install; changing them needs a build of the port" },
     { "(Online tab)", "Preset list, Find on LAN", "list editing and a network scan; the Online page here edits the active choice" },
 };

@@ -93,6 +93,16 @@ inline bool leave_wait_applies(int n, jspf::Act a, jspg::Reason r)
 {
     return n > 2 && (a == jspf::Act::PeerFroze || a == jspf::Act::Froze || (a == jspf::Act::LeaveClose && r == jspg::R_PEER_LEFT));
 }
+// FIX (test15 field, report "leave match + rematch = delay netcode and 2 vs 2"): does this PC's own post-game Leave give the native room up
+// (g_nat.given_up: no rollback link is planned in it again)? With 3-4 players yes (the leave rule above: the others re-plan without it). With
+// 2 players NO: the leaver is still in the room until it presses Circle there, and the other player may have chosen Fight again. A given-up
+// room got no new link, so the host's 1 vs 1 start block (jsp1::pre_block) let go and the next fight in that room ran on the game's own delay
+// netcode as the room's 2 vs 2. Not giving it up, the room is paired again like on the other PC (Act::LeaveClose): the next fight there is
+// rollback with the 1 vs 1 agreement again, and once the leaver goes back to the lobby the room is left and the link closes.
+inline bool leave_gives_room_up(int n, jspf::Act a) { return a == jspf::Act::LeaveGiveUp && n > 2; }
+// FIX (review P2-S3): the fresh link tries for that room are for this PC's own 2-player Leave only. Another player's leave, a lost link or a
+// freeze (here or there) close the link as before (tries untouched): the rematch fix does not widen what a freeze does.
+inline bool leave_pairs_again(int n, jspf::Act a) { return a == jspf::Act::LeaveGiveUp && n <= 2; }
 struct LeaveWait { uint64_t room = 0; int players = 0; uint64_t until = 0; };
 inline LeaveWait leave_wait(uint64_t room, int players, uint64_t now) { LeaveWait w; w.room = room; w.players = players; w.until = now + kLeaveWaitMs; return w; }
 enum class Gate : uint8_t { None = 0, Hold, Release };

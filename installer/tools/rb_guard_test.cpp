@@ -1,6 +1,6 @@
 // Host test of installer/port/jsp/jsp_rb_guard.h (FIX test13, the rollback guards of jsp_net_game.cpp): the NULL-call loop counter (once per boundary epoch, per
 // thread, reset by a new epoch), the desync-first order of one batch of session events, the reasons a helper-thread register write-back is skipped, and the loader
-// boundary wait's off switch after timeouts in a row. Run: installer/tools/rb_guard_test.sh
+// boundary wait's off switch after timeouts in a row, its per-iteration budget and stop, and the guard switch fold. Run: installer/tools/rb_guard_test.sh
 #include "../port/jsp/jsp_rb_guard.h"
 #include <cstdio>
 #include <string>
@@ -102,6 +102,10 @@ static void test_loader_gate()
 {
     using namespace jrg;
     CHECK(loader_idle(true, 2, kLoaderIdleLr) && !loader_idle(true, 0, kLoaderIdleLr) && !loader_idle(true, 2, 0x00538404u) && loader_idle(false, 0, 0));
+    // FIX (test16): the exact test: in its wait with a job posted is busy; an unreadable job word falls back to the old test; the bound is now 2 s
+    CHECK(loader_idle_exact(true, 1, kLoaderIdleLr, true, 0) && !loader_idle_exact(true, 1, kLoaderIdleLr, true, 1) && loader_idle_exact(true, 1, kLoaderIdleLr, false, 7));
+    CHECK(!loader_idle_exact(true, 1, 0x00538404u, true, 0) && !loader_idle_exact(true, 0, kLoaderIdleLr, true, 0) && loader_idle_exact(false, 0, 0, true, 5));
+    CHECK(kLoaderWaitMs >= 2000.0);
     LoaderGate g;
     CHECK(!g.result(false) && !g.result(false) && !g.off);
     CHECK(!g.result(true) && g.misses == 0);                   // an idle boundary resets the run of timeouts
@@ -112,6 +116,39 @@ static void test_loader_gate()
     std::printf("loader gate: ok\n");
 }
 
+// FIX (test16 review): one loader-wait budget per main-loop iteration, the stop on a failed session / closing window, and the switch fold
+static void test_loader_budget()
+{
+    using namespace jrg;
+    CHECK(loader_bound_ms(0) == kLoaderWaitMs);                       // a fresh iteration: the full single wait
+    CHECK(loader_bound_ms(1500) == 500.0);                            // the rest of the budget only
+    CHECK(loader_bound_ms(kLoaderTickBudgetMs) == 0.0 && loader_bound_ms(9999) == 0.0);   // used up: no wait at all
+    // the review case: three give-ups at one boundary were 3 x 2 s; with the budget, any number of waits in one iteration stays at the budget
+    double spent = 0; int waits = 0;
+    for (int i = 0; i < 10; i++) { const double b = loader_bound_ms(spent); if (b <= 0) break; spent += b; waits++; }
+    CHECK(spent == kLoaderTickBudgetMs && waits == 1);
+    CHECK(kLoaderTickBudgetMs + kLoaderHoldMs < kDisconnectGraceMs);
+    // C1: a wait the budget cut short and that ended busy is not a timeout; a full wait is; an idle outcome always counts
+    CHECK(!loader_outcome_counts(false, 100.0) && !loader_outcome_counts(false, kLoaderWaitMs - 1) && loader_outcome_counts(false, kLoaderWaitMs));
+    CHECK(loader_outcome_counts(true, 100.0) && loader_outcome_counts(true, kLoaderWaitMs));
+    {   // the review case: full timeouts and short busy waits interleaved never switch the barrier off before kLoaderMissesOff FULL timeouts in a row
+        LoaderGate g; int full = 0;
+        for (int i = 0; i < 20 && !g.off; i++) {
+            const double b = (i % 2) ? 100.0 : kLoaderWaitMs;   // every second wait gets only 0.1 s of the budget
+            if (loader_outcome_counts(false, b)) { g.result(false); full++; }
+        }
+        CHECK(g.off && full == kLoaderMissesOff && g.timeouts == (uint64_t)kLoaderMissesOff);
+    }
+    CHECK(loader_wait_stop(true, false) && loader_wait_stop(false, true) && loader_wait_stop(true, true) && !loader_wait_stop(false, false));
+    const uint32_t w = 0x1234ABCDu;
+    CHECK(fold_guard_build(w, true, true) == w);                       // the defaults leave the word as it is
+    const uint32_t a0 = fold_guard_build(w, false, true), a1 = fold_guard_build(w, true, false), a2 = fold_guard_build(w, false, false);
+    CHECK(a0 != w && a1 != w && a2 != w && a0 != a1 && a0 != a2 && a1 != a2);   // one PC with a switch off is refused against a default PC
+    CHECK(fold_guard_build(w, false, true) == a0);                     // two PCs with the same set still match
+    CHECK(fold_guard_build(0x1234ABCEu, false, true) != a0);           // another build stays another word
+    std::printf("loader budget, stop and switch fold: ok\n");
+}
+
 int main()
 {
     test_nullcall();
@@ -119,6 +156,7 @@ int main()
     test_desync_first();
     test_regs_skip();
     test_loader_gate();
+    test_loader_budget();
     std::printf("%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }

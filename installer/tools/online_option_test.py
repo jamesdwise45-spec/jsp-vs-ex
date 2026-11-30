@@ -87,8 +87,14 @@ def run_checks(rel):
     use = cs[cs.index("void UseService()"):]
     use = use[:use.index("\n        }\n")]
     writes = [l.strip() for l in cs.splitlines() if "OtherSet(" in l and "void OtherSet" not in l]
+    # FIX (test16): the Remaster preset (gfx-preset) writes its own keys through OtherSet too, from a fixed list (RemasterPreset.Keys):
+    # that one loop may sit outside the Online tab as long as the list holds no JSP_ROLLBACK key
+    preset = cs[cs.index("class RemasterPreset"):] if "class RemasterPreset" in cs else ""
+    preset_keys = re.search(r"public static readonly string\[\] Keys = \{([^}]*)\};", preset)
+    preset_ok = preset_keys is not None and "JSP_ROLLBACK" not in preset_keys.group(1)
+    preset_loop = "foreach (string k in RemasterPreset.Keys) OtherSet(k, on ? RemasterPreset.Value(k) : null);"
     check("JSP_ROLLBACK is written only by the Online tab's save (or the service button's click)",
-          all(l in save or l in use for l in writes) and 'OtherSet("JSP_ROLLBACK", rollbackBox.Checked ? "1" : "0");' in save
+          all(l in save or l in use or (l == preset_loop and preset_ok) for l in writes) and 'OtherSet("JSP_ROLLBACK", rollbackBox.Checked ? "1" : "0");' in save
           and 'OtherSet("JSP_ROLLBACK_RELAY", relayBox.Checked ? "1" : "0");' in save
           and save.index('OtherSet("JSP_ROLLBACK"') > save.index("err = ri.Save()") and "SaveSettings();" in save)
     check("Off or Community turns only a lobby rollback off", 'else if (RollbackOn() && !RollbackRoleKey()) { OtherSet("JSP_ROLLBACK", "0"); SaveSettings(); }' in save)
@@ -203,7 +209,10 @@ def run_checks(rel):
           "repsnServerBox.Text = pick.Ip" in find and "PickLanServer(ok)" in find and "OnlineIni.ValidAddress(s.Ip" in find)
     check("listing shows name, address:port, players, relay yes/no, version",
           all(t in find for t in ("s.Ip", "s.TcpPort", "s.Players", '"yes" : "no"', "s.Version")))
-    check("no 'auto' server value is saved by the launcher", not re.search(r'"auto"', cs))
+    # FIX (test16): only the code that reads or saves the server settings (OnlineIni, LoadService, UseService, LoadOnline, SaveOnline);
+    # REFRESH_MATCH=auto (gfx-refresh, RefreshMatch.On) is a display setting, not a server value
+    server_code = ini + cs[cs.index("void LoadService()"):cs.index("void UseService()")] + use + load + save
+    check("no 'auto' server value is saved by the launcher", not re.search(r'"auto"', server_code))
 
 
 def rollback_on_model(text):

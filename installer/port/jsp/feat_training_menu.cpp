@@ -265,7 +265,7 @@ int value_of(int id)
     case V_STARS: return train_opt_value(0, -1);
     case V_BEHAVIOR: return train_opt_value(1, -1);
     case V_STAMINA: return jsp_tr_flag(0, -1);
-    case V_COOLDOWN: return train_opt_value(2, -1) ? 0 : 1;   /* shown as the cooldown being On / Off */
+    case V_COOLDOWN: return train_opt_value(2, -1) ? 1 : 0;   /* FIX (test15 report): the row is "Infinite Support": On = no cooldown */
     case V_BURST: return train_opt_value(3, -1);
     case V_FREECAM: return jsp_tr_flag(1, -1);
     case V_HIDEHUD: return jsp_tr_flag(2, -1);
@@ -280,7 +280,7 @@ void change(const Opt& o, int dir)
     case V_STARS: train_opt_value(0, (v + (dir < 0 ? 5 : 1)) % 6); break;
     case V_BEHAVIOR: if (train_opt_value(0, -1) == 0) train_opt_value(1, (v + (dir < 0 ? 3 : 1)) % 4); break;
     case V_STAMINA: jsp_tr_flag(0, !v); break;
-    case V_COOLDOWN: train_opt_value(2, v ? 1 : 0); break;   /* On -> the "off" switch set */
+    case V_COOLDOWN: train_opt_value(2, !v); break;   /* Infinite Support On = the no-cooldown switch set */
     case V_BURST: train_opt_value(3, !v); break;
     case V_FREECAM: jsp_tr_flag(1, !v); break;
     case V_HIDEHUD: jsp_tr_flag(2, !v); break;

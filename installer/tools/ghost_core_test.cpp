@@ -2,7 +2,7 @@
 // the situation key against the shared vectors from ghost_build.py, the back-off lookup, the policy's determinism, its pad (fight
 // buttons only, chunks played as written), the levels and the stick maths. No game, no GPU.
 //   ghost_core_test <ghost_key_vectors.csv> <synth.jghost> <synth_style.jghost>
-#include "../port/jsp/jsp_ghost_core.h"
+#include "../port/jsp/jsp_ghost_core.h"   // (and jsp_ghost_tune.h, which it includes)
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
@@ -41,7 +41,7 @@ int main(int argc, char** argv)
     {
         std::ifstream f(argv[1]); std::string line; int n = 0, bad = 0;
         while (std::getline(f, line)) {
-            if (line.empty()) continue;
+            if (line.empty() || (line.size() > 1 && line[0] == 'F' && line[1] == ',')) continue;   // "F," rows: the family vectors (ghost_tune_test)
             if (line[0] == '#') {
                 const size_t p = line.find("move map:");
                 if (p != std::string::npos) { std::istringstream is(line.substr(p + 9)); std::string kv;
@@ -331,6 +331,53 @@ int main(int argc, char** argv)
       o = driver_out(0, 128, 1); CHECK(o.ly >= 0xFC && o.lx == 127 && o.word == (1u | (1u << 20)));   // stick up: the driver's y is up = high
       o = driver_out(0, 255, 128); CHECK(o.lx >= 0xFC && o.ly == 127 && o.word == ((1u << 3) | (1u << 20)));
       o = driver_out(0, 135, 122); CHECK(o.lx == 127 && o.ly == 127 && o.word == 0); }   // inside the dead zone
+    // ---- creative control hooks (jsp_ghost_tune.h; the full measurements are in ghost_tune_test) ----
+    {
+        auto run_t = [&](const Tune* t, uint64_t seed, std::vector<uint32_t>* stream, Stats* st, uint64_t* rng) {
+            Policy p; p.set_tune(t); p.reset(&g, nullptr, 4, seed);   // set before reset(): kept across it
+            std::srand(9);
+            Obs me, op; me.ok = op.ok = true; me.hp = op.hp = me.hp_max = op.hp_max = 400000;
+            const int32_t acts[] = { 0, 10, 23, 35, 88, 60, 50, 70 };
+            for (int t2 = 0; t2 < 10000; t2++) {
+                if (t2 % 7 == 0) { me.act = acts[std::rand() % 8]; op.act = acts[std::rand() % 8]; }
+                me.x = (float)(std::rand() % 2000) / 100.0f - 10; me.z = 0; op.x = 0; op.z = (float)(std::rand() % 400) / 100.0f; me.yaw = 90;
+                if (me.act == 70) me.hp -= 100;
+                const Out o = p.tick(me, op, t2 % 9000);
+                stream->push_back(((uint32_t)o.buttons << 16) | ((uint32_t)o.dir << 8) | ((uint32_t)o.mag << 4) | (o.cpu ? 1u : 0u));
+            }
+            *st = p.stats(); *rng = p.rng_state() - seed;
+        };
+        const uint64_t step3 = 3ull * 0x9E3779B97F4A7C15ull;
+        Tune off, neutral; neutral.on = true;   // neutral: on, every multiplier 1 ("Like me")
+        std::vector<uint32_t> n0, n1, n2; Stats sn0, sn1, sn2; uint64_t r0, r1, r2;
+        run_t(nullptr, 1234, &n0, &sn0, &r0); run_t(&off, 1234, &n1, &sn1, &r1); run_t(&neutral, 1234, &n2, &sn2, &r2);
+        CHECK(n0 == s1 && n1 == s1 && n2 == s1);   // null / off / neutral tune = the plain stream
+        CHECK(r0 == sn0.decisions * step3 && r2 == sn2.decisions * step3 && sn0.tuned == 0 && sn2.tuned == sn2.decisions);   // three draws per decision
+        Tune agg; agg.step[kAggr] = 3; agg.step[kDef] = -2; agg.step[kVar] = 2; tune_from_steps(&agg); tune_clamp(&agg);
+        std::vector<uint32_t> a1s, a2s; Stats sa1, sa2; uint64_t ra1, ra2;
+        run_t(&agg, 1234, &a1s, &sa1, &ra1); run_t(&agg, 1234, &a2s, &sa2, &ra2);
+        CHECK(a1s == a2s && a1s != s1 && ra1 == sa1.decisions * step3);   // a tune: deterministic per seed, the same draw count
+        // every family banned: every trusted entry is all zero, the ladder falls through to the game's CPU (no house ghost here)
+        Tune ban; ban.on = true; for (const Action& a : g.act) { FamilyRule r; r.family = family_id(a); r.use = kUseNever; ban.fam.push_back(r); } tune_clamp(&ban);
+        std::vector<uint32_t> bs; Stats sb; uint64_t rb; run_t(&ban, 1234, &bs, &sb, &rb);
+        CHECK(sb.src[kSrcCpu] == sb.decisions && sb.ban_skips > 0 && rb == sb.decisions * step3);
+        { uint32_t sum = 0; for (int i = 0; i < kSrcN; i++) sum += sb.src[i]; CHECK(sum == sb.decisions); }
+        // one family banned: never played, the rest still from the ghost
+        Tune one; one.on = true; { FamilyRule r; r.family = family_id(g.act[0]); r.use = kUseNever; one.fam.push_back(r); } tune_clamp(&one);
+        { Policy p; p.set_tune(&one); p.reset(&g, nullptr, 4, 77); Obs me, op; me.ok = op.ok = true; me.hp = op.hp = me.hp_max = op.hp_max = 1000; me.act = 0; op.act = 0; op.z = 3;
+          bool never = true; uint32_t own = 0;
+          for (int t2 = 0; t2 < 4000; t2++) { op.act = (t2 / 50) % 2 ? 23 : 0; Trace tr{}; bool dec = false; p.tick(me, op, 0, &tr, &dec);
+              if (dec && tr.action >= 0) { own++; if (family_id(g.act[tr.action & 0xFFFF]) == family_id(g.act[0])) never = false; } }
+          CHECK(never && own > 50); }
+        // clamps: multipliers 0.25..4, the temperature floor 0.8, the reaction floor 6
+        Tune wild; wild.on = true; for (auto& r : wild.cls_band) for (float& v : r) v = 50; wild.temp_mul = 0.01f; wild.lvl[3].react = -9; tune_clamp(&wild);
+        CHECK(wild.cls_band[0][kLight] == 4.0f && wild.temp_mul == 0.25f && wild.lvl[3].react == -3);
+        CHECK(tuned_temp(&wild, g, 4) == 0.8f && tuned_delay(&wild, 4, 7) == 6 && tuned_delay(&wild, 4, 3) == 3);
+        bool in = true; for (const Action& a : g.act) for (int db = 0; db < 6; db++) { const double w = tune_weight(wild, g, a, db, kLight, 0, false); in = in && w >= 0.25 && w <= 4.0; }
+        CHECK(in);
+        std::printf("creative control: null / off / neutral tune = the plain stream (%u decisions, 3 draws each); Aggression +3 stream deterministic; all banned = CPU %u of %u (%u ladder skips)\n",
+                    sn0.decisions, sb.src[kSrcCpu], sb.decisions, sb.ban_skips);
+    }
     // ids are fixed texts (a change is a format change: ghost_build.py must change with it)
     CHECK(kGameplayId == fnv("J-Stars Victory VS+ BLUS31519 1.00 | ghost state map 1 (STATE_MAP.md 2026-11-29)"));
     std::printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);

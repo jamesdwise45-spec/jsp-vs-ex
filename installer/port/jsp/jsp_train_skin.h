@@ -231,7 +231,7 @@ inline std::vector<Cat> build_model(const Flags& f, const Set* S = nullptr)
         return v;
     }
     Cat sys{ "System Settings", 0, "", { { "Unlimited Stamina", K_ONOFF, V_STAMINA, "Stamina is not used up." } } };
-    if (f.opts) { sys.opts.push_back({ "Support Cooldown", K_ONOFF, V_COOLDOWN, "Off: a Support can be called again as soon as it has left." });
+    if (f.opts) { sys.opts.push_back({ "Infinite Support", K_ONOFF, V_COOLDOWN, "On: a Support can be called again as soon as it has left." });   // FIX (test15 report): was "Support Cooldown" with Off = no cooldown, read as "infinite support off"
                   sys.opts.push_back({ "Infinite Victory Burst", K_ONOFF, V_BURST, "The Victory gauge stays full and a burst does not run out." }); }
     v.push_back(sys);
     if (f.opts) v.push_back({ "Position Reset", 0, "", {

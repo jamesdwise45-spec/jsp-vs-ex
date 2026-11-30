@@ -28,6 +28,7 @@ all     | tools/ci/test_host_tests.py
 all     | tools/ci/test_mod_verify.py
 # the fan site and the drawn art; Pillow is installed only in the Linux job
 posix   | tools/site/test_site.py
+all     | installer/tools/refresh_match_test.py
 # release.yml runs the tag step on ubuntu-latest, and this test fakes `gh` with an extension-less script that Windows' CreateProcess cannot start (not a product problem)
 posix   | tools/ci/test_release_tag.py
 posix   | installer/tools/online_settings_test.sh
@@ -56,6 +57,7 @@ posix   | installer/tools/version_line_test.sh
 posix   | installer/tools/safemode_test.sh
 posix   | installer/tools/train_skin_test.sh
 posix   | installer/tools/net_badge_test.sh
+posix   | installer/tools/menu_auto_test.sh
 posix   | installer/tools/net_delay_rule_test.sh
 posix   | installer/tools/net_perf_test.sh
 posix   | installer/tools/hitch_test.sh
@@ -68,13 +70,20 @@ posix   | installer/tools/online_recent_test.sh
 posix   | installer/tools/online_roomdata_test.sh
 # toolkit patch 7943 (the room tag in the external data, the port's own room list, on_search's 32-byte entry bound): the real sceNpMatching2.c, psnr stubbed
 posix   | installer/tools/np_room_tag_test.sh {toolkit} {scratch}
+# toolkit patch 8051 (REFRESH_MATCH: the fullscreen display-mode pick, rsx_refresh_pick.h)
+posix   | installer/tools/refresh_pick_test.sh {toolkit} {scratch}
 posix   | installer/tools/native_fight_test.sh
 posix   | installer/tools/ghost_rec_test.sh
 all     | installer/tools/ghost_build_test.py
 all     | installer/tools/save_hook_chain_guard_test.py
 posix   | installer/tools/ghost_core_test.sh
 posix   | installer/tools/ghost_gt_test.sh
+posix   | installer/tools/ghost_tune_test.sh
+posix   | installer/tools/ghost_profile_test.sh
 posix   | installer/tools/label_face_test.sh
+# ghost creative control lane 1: the per-match counters (jsp_ghost_stats.h, ghost_stats.py, shared vectors) and the suggestion engine (jsp_ghost_advice.h)
+posix   | installer/tools/ghost_advice_test.sh
+all     | installer/tools/ghost_stats_test.py
 posix   | installer/tools/fight_setup_rule_test.sh
 posix   | installer/tools/stall_rule_test.sh
 posix   | installer/tools/sharepad_wd_test.sh
@@ -108,6 +117,7 @@ posix   | installer/tools/snapshot_hostthr_test.sh
 posix   | installer/tools/thread_audit_test.sh
 posix   | installer/tools/rb_guard_test.sh
 posix   | installer/tools/net_ranked_test.sh
+posix   | installer/tools/net_seat_test.sh
 posix   | installer/tools/ui_skin_test.sh
 posix   | installer/tools/online_menu_test.sh
 posix   | installer/tools/fs_idle_test.sh
@@ -129,6 +139,8 @@ windows | installer/tools/thread_hold_test.sh
 windows | installer/tools/sys_net_test.sh {toolkit} {scratch}
 # toolkit patch 7936 on Winsock: the same test_np_nat.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/np_nat_test.sh {toolkit} {scratch}
+windows | installer/tools/present_pass_test.py {toolkit} {scratch}
+exclude | installer/tools/present_pass_test.c | compiled and run by present_pass_test.py
 exclude | installer/tools/matching2_context_test.c | compiled and run by matching2_context_test.py
 exclude | installer/tools/matching2_stale_test.c | optional baseline fixture compiled and run by matching2_context_test.py only with --baseline-sdk; not run by regular CI
 exclude | installer/tools/online_settings_test.cpp | compiled and run by online_settings_test.sh
@@ -151,6 +163,7 @@ exclude | installer/tools/safemode_test.cpp | compiled and run by safemode_test.
 exclude | installer/tools/train_skin_test.cpp | compiled and run by train_skin_test.sh
 exclude | installer/tools/thread_hold_test.cpp | compiled and run by thread_hold_test.sh
 exclude | installer/tools/net_badge_test.cpp | compiled and run by net_badge_test.sh
+exclude | installer/tools/menu_auto_test.cpp | compiled and run by menu_auto_test.sh
 exclude | installer/tools/net_delay_rule_test.cpp | compiled and run by net_delay_rule_test.sh
 exclude | installer/tools/net_perf_test.cpp | compiled and run by net_perf_test.sh
 exclude | installer/tools/hitch_test.cpp | compiled and run by hitch_test.sh
@@ -161,11 +174,15 @@ exclude | installer/tools/online_code_test.cpp | compiled and run by online_code
 exclude | installer/tools/online_recent_test.cpp | compiled and run by online_recent_test.sh
 exclude | installer/tools/online_roomdata_test.cpp | compiled and run by online_roomdata_test.sh
 exclude | installer/tools/np_room_tag_test.c | compiled and run by np_room_tag_test.sh
+exclude | installer/tools/refresh_pick_test.c | compiled and run by refresh_pick_test.sh
 exclude | installer/tools/native_fight_test.cpp | compiled and run by native_fight_test.sh
 exclude | installer/tools/ghost_rec_test.cpp | compiled and run by ghost_rec_test.sh
 exclude | installer/tools/ghost_core_test.cpp | compiled and run by ghost_core_test.sh
 exclude | installer/tools/ghost_gt_test.cpp | compiled and run by ghost_gt_test.sh
+exclude | installer/tools/ghost_tune_test.cpp | compiled and run by ghost_tune_test.sh
+exclude | installer/tools/ghost_profile_test.cpp | compiled and run by ghost_profile_test.sh
 exclude | installer/tools/label_face_test.cpp | compiled and run by label_face_test.sh
+exclude | installer/tools/ghost_advice_test.cpp | compiled and run by ghost_advice_test.sh
 exclude | installer/tools/fight_setup_rule_test.cpp | compiled and run by fight_setup_rule_test.sh
 exclude | installer/tools/stall_rule_test.cpp | compiled and run by stall_rule_test.sh
 exclude | installer/tools/sharepad_wd_test.cpp | compiled and run by sharepad_wd_test.sh
@@ -173,6 +190,7 @@ exclude | installer/tools/menu_lang_test.cpp | compiled and run by menu_lang_tes
 exclude | installer/tools/train_readout_test.cpp | compiled and run by train_readout_test.sh
 exclude | installer/tools/feature_gate_test.cpp | compiled and run by feature_gate_test.sh
 exclude | installer/tools/settings_test.cpp | compiled and run by settings_test.sh
+exclude | installer/tools/hdpak_test.cpp | compiled and run by hdpak_test.sh
 exclude | installer/tools/overlay_font_test.cpp | compiled and run by overlay_font_test.sh
 exclude | installer/tools/session_manifest_test.cpp | compiled and run by session_manifest_test.sh
 exclude | installer/tools/net_transport_test.cpp | compiled and run by net_session_test.sh
@@ -188,6 +206,7 @@ exclude | installer/tools/snapshot_hostthr_test.cpp | compiled and run by snapsh
 exclude | installer/tools/thread_audit_test.cpp | compiled and run by thread_audit_test.sh
 exclude | installer/tools/rb_guard_test.cpp | compiled and run by rb_guard_test.sh
 exclude | installer/tools/net_ranked_test.cpp | compiled and run by net_ranked_test.sh
+exclude | installer/tools/net_seat_test.cpp | compiled and run by net_seat_test.sh
 exclude | installer/tools/ui_skin_test.cpp | compiled and run by ui_skin_test.sh
 exclude | installer/tools/online_menu_test.cpp | compiled and run by online_menu_test.sh
 exclude | installer/tools/fs_idle_test.cpp | compiled and run by fs_idle_test.sh
@@ -200,3 +219,5 @@ exclude | docs/archive/jstars-notes/patches/* | archived notes of the earlier v0
 # toolkit patch 7995 (HD texture dump/replacement, P1): the toolkit's test_texpack.c (key, skip rules, dynamic filter, DDS reader; on Windows the loader and dump threads)
 posix   | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
 windows | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
+# HD textures P3: the disc-locked pack reader (installer/port/jsp/jsp_hdpak.h, CNG) and tools/hdtex/build_pack.py; jsp-launcher.exe --hdtex-status
+windows | installer/tools/hdpak_test.sh {scratch} {launcher}

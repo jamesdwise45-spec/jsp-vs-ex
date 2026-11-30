@@ -26,6 +26,65 @@ using System.Windows.Forms;
 
 namespace JStarsLauncher
 {
+    // ---- RefreshMatch: the screen's refresh rate and the game's 30 fps (toolkit patch 8051). The same rule and note as firstrun.py
+    // (refresh_even, refresh_note); refresh_match_test.py checks both launchers carry this block unchanged and that C# and Python agree.
+    // A rate is even for 30 fps when it is a multiple of 30 or one below one (59 = 59.94 Hz): 60, 120, 240 show every frame for the
+    // same number of refreshes; 144 shows them for 4, 5, 5, 5, 5. "Fullscreen (smoothest)" writes FULLSCREEN=1 and REFRESH_MATCH=auto:
+    // the game then switches the screen to 120 Hz (or 60 / 240) while it is fullscreen and in front, and puts the player's rate back.
+    static class RefreshMatch
+    {
+        public const string Key = "REFRESH_MATCH";
+
+        public static bool Even(int hz) { return hz >= 30 && (hz % 30 == 0 || (hz + 1) % 30 == 0); }
+
+        // The note for a screen at hz, or null when there is nothing to say (even, or the rate is not known: 0 / 1 = hardware default).
+        public static string Note(int hz)
+        {
+            if (hz <= 1 || Even(hz)) return null;
+            return "Your screen runs at " + hz + " Hz. For smoother motion, use " + (hz >= 100 ? "120 Hz or 240 Hz" : "60 Hz") + ", or Fullscreen.";
+        }
+
+        // The primary screen's current refresh rate (EnumDisplaySettings, ENUM_CURRENT_SETTINGS); 0 = not known.
+        public static int CurrentHz()
+        {
+            try
+            {
+                var dm = new byte[220];                       // DEVMODEW
+                dm[68] = 220; dm[69] = 0;                     // dmSize
+                if (!EnumDisplaySettingsW(null, -1, dm)) return 0;
+                return BitConverter.ToInt32(dm, 184);         // dmDisplayFrequency
+            }
+            catch (Exception) { return 0; }
+        }
+
+        // True when the settings lines already ask for it (REFRESH_MATCH=auto or 1).
+        public static bool On(List<string> other)
+        {
+            foreach (string l in other)
+            {
+                int eq = l.IndexOf('=');
+                if (eq > 0 && l.Substring(0, eq).Trim() == Key)
+                {
+                    string v = l.Substring(eq + 1).Trim();
+                    return v.Equals("auto", StringComparison.OrdinalIgnoreCase) || v == "1";
+                }
+            }
+            return false;
+        }
+
+        // The one-click "Fullscreen (smoothest)": REFRESH_MATCH=auto, once, in the lines the window writes back (FULLSCREEN is the
+        // window's own radio button).
+        public static void UseSmoothest(List<string> other)
+        {
+            other.RemoveAll(delegate (string l) { int eq = l.IndexOf('='); return eq > 0 && l.Substring(0, eq).Trim() == Key; });
+            other.Add(Key + "=auto");
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool EnumDisplaySettingsW(string device, int mode, [In, Out] byte[] dm);
+    }
+    // ---- end RefreshMatch
+
     static class Program
     {
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -671,6 +730,17 @@ namespace JStarsLauncher
             rbFull = new RadioButton { Text = "Fullscreen (borderless; F11 switches in the game)", Location = P(110, y), AutoSize = true };
             rbWindow.CheckedChanged += delegate { winBox.Enabled = rbWindow.Checked; SaveIfReady(); };
             p.Controls.Add(rbWindow); p.Controls.Add(rbFull);
+            // RefreshMatch (toolkit 8051): a screen at a rate uneven for 30 fps (144, 165, 75 Hz ...) gets a short note beside
+            // "Display mode" and a one-click "Fullscreen (smoothest)" (FULLSCREEN=1 and REFRESH_MATCH=auto), on rows the tab already has.
+            string refreshNote = RefreshMatch.Note(RefreshMatch.CurrentHz());
+            if (refreshNote != null)
+            {
+                p.Controls.Add(new Label { Text = refreshNote, Location = P(110, y - 20), AutoSize = true, ForeColor = Color.DarkGoldenrod, Font = new Font("Segoe UI", 8F) });
+                var smoothLink = new LinkLabel { Text = "Fullscreen (smoothest)", Location = P(450, y + 2), AutoSize = true };
+                smoothLink.LinkClicked += delegate { RefreshMatch.UseSmoothest(otherLines); rbFull.Checked = true; SaveIfReady();
+                    Status("Fullscreen (smoothest): while the game is in front it sets the screen to an even refresh rate, then puts yours back."); };
+                p.Controls.Add(smoothLink);
+            }
             y += 34;
 
             p.Controls.Add(new Label { Text = "Window size", Location = P(16, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
