@@ -61,6 +61,8 @@ extern "C" int train_opt_value(int what, int set);        // feat_training_opts.
 extern "C" void train_opt_reset(int kind);                // 1 start positions, 2 close together, 3 the CPU to Player 1, 4 saved positions, 5 save now
 extern "C" int train_opt_saved(void);                     // positions are saved in this fight
 extern "C" int train_opt_on(void);                        // 0 with TRAIN_OPTS=0: the rows of that file are left out
+extern "C" int jsp_tr_fight(void);                        // jsp_game.cpp: the fight HUD is up
+extern "C" __attribute__((weak)) int jsp_fight_end_state(void);   // jsp_fight_hash.cpp: the round result (-1 unknown, 0 running, 1-3 decided)
 extern "C" int jsp_tr_session(void);                      // jsp_game.cpp: an online session is on or its ticks are run again: this menu stays away
 extern "C" const char* ppu_vfs_root;                      // ppu_fs.cpp: the folder holding PS3_GAME (the disc copy the game reads)
 // The other users of the one overlay layer (weak: a build without them has none). While one holds the layer the windows are not drawn
@@ -303,13 +305,14 @@ unsigned long long g_gone_since = 0;   /* since when the pause info has read "no
 bool g_asked = false;                  /* go() asked the game for one of its rows: its list leaves for real */
 const unsigned long long kReblitMs = 250;
 jptskin::Resume g_resume;              /* FIX (g4): a re-show after a long blink keeps the focus window */
+jptskin::AfterMatch g_after;           /* FIX (g15): the game's after-match list is not its pause list: no windows over it */
+bool g_after_said = false;
 
 /* ---- drawing: three pictures (left window, right window, guide strip) painted from the game's art when what they show changes, then put on
  * the overlay layer in the 1280 x 720 layout space (stretched to the output). A paint is about 20-30 ms on the desk (train_skin_test); a
  * re-blit of the cached pictures is a copy. ---- */
 struct Cached { std::string key; jptskin::Pic pic; };
-Cached g_pl, g_pr, g_pg, g_ph;
-std::vector<jptskin::Pic> g_back; std::string g_back_key;   /* STYLE A: the back pictures */
+/* g_pl, g_pr, g_pg, g_ph and g_back / g_back_key (STYLE A: the back pictures) are the paint worker's caches: in PaintShared below */
 
 jptskin::View make_view(const jptskin::Set& S)
 {
@@ -398,9 +401,21 @@ void first_open_ghost()
  * on a worker thread. draw() builds the view (game hooks: pad thread), hands it over and blits the newest finished pictures; the pad
  * read never waits for a paint. The worker keeps the per-picture caches (g_pl ... above). */
 struct Ready { std::vector<jptskin::Pic> back; jptskin::Pic l, r, h, g; bool a = false; };
-std::mutex g_pmu; std::condition_variable g_pcv;
-std::shared_ptr<const jptskin::View> g_pending;              /* the newest view to paint (older ones are skipped) */
-std::shared_ptr<const Ready> g_ready;                        /* the newest painted pictures */
+/* FIX (review S1): everything the detached worker touches lives in one object that is never destroyed (as jsp_online_menu.cpp's
+ * Shared): the port leaves through exit(), and the statics are torn down while a paint may still be running. */
+struct PaintShared {
+    Cached pl, pr, pg, ph;
+    std::vector<jptskin::Pic> back; std::string back_key;
+    std::mutex mu; std::condition_variable cv;
+    std::shared_ptr<const jptskin::View> pending;            /* the newest view to paint (older ones are skipped) */
+    std::shared_ptr<const Ready> ready;                      /* the newest painted pictures */
+};
+PaintShared& g_ps = *new PaintShared;   // never freed (see above)
+Cached &g_pl = g_ps.pl, &g_pr = g_ps.pr, &g_pg = g_ps.pg, &g_ph = g_ps.ph;
+std::vector<jptskin::Pic>& g_back = g_ps.back; std::string& g_back_key = g_ps.back_key;
+std::mutex& g_pmu = g_ps.mu; std::condition_variable& g_pcv = g_ps.cv;
+std::shared_ptr<const jptskin::View>& g_pending = g_ps.pending;
+std::shared_ptr<const Ready>& g_ready = g_ps.ready;
 unsigned long long g_ready_gen = 0, g_blit_gen = 0, g_clear_gen = 0;
 bool g_worker = false;
 void paint_worker()
@@ -523,7 +538,15 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
      * could not be read: train_menu_on 0). Read on a background thread from the main menu on; started here too (MENU_PAGES=0). */
     if (!tm_set()) { if (jsp_tr_active()) jsp_train_art_start(); return 0; }
     int depth = 0, row = 0;
-    const bool list_up = jsp_tr_active() && jsp_tr_pause_info(&depth, &row) && depth == 0;
+    bool list_up = jsp_tr_active() && jsp_tr_pause_info(&depth, &row) && depth == 0;
+    {   /* FIX (gt0 run g15): after the Results the list is the game's after-match list (View Replay on its row 3): left as the game's own */
+        const bool fight = jsp_tr_fight() != 0;
+        if (port == 0) g_after.tick(jsp_fight_end_state ? jsp_fight_end_state() : -1, fight);
+        const bool after = list_up && g_after.list(fight);
+        if (after) list_up = false;
+        if (port == 0 && after != g_after_said) { g_after_said = after;
+            if (after) { std::printf("[trainmenu] the game's after-match list is up: its own rows, no Training windows\n"); std::fflush(stdout); } }
+    }
     const unsigned long long now = GetTickCount64();
     if (port < 2) {   /* whose Start came last, and Player 1's pad for the passing on */
         if ((*b & B_START) && !(g_start_prev[port] & B_START)) g_start_ms[port] = now;

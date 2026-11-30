@@ -302,6 +302,21 @@ static void test_resume()
     r.lost(1000, false, 0, 3000); CHECK(r.show(1100) == 0);   // the left window was in use: stays left
 }
 
+// FIX (gt0 run g15): the after-match list (after a decided round, no fight HUD) gets no pause skin; a pause in a running round does
+static void test_after_match()
+{
+    jptskin::AfterMatch m;
+    CHECK(!m.list(false) && !m.list(true));        // nothing decided: every list is the pause list
+    m.tick(0, true); CHECK(!m.list(false));        // a round running, then its pause (the HUD may be away while paused)
+    m.tick(-1, false); CHECK(!m.list(false));      // no result object: no change
+    m.tick(1, true); CHECK(!m.list(true));         // decided, the HUD still up (the Results): not the list yet
+    m.tick(1, false); CHECK(m.list(false));        // the after-match list: no pause skin
+    m.tick(-1, false); CHECK(m.list(false));       // the result object gone: still the after-match list
+    m.tick(3, false); CHECK(m.list(false));        // time up counts as decided
+    m.tick(0, false); CHECK(m.list(false));        // a reset result without a fight is not a new round yet
+    m.tick(0, true); CHECK(!m.list(false));        // Rematch: the new round runs, its pause gets the skin again
+}
+
 // STYLE A (lane menu-a): the gate (frame pieces + faces + the old pieces), every picture inside the screen, and the fallback: with no
 // cut-out face (disc art failed) every list row still shows its words in SpFt (the art review found blank rows otherwise)
 static void test_style_a()
@@ -484,7 +499,7 @@ int main(int argc, char** argv)
         else if (!std::strcmp(argv[i], "--bg")) bg = argv[i + 1];
     }
     if (data) return desk(data, dir, bg);
-    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume(); test_style_a(); test_hide();
+    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume(); test_after_match(); test_style_a(); test_hide();
     std::printf(fails ? "train_skin_test: %d FAILED\n" : "train_skin_test: all passed\n", fails);
     return fails ? 1 : 0;
 }

@@ -296,6 +296,17 @@ struct Resume {
     int show(unsigned long long now) { const int f = now < until ? focus : 0; until = 0; return f; }
 };
 
+// FIX (gt0 run g15): after a match's Results the game shows its after-match list (its row 3 is View Replay, not Restart) on the same pause
+// object as its pause list, so the skin drew its PAUSE labels over it. The same test as gt0's post_match (a counted end and no fight HUD):
+// a round decided (the result word, jsp_fight_end_state > 0) marks it, a round running again (the fight HUD up, no result) clears it; the
+// list is the after-match one while marked and no fight HUD is up. Then the list is the game's own (no windows, the pad is the game's).
+struct AfterMatch {
+    bool decided = false;
+    // end: jsp_fight_end_state (-1 unknown, 0 running, 1-3 decided); fight: the fight HUD is up (jsp_tr_fight)
+    void tick(int end, bool fight) { if (end > 0) decided = true; else if (end == 0 && fight) decided = false; }
+    bool list(bool fight) const { return decided && !fight; }
+};
+
 // Is this HUD draw (box x0, y0, x1, y1 in -1..1, y up) part of the game's pause panel under the menu? 1: wholly inside the panel's place
 // (720p x 432..848, y 192..528); 2 (wide): a thin draw (under 72 px high; the in-game log: the strip is two 64 px draws reaching y 551, under 1000 px wide) whose centre is inside it (its quad reaches
 // out: the dark strip at y ~490 of the art review); 0: drawn.
