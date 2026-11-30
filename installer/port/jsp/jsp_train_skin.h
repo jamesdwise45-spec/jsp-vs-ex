@@ -2405,14 +2405,15 @@ inline void ws5c_paint_card(Canvas& c, const Set& S, const WsCard& k, float coun
     ws5c_capsules(c, S, W, 352, { { 0, k.act1, 0 }, { 4, k.act2, 1 }, { 1, k.kind == 3 ? "Cancel" : "Close", 2 } });
 }
 // ---- lane 5e: the guided setup's cards and the Coming next card ------------------------------------------------------------------------
-// Native pieces (Ws5eArt, the 5e loads; Ws5cArt for the numerals, the row bar, the panel, the heading): Victory Road's step chips
-// (vr_challenge_pl_*) with its rule marks (vr_rule_base empty hexagon, vr_rule_check red check) and its red-gold cleared rule as the
-// setup's progress track; Customize's brushed numeral for this step; step 1 shows whose ghost it is (the Character Select icon clipped in
-// the online room's gold slanted frame pl_chara_l_000 / its mask, else the name's initials lettered gold in it) with the name on Character
-// Select's name plate waku_name_000; the body in the info panel sized to its words. Coming next: every item on the online room's dark
-// slanted bar with one Victory Road hexagon as its bullet (empty = not built yet), the item's name in the game's gold. Words are never cut:
-// a long line steps its size down, then wraps. Motion by count only (deterministic): the step chip lights and the cleared rule runs to it,
-// the numeral lands; the Coming next rows slide in one after another. Every piece is optional: a missing one keeps a plainer look.
+// Native pieces (Ws5eArt, the 5e loads; Ws5cArt for the digits, the row bar, the panel, the heading): Victory Road's step chips
+// (vr_challenge_pl_*), its red check in its hexagon (vr_rule_base + vr_rule_check) on a done step and its red-gold cleared rule as the
+// setup's progress track, the step numbers in the game's digit faces (this step gold, lit as a selected row: a dark plate in a gold rim with
+// the cursor line glowing at its foot, never a gold fill); step 1 shows whose ghost it is (the Character Select icon clipped in the online
+// room's gold slanted frame pl_chara_l_000 / its mask, else the name's initials lettered gold in it) with the name on Character Select's
+// name plate waku_name_000; the body in the info panel sized to its words. Coming next: every item on the online room's dark slanted bar
+// led by Character Select's yellow arrow, the item's name in the game's gold. Words are never cut: a long line steps its size down, then
+// wraps. Motion by count only (deterministic): this step's chip lights and the cleared rule runs to it; the Coming next rows slide in one
+// after another. Every piece is optional: a missing one keeps a plainer look.
 // premultiplied src onto dst at (ox, oy) with alpha al
 inline void ws5e_blit(Canvas& d, const Canvas& s, int ox, int oy, float al)
 {
@@ -2449,13 +2450,35 @@ inline void ws5e_chip(Canvas& c, const Ws5eArt& w, float x, float y, float cw, f
     auto one = [&](const Image& im, float dx, float dw) { c.image(im, 0, 0, float(im.w), float(im.h), dx, y, dw, h, al, jpskin::OVER, t, g, b); };
     one(w.chip[0], x, lw); one(w.chip[1], x + lw - 1, std::max(0.0f, cw - lw - rw) + 2); one(w.chip[2], x + cw - rw, rw);
 }
+// A chip lit as the menu lights a selected row: the chip's shape (its coverage, made solid) as a dark plate inside a 2 px gold rim, the
+// plate a little warmer toward its foot; rim strength g (0..1)
+inline void ws5e_lit_chip(Canvas& c, const Ws5eArt& w, float x, float y, float cw, float h, float g)
+{
+    const int P = 4, W = int(std::ceil(cw)) + 2 * P, H = int(std::ceil(h)) + 2 * P;
+    Canvas t; t.make(W, H);
+    ws5e_chip(t, w, float(P), float(P), cw, h, 1.0f, 1.0f);
+    std::vector<float> cov(size_t(W) * H);
+    for (size_t i = 0; i < cov.size(); i++) cov[i] = std::min(1.0f, t.c[i * 4 + 3] * 3.0f);   // the pale chip's shape, solid
+    Canvas o; o.make(W, H);
+    for (int yy = 0; yy < H; yy++) for (int xx = 0; xx < W; xx++) {
+        float rim = 0;
+        for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+            const int X = xx + dx, Y = yy + dy; if (X < 0 || Y < 0 || X >= W || Y >= H || dx * dx + dy * dy > 5) continue;
+            rim = std::max(rim, cov[size_t(Y) * W + X]);
+        }
+        const float k = cov[size_t(yy) * W + xx], f = ws_clamp01((yy - P) / std::max(1.0f, h));
+        if (rim > 0) o.over(xx, yy, 1.0f * rim * g, 0.80f * rim * g, 0.26f * rim * g, rim * g);
+        if (k > 0) { const float r = ws_lerp(0.07f, 0.17f, f), gg = ws_lerp(0.06f, 0.12f, f), b = ws_lerp(0.06f, 0.07f, f); o.over(xx, yy, r * k, gg * k, b * k, k); }
+    }
+    ws5e_blit(c, o, int(std::lround(x)) - P, int(std::lround(y)) - P, 1.0f);
+}
 // The setup's progress: one chip per step across the window under the heading rule, each with its brushed numeral; a done step carries
 // the red check in its hexagon, this step's chip lights up with the count (a cursor-line flash under it), the steps to come stay faint;
 // the cleared rule runs under the chips from the first to this one. Returns false when the chips are not there (the caller marks the
 // steps its plainer way).
 inline bool ws5e_track(Canvas& c, const Set& S, float x0, float x1, float y, int steps, int at, float count)
 {
-    const Ws5eArt& w = S.extra.w5e; const Ws5cArt& w5 = S.extra.w5c; const jpart::Art& a = *S.art;
+    const Ws5eArt& w = S.extra.w5e; const jpart::Art& a = *S.art;
     if (!w.chips_ok() || steps < 1 || steps > 8) return false;
     const float e = ws_ease_out(count), h = 28, ov = 16;
     const float cw = (x1 - x0 + ov * (steps - 1)) / steps;
@@ -2467,22 +2490,21 @@ inline bool ws5e_track(Canvas& c, const Set& S, float x0, float x1, float y, int
     for (int i = 0; i < steps; i++) {
         const float x = x0 + i * (cw - ov);
         const bool done = i + 1 < at, now = i + 1 == at;
-        const float al = done ? 0.8f : now ? ws_lerp(0.45f, 1.0f, e) : 0.3f;
-        if (now) ws5e_chip(c, w, x, y, cw, h, al, 1.0f, 0.86f, 0.46f);   // this step: the chip lit gold
-        else ws5e_chip(c, w, x, y, cw, h, al, done ? 0.9f : 0.5f);
-        if (now && a.cursorline.ok()) c.image(a.cursorline, 0, 0, float(a.cursorline.w), 26, x + 18, y + h - 12, cw - 36, 22, ws_lerp(1.0f, 0.55f, e), jpskin::GLOW);
-        const float mx = x + cw - 30 - 22;   // the hexagon near the chip's arrow end
-        if (w.mark.ok()) c.image(w.mark, mx, y + 3, 24, 22, done ? 1.0f : now ? 0.9f : 0.45f);
+        if (now) {   // this step, lit as the menu lights a selected row: a dark plate inside a gold rim, the cursor line glowing along its foot
+            const float g = ws_lerp(0.35f, 1.0f, e);
+            ws5e_lit_chip(c, w, x, y, cw, h, g);
+            if (a.cursorline.ok()) c.image(a.cursorline, 0, 0, float(a.cursorline.w), 26, x + 22, y + h - 13, cw - 44, 22, ws_lerp(1.0f, 0.7f, e), jpskin::GLOW);
+        } else ws5e_chip(c, w, x, y, cw, h, done ? 0.8f : 0.3f, done ? 0.9f : 0.5f);
+        const float mx = x + cw - 30 - 22;   // done: the red check in its hexagon near the chip's arrow end
+        if (done && w.mark.ok()) c.image(w.mark, mx, y + 3, 24, 22, 1.0f);
         if (done && w.check.ok()) c.image(w.check, mx + 1, y + 1, 24, 22, 1.0f);
-        if (w5.steps_ok() && i < 5) {   // the brushed numeral, standing a little proud of the chip as the game sets its slot numbers
-            const Image& n = w5.step_no[i]; const float nh = now ? 40 : 34, nw = n.w * (nh / n.h);
-            c.image(n, x + 34, y + h * 0.5f - nh * 0.5f, nw, nh, done ? 0.8f : now ? ws_lerp(0.5f, 1.0f, e) : 0.4f);
-        } else {
-            const std::string d = std::to_string(i + 1);
-            std::vector<std::string>* keep = ws5c_sink(); ws5c_sink() = nullptr;
-            ws5c_ink(c, S, x + 40, y + 21, d, 0.62f, now ? kWs5cGold : kWs5cGrey, done ? 0.8f : now ? 1.0f : 0.5f);
-            ws5c_sink() = keep;
-        }
+        // the step number in the game's digit faces: gold (the timer's) for this step, chrome (the results') for the others
+        const std::string d = (i + 1 < 10 ? "0" : "") + std::to_string(i + 1);
+        Canvas t; t.make(int(cw), int(h + 20));
+        std::vector<std::string>* keep = ws5c_sink(); ws5c_sink() = nullptr;
+        ws5c_number(&t, S, 6, h * 0.5f + 10 + 11, d, now ? 30 : 26, now);
+        ws5c_sink() = keep;
+        ws5e_blit(c, t, int(std::lround(x + 30)), int(std::lround(y - 10)), done ? 0.85f : now ? ws_lerp(0.5f, 1.0f, e) : 0.45f);
     }
     return true;
 }
@@ -2569,7 +2591,7 @@ inline std::vector<Ws5eNextRow> ws5e_next_layout(const Set& S, const WsCard& k, 
 // The "Coming next" card (WsCard kind 1): the next version's items and an OK button
 inline void ws5c_paint_next(Canvas& c, const Set& S, const WsCard& k, float count)
 {
-    const Ws5eArt& w = S.extra.w5e; const Ws5cArt& w5 = S.extra.w5c; const Extra& ex = S.extra;
+    const Ws5cArt& w5 = S.extra.w5c; const Extra& ex = S.extra;
     const float W = float(c.w), L = 56, R = W - 56, tx = L + 22, pad = kWs5eNextPad;
     ws5c_heading(c, S, k.title, R - L, 1.0f);
     ws5c_rule(c, S, 30, 106, W - 60);
@@ -2584,8 +2606,7 @@ inline void ws5c_paint_next(Canvas& c, const Set& S, const WsCard& k, float coun
         const float ox = L - 34;
         if (w5.bar_long.ok()) row.image(w5.bar_long, 0, 2, R - L + 70, rh + 1, 0.92f);   // one length for every row (an even column of bars)
         const float my = 2 + pad + lh * 0.5f;   // the first line's middle
-        if (w.mark.ok()) row.image(w.mark, L - 18 - ox, my - 10, 22, 20, 1.0f);
-        else if (ex.arrows_ok()) { const float ah = 16, aw = ex.arrow_r.w * (ah / ex.arrow_r.h); row.image(ex.arrow_r, L - 16 - ox, my - 8, aw, ah, 1.0f); }
+        if (ex.arrows_ok()) { const float ah = 18, aw = ex.arrow_r.w * (ah / ex.arrow_r.h); row.image(ex.arrow_r, L - 16 - ox, my - 9, aw, ah, 1.0f); }   // Character Select's yellow arrow
         const std::string& l = k.lines[size_t(i)];
         const size_t colon = l.find(": ");
         const std::string head = colon != std::string::npos && colon < 28 ? l.substr(0, colon + 1) : std::string();
@@ -2608,7 +2629,7 @@ inline void ws5c_paint_setup(Canvas& c, const Set& S, const WsView& v, float cou
     if (colon != std::string::npos) { step = s.title.substr(0, colon); head = s.title.substr(colon + 2); }
     const int steps = std::clamp(s.steps, 1, 8), at = std::clamp(s.step, 1, steps);
     float right = R;
-    if (w5.steps_ok() && at <= 5) {   // this step's brushed numeral at the heading's right, landing with the count
+    if (w5.steps_ok() && at <= 5 && !S.extra.w5e.chips_ok()) {   // no step chips: this step's brushed numeral at the heading's right, landing with the count
         const Image& cur = w5.step_no[at - 1];
         const float h = ws_lerp(104, 80, ws_ease_out_back(count)), wd = cur.w * (h / cur.h), cx = R - 34, cy = 60;
         c.image(cur, 0, 0, float(cur.w), float(cur.h), cx - wd / 2 + 3, cy - h / 2 + 4, wd, h, 0.5f * e, jpskin::OVER, 0, 0, 0);
