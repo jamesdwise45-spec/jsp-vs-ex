@@ -514,7 +514,9 @@ def reaction_samples(rec, k, mm, dec_ticks):
     return out
 
 # ---------------------------------------------------------------- build
-def build(a):
+def collect(a):
+    """the decisions of a build: recordings, move map, actions kept, [(rec, fighter, tick, features, action)], stats, reaction samples,
+    ticks, builds, trimmed ticks (shared by build and ghost_eval.py)"""
     global WALK_PIECE
     WALK_PIECE = getattr(a, "walk_piece", WALK_PIECE)
     recs = load_recs(a.recs)
@@ -566,6 +568,11 @@ def build(a):
         f = features(mm, me, op, op, vg, prev)
         recs_dec.append((ri, k, t, f, aid(c)))
         prev_by[(ri, k)] = chunk_class(keep[aid(c)])
+    return dict(recs=recs, mm=mm, keep=keep, recs_dec=recs_dec, stats=stats, reac=reac, ticks=ticks, builds=builds, trimmed=trimmed)
+
+def build(a):
+    c = collect(a)
+    recs, mm, keep, recs_dec, stats, reac, ticks, builds, trimmed = (c[k] for k in ('recs', 'mm', 'keep', 'recs_dec', 'stats', 'reac', 'ticks', 'builds', 'trimmed'))
     # hold out every 5th decision run (blocks of 50) for the eval when there is one recording, else the last recording
     held = set()
     if a.eval:
