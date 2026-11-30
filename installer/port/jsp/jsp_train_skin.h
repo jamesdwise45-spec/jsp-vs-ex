@@ -1810,7 +1810,8 @@ inline Pic scale_pic_x(const Pic& p, float k) { return ws_scale(p, k, 1.0f); } /
 inline std::vector<std::string>*& ws5c_sink() { static thread_local std::vector<std::string>* p = nullptr; return p; }
 inline std::string ws5c_lower(std::string s) { for (char& ch : s) if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a'); return s; }
 inline bool ws5c_digits(const std::string& s) { if (s.empty()) return false; for (char ch : s) if (ch < '0' || ch > '9') return false; return true; }
-// "your 4 wins" -> "your stronger matches", "3 losses" -> "your tougher matches", "won 4" -> "won", "3W 2L" / "3-2 record" / "W-L" -> gone
+// "your 4 wins" -> "your stronger matches", "3 losses" -> "your tougher matches", "won 4" -> "won", "3W 2L" / "3-2 record" / "W-L" -> gone;
+// the model's "the matches you won / lost" -> "your stronger / tougher matches" (owner 2026-11-30: no win vs loss data on the ghost)
 inline std::string ws5c_no_record(const std::string& in)
 {
     std::vector<std::string> w; std::string cur;
@@ -1834,8 +1835,8 @@ inline std::string ws5c_no_record(const std::string& in)
         if (ws5c_digits(c) && (nx == "win" || nx == "wins" || nx == "victory" || nx == "victories" || nx == "loss" || nx == "losses" || nx == "defeat" || nx == "defeats")) {
             const bool won = nx[0] == 'w' || nx[0] == 'v';
             if (!o.empty() && (ws5c_lower(o.back()) == "your" || ws5c_lower(o.back()) == "the")) o.back() = o.back()[0] == 'Y' || o.back()[0] == 'T' ? "Your" : "your";
-            else o.push_back("your");
-            o.push_back(won ? "stronger" : "tougher"); o.push_back("matches" + tail(w[i + 1]));   // never a won / lost word (owner 2026-11-30)
+            else o.push_back(o.empty() ? "Your" : "your");
+            o.push_back(won ? "stronger" : "tougher"); o.push_back("matches" + tail(w[i + 1]));
             i++; continue;
         }
         if ((lc == "won" || lc == "lost") && i + 1 < w.size() && ws5c_digits(core(w[i + 1]))) {   // "you won 4 (of 9)" -> "you won"
@@ -1852,6 +1853,10 @@ inline std::string ws5c_no_record(const std::string& in)
     }
     std::string r;
     for (const std::string& t : o) { if (t.empty()) continue; if (!r.empty()) r += ' '; r += t; }
+    static const char* const ph[][2] = { { "The matches you won", "Your stronger matches" }, { "the matches you won", "your stronger matches" },
+                                         { "The matches you lost", "Your tougher matches" }, { "the matches you lost", "your tougher matches" },
+                                         { "matches you won", "stronger matches" }, { "matches you lost", "tougher matches" } };
+    for (const auto& p : ph) for (size_t at; (at = r.find(p[0])) != std::string::npos;) r.replace(at, std::strlen(p[0]), p[1]);
     // the spaces at either end are kept (a line drawn in pieces)
     const size_t lead = in.find_first_not_of(' '), trail = in.find_last_not_of(' ');
     if (lead == std::string::npos) return in;
@@ -2302,8 +2307,21 @@ inline float ws5c_number(Canvas* c, const Set& S, float x, float base, const std
 // at its head while it fills; the Options volume bar when the results set is missing
 inline void ws5c_bar(Canvas& c, const Set& S, float x, float y, float w, double p, bool gold, float count)
 {
-    const Ws5cArt& w5 = S.extra.w5c; const jpart::MenuA* m = S.menu;
+    const Ws5cArt& w5 = S.extra.w5c; const jpart::MenuA* m = S.menu; const WsArt& A = S.extra.ws;
     const float f = std::clamp(float(p), 0.0f, 1.0f);
+    if (A.gauge_ok()) {
+        // the fight HUD's stamina gauge, as the ghost card's meter (lane 5b): base, the orange fill cut to the share (the recent column's a
+        // little darker), the frame over both; the results' head glow rides the fill while it counts
+        const float H = 30;
+        c.image(A.st_base, x, y, w, H, 1.0f);
+        if (f > 0) c.image(A.st_fill, 0, 0, A.st_fill.w * f, float(A.st_fill.h), x, y, w * f, H, 1.0f, jpskin::OVER, gold ? 1.0f : 0.72f, gold ? 1.0f : 0.72f, gold ? 1.0f : 0.78f);
+        c.image(A.st_frame, x, y, w, H, 1.0f);
+        if (f > 0 && w5.gauge_ef.ok() && count < 1.0f) {
+            const float gw = 52; const Image& e = w5.gauge_ef;
+            c.image(e, e.w - 24.0f, 0, 24, float(e.h), x + w * f - gw * 0.6f, y - 10, gw, H + 20, 0.9f * (1 - count), jpskin::GLOW);
+        }
+        return;
+    }
     if (w5.gauge_ok()) {
         // readable: 24 px (the art's 16 scaled 1.5), seated in the pause row band so the dark track shows against the panel; the track
         // drawn twice (its own art is faint at the panel's dark); the fill cut to the share
@@ -2339,13 +2357,54 @@ inline void ws5c_rule(Canvas& c, const Set& S, float x, float y, float w)
     if (S.extra.w5c.line.ok()) c.image(S.extra.w5c.line, x, y, w, 6, 0.85f);
     else c.image(S.art->rule, x, y, w, 8, 1.0f);
 }
-// an inner panel: the online search result's info panel (gold bands, a notch header, stripe rows), stretched to the box; the pause panel
-// 9-slice when it is missing
-inline void ws5c_frame(Canvas& c, const Set& S, float x, float y, float w, float h)
+// an inner panel: the online search result's info panel (a notch header, stripe rows), stretched to the box; the pause panel 9-slice when
+// it is missing. Its flat gold bands are toned down to a dark bronze edge (QA round 2: they shouted over the words), once per picture, for
+// every card that uses it (the Why? card, the Rebuild cards, the setup body); muted: the whole panel a step darker still (Rebuild).
+inline const Image& ws5c_info_toned(const Image& ip)
 {
-    const Image& ip = S.extra.w5c.info_pl;
-    if (ip.ok()) c.image(ip, x, y, w, h, 0.96f);
+    static thread_local std::string key; static thread_local Image toned;
+    const std::string k = ws5c_fp(ip);
+    if (k == key) return toned;
+    toned = ip;
+    for (size_t i = 0; i + 3 < toned.px.size(); i += 4) {
+        uint8_t* q = &toned.px[i];
+        const int r = q[0], g = q[1], b = q[2];
+        if (r > 90 && g > 70 && b < g * 0.7f && r > b + 50) {   // the gold: warm, bright, little blue
+            const float l = (r * 0.3f + g * 0.59f + b * 0.11f) / 255.0f;
+            q[0] = uint8_t(std::min(255.0f, 92 * l + 18)); q[1] = uint8_t(std::min(255.0f, 70 * l + 12)); q[2] = uint8_t(std::min(255.0f, 40 * l + 6));
+        }
+    }
+    key = k;
+    return toned;
+}
+inline void ws5c_frame(Canvas& c, const Set& S, float x, float y, float w, float h, bool muted = false)
+{
+    const Image& raw = S.extra.w5c.info_pl;
+    const float k = muted ? 0.8f : 1.0f;
+    if (raw.ok()) { const Image& ip = ws5c_info_toned(raw); c.image(ip, 0, 0, float(ip.w), float(ip.h), x, y, w, h, 0.96f, jpskin::OVER, k, k, k); }
     else panel(c, *S.art, x, y, w, h, 22, 0.92f);
+}
+// a sample size ("41 of 340"): its numbers in the results' chrome digits, the words lettered grey; right-aligned at rx. Returns its width.
+inline float ws5c_count(Canvas* c, const Set& S, float rx, float base, const std::string& s, float h)
+{
+    std::vector<std::string> tok; std::string cur;
+    for (char ch : s) { if (ch == ' ') { tok.push_back(cur); cur.clear(); } else cur += ch; }
+    tok.push_back(cur);
+    const float sc = h / 40.0f, sp = ws_tw(S, " ", sc);
+    auto num = [](const std::string& q) { return !q.empty() && q.find_first_not_of("0123456789%") == std::string::npos; };
+    float w = 0;
+    for (size_t i = 0; i < tok.size(); i++) w += (i ? sp : 0) + (num(tok[i]) ? ws5c_number(nullptr, S, 0, 0, tok[i], h, false) : ws_tw(S, tok[i], sc));
+    if (!c) return w;
+    if (ws5c_sink()) ws5c_sink()->push_back(s);
+    std::vector<std::string>* keep = ws5c_sink(); ws5c_sink() = nullptr;
+    float x = rx - w;
+    for (size_t i = 0; i < tok.size(); i++) {
+        if (i) x += sp;
+        if (num(tok[i])) x += ws5c_number(c, S, x, base, tok[i], h, false);
+        else x += ws5c_ink(*c, S, x, base, tok[i], sc, kWs5cGrey);
+    }
+    ws5c_sink() = keep;
+    return w;
 }
 // a label on the dark slanted bar of the online room (pl_ar_long_000)
 inline void ws5c_label(Canvas& c, const Set& S, float x, float base, const std::string& s, float w)
@@ -2403,8 +2462,7 @@ inline void ws5c_paint_card(Canvas& c, const Set& S, const WsCard& k, float coun
             const float x = i ? xb : xa;
             ws5c_label(c, S, x, 152, lab[i], cw);
             ws5c_number(&c, S, x, 214, big[i], 54, i == 1);
-            const std::string szc = ws_fit(S, ws_count_word(sz[i], count), cw * 0.5f, 0.58f);   // the sample counts up in step with the share
-            ws5c_ink(c, S, x + cw - ws_tw(S, szc, 0.58f), 210, szc, 0.58f, kWs5cGrey);
+            ws5c_count(&c, S, x + cw, 210, ws_count_word(sz[i], count), 24);   // the sample counts up in step with the share
             ws5c_bar(c, S, x, 236, cw, p[i], i == 1, count);
         }
         if (e5.arrows_ok()) {   // Character Select's window arrow between them: "compared with"
@@ -2416,21 +2474,28 @@ inline void ws5c_paint_card(Canvas& c, const Set& S, const WsCard& k, float coun
             for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.62f, 2)) if (n < 2) ws5c_rich(c, S, L, 308 + 24.0f * n++, w, 0.62f, {});
     } else if (k.kind == 3) {
         // a progress card ("Rebuild my ghost"): the share done in the timer's gold digits, one wide results gauge filling, the step words
-        ws5c_frame(c, S, L - 22, 114, R - L + 44, 222);
+        ws5c_frame(c, S, L - 22, 114, R - L + 44, 222, true);
         const double p = std::clamp(k.pa, 0.0, 1.0);
         const std::string pc = std::to_string(int(std::lround(p * 100))) + "%";
         ws5c_label(c, S, L, 152, k.lines.empty() ? std::string("Working") : k.lines[0], R - L - 180);
         ws5c_number(&c, S, R - ws5c_number(nullptr, S, 0, 0, pc, 50, true), 206, pc, 50, true);
         ws5c_bar(c, S, L, 222, R - L, p, true, p < 1 ? 0.4f : 1.0f);   // the head glow while it runs
         int n = 0;
-        for (size_t i = 1; i < k.lines.size(); i++)
-            for (const std::string& w : ws_wrap(S, ws5c_no_record(k.lines[i]), R - L, 0.64f, 2)) if (n < 3) { ws5c_rich(c, S, L, 276 + 26.0f * n, w, 0.64f, {}, i > 1); n++; }
+        for (size_t i = 1; i < k.lines.size(); i++) {
+            // "Circle: cancel." is said once, by the Cancel button and the guide strip: not again in the card's words
+            std::string l = ws5c_no_record(k.lines[i]);
+            for (const char* cc : { " Circle: cancel.", "Circle: cancel.", " Circle: cancel", "Circle: cancel" })
+                for (size_t at; (at = l.find(cc)) != std::string::npos;) l.erase(at, std::strlen(cc));
+            while (!l.empty() && l.back() == ' ') l.pop_back();
+            if (l.empty()) continue;
+            for (const std::string& w : ws_wrap(S, l, R - L, 0.64f, 2)) if (n < 3) { ws5c_rich(c, S, L, 276 + 26.0f * n, w, 0.64f, {}, i > 1); n++; }
+        }
     } else {
         // lines only (confirm, result, a card without numbers): the panel sized to its lines, centred in the body's room
         std::vector<std::string> ls;
         for (const std::string& l : k.lines) for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.72f, 3)) if (ls.size() < 6) ls.push_back(w);
         const float bh = std::max(110.0f, ls.size() * 32.0f + 52), by = 114 + std::max(0.0f, (222 - bh) / 2);
-        ws5c_frame(c, S, L - 22, by, R - L + 44, bh);
+        ws5c_frame(c, S, L - 22, by, R - L + 44, bh, k.kind == 2 || k.kind == 4);
         const float y0 = by + (bh - ls.size() * 32.0f) / 2 + 23;
         for (size_t i = 0; i < ls.size(); i++) ws5c_rich(c, S, L, y0 + 32.0f * i, ls[i], 0.72f, {});
     }
