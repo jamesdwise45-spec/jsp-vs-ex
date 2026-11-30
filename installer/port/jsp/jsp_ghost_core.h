@@ -1,7 +1,7 @@
 // jsp_ghost_core.h -- ENHANCEMENT (opt-in, off by default): the ghost CPU, Phase 1. Pure: the .jghost file (load + validate), the situation
 // key, the back-off lookup and the policy (reaction delay, levels, punish memory, seeded picks, the input chunk player). No game or runtime
 // calls, so installer/tools/ghost_core_test.cpp runs it on the host. The glue is jsp_ghost.cpp. The Python builder is
-// D:\jsp-audit\ghost\tools\p1\ghost_build.py (a copy sits beside the host test as installer/tools/ghost_build.py); the two share
+// installer/tools/ghost_build.py, beside the host test; the two share
 // installer/tools/ghost_key_vectors.csv, so the key cannot drift between them.
 //
 // File (little-endian, uncompressed; the full spec is the docstring of ghost_build.py and P1_RESULTS.md):

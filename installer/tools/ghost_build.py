@@ -648,7 +648,8 @@ def build(a):
     hist = [0] * 32
     for d in reac: hist[min(31, d)] += 1
     if not reac: hist[6] = 1
-    meta = dict(char=a.char, alias=a.alias, house=a.house, level=a.level, matches=len(recs), ticks=ticks, build=int(builds[0], 16) if builds else 0, created=getattr(a, "created", None))
+    meta = dict(char=a.char, alias=a.alias, house=a.house, level=a.level, matches=len(recs), ticks=ticks, build=int(builds[0], 16) if builds else 0, created=getattr(a, "created", None),
+                share=getattr(a, "share", False), credit=getattr(a, "credit", False))
     if getattr(a, "format", 1) == 2:   # format 2: the optional identity section (old loaders skip it; the publish gate needs it)
         meta["format"] = 2
         meta["idnt"] = dict(version=a.ghost_version, ghost_id=bytes.fromhex(a.ghost_id) if a.ghost_id else os.urandom(16),
@@ -788,6 +789,11 @@ def pack_idnt(i, created):
                                                                      int(i.get("flags", 0)) & 0x1F, max(0, min(255, int(i.get("source_mix", 0)))), day)
     return b + bytes(96 - len(b))
 
+def header_flags(meta):
+    """header flags: bit 0 house, bit 1 sharing agreed, bit 2 credit by alias. Bits 1 and 2 only from --share-agreed / --credit-alias
+    (the review of 2026-11-29: never assumed)"""
+    return (1 if meta.get("house") else 0) | (2 if meta.get("share") else 0) | (4 if meta.get("credit") else 0)
+
 def created_time(meta, flags):
     """the header's created time (it is NOT in the hashed body: the body SHA-256 depends only on the recordings and switches). Reproducible
     builds: meta["created"] or SOURCE_DATE_EPOCH when given; else now, rounded down to the day for a file marked "sharing agreed" (flags bit 1,
@@ -829,7 +835,7 @@ def write(path, meta, mm, actions, tables, hist, stat, style=None):
     if meta.get("ngram"):   # OPTIONAL section (lower-case tag: older loaders skip it): {u16 prev, u16 next, u16 count, u16 0}
         secs.append(("ngrm", b"".join(struct.pack("<HHHH", p, n, c, 0) for p, n, c in meta["ngram"])))
     if meta.get("format", 1) == 2 and meta.get("idnt"):
-        secs.append(("idnt", pack_idnt(meta["idnt"], created_time(meta, (1 if meta.get("house") else 0) | 2 | 4))))
+        secs.append(("idnt", pack_idnt(meta["idnt"], created_time(meta, header_flags(meta)))))
     order = ["BAND", "MOVE", "ACTN", "KEY0", "KEY1", "KEY2", "KEY3", "CHOI", "REAC", "LEVL", "STAT", "STYL", "ngrm", "idnt"]
     secs = [s for o in order for s in secs if s[0] == o]
     off = 4 + 12 * len(secs); table = struct.pack("<HH", len(secs), 0); body = b""
@@ -837,7 +843,7 @@ def write(path, meta, mm, actions, tables, hist, stat, style=None):
         table += struct.pack("<4sII", tagb(t), off + len(body), len(d)); body += d
     body = table + body
     alias = (meta.get("alias") or "anonymous").encode()[:31]
-    flags = (1 if meta.get("house") else 0) | 2 | 4
+    flags = header_flags(meta)
     h = b"JGHOST\r\n" + struct.pack("<HHIIHHHHBBH", VERSION, HEADER, GAMEPLAY_ID, SCHEMA_ID, MASK_ALL, meta["char"], 0xFFFF, 0xFFFF,
                                     meta.get("level", 4), flags, 0)
     if meta.get("format", 1) == 2: h = h[:8] + struct.pack("<H", 2) + h[10:]
@@ -988,6 +994,8 @@ def main(argv=None):
     b.add_argument("--no-strings", dest="strings", action="store_false", help="P1 chunks: no attack strings joined")
     b.add_argument("--player", help="format 2: only the fighters tagged with this player tag (# player lines), any slot")
     b.add_argument("--walk-piece", type=int, default=30, help="ticks per walk piece of the neutral action (P1: 30)")
+    b.add_argument("--share-agreed", dest="share", action="store_true", help="header flag: the player agreed to share this ghost (default off)")
+    b.add_argument("--credit-alias", dest="credit", action="store_true", help="header flag: credit the player by alias (default off)")
     b.add_argument("--no-ngram", dest="ngram", action="store_false", help="no ngrm section (the sequence layer: what follows a chunk after a hit)")
     b.add_argument("--format", type=int, choices=[1, 2], default=1, help="2: write the optional idnt identity section (old loaders skip it)")
     b.add_argument("--ghost-id", help="idnt: 32 hex digits, the stable ghost id (default: random)"); b.add_argument("--ghost-version", type=int, default=1)

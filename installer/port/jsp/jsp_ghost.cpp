@@ -1,5 +1,5 @@
 /* ENHANCEMENT (opt-in, off by default): the ghost CPU, Phases 1-2. With JSP_GHOST_PLAY=<file.jghost>, a ghost built from recordings
- * (D:\jsp-audit\ghost\tools\p1\ghost_build.py) plays one CPU slot of an OFFLINE fight -- by default setup slot 2, the human's opponent --
+ * (installer/tools/ghost_build.py) plays one CPU slot of an OFFLINE fight -- by default setup slot 2, the human's opponent --
  * for the whole match. Pure part (file, key, policy): jsp_ghost_core.h, host-tested by installer/tools/ghost_core_test.cpp.
  *
  * Settings (play_settings.txt or the environment): JSP_GHOST_PLAY=<file>, JSP_GHOST_LEVEL=1..4 (Easy, Normal, Hard, Full; default the
@@ -113,10 +113,11 @@ bool load_one(const char* key, jgh::Ghost* g)
     if (!jsp_setting_get(key, p, sizeof p) || !p[0]) return false;
     std::vector<uint8_t> d;
     std::string why;
-    if (!read_file(p, &d)) { std::printf("[ghost] refused %s: cannot read the file\n", p); std::fflush(stdout); return false; }
-    if (!jgh::load(d.data(), d.size(), g, &why)) { std::printf("[ghost] refused %s: %s\n", p, why.c_str()); std::fflush(stdout); return false; }
+    const char* pn = p; for (const char* q = p; *q; q++) if (*q == '\\' || *q == '/') pn = q + 1;   // logs name the file only (support bundles)
+    if (!read_file(p, &d)) { std::printf("[ghost] refused %s: cannot read the file\n", pn); std::fflush(stdout); return false; }
+    if (!jgh::load(d.data(), d.size(), g, &why)) { std::printf("[ghost] refused %s: %s\n", pn, why.c_str()); std::fflush(stdout); return false; }
     std::printf("[ghost] loaded %s (%s): char %u, alias %s, %s, gameplay %08X, recorder build %08X, keys L0..L3 %zu/%zu/%zu/%zu, actions %zu, matches %u%s\n",
-                p, key, g->character, g->alias.c_str(), (g->flags & 1) ? "house ghost" : "player ghost", g->gameplay, g->build, g->keys[0].size(),
+                pn, key, g->character, g->alias.c_str(), (g->flags & 1) ? "house ghost" : "player ghost", g->gameplay, g->build, g->keys[0].size(),
                 g->keys[1].size(), g->keys[2].size(), g->keys[3].size(), g->act.size(), g->matches, g->style.on ? ", style profile" : "");
     std::fflush(stdout);
     return true;
