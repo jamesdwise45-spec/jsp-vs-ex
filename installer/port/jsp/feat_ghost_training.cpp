@@ -107,6 +107,7 @@ extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on);
 extern "C" int jsp_tr_undummy(void);                // jsp_game.cpp: the dummy's pads back on the CPU driver
 extern "C" int jsp_tr_redummy(void);                // jsp_game.cpp (review G2): those pads the dummy again (practice rules only)
 extern "C" int jsp_tr_pause_info(int* depth, int* row);   // jsp_game.cpp: the game's pause menu (depth 1 = its Yes / No box)
+extern "C" int jsp_tr_fighters(uint32_t* health, uint32_t* place, int* slot, int* team, int max);   // jsp_game.cpp: health objects and places
 extern "C" int jsp_setting_get(const char* key, char* out, int n);
 extern "C" void jsp_setting_set_live(const char* key, const char* value);
 extern "C" __attribute__((weak)) int jsp_net_lobby_phase(void);
@@ -411,6 +412,7 @@ jgt::Report panel_report();
 bool have_panel();
 jgt::Report g_drill_report;
 unsigned long long g_commit_at = 0;   // a Restart request's Yes, until the reload is seen
+jgt::YesEdge g_yes_edge; bool g_yes_seen = false;   // SGM: Cross on the Restart box's Yes, seen on Player 1's pad read (jsp_gt_pad)
 jgt::RestartWatch g_rwatch;           // the reload that confirms it (from the pause going away; ticks, not a wall-clock window)
 int g_commit_req = 0, g_commit_level = 2, g_prev_level = 2;
 bool g_run_match = false;           // the driver's current run is a ghost match (not a drill)
@@ -1194,6 +1196,89 @@ extern "C" void jsp_gt_cs_set(int on)
     } else if (g_flow.armed()) { g_flow.cs_arm(false); if (!g_flow.live()) jsp_ghost_gt_disarm("Character Select"); g_gen++; }
 }
 
+// SGM: a Restart request's Yes, committed: from the seen Yes (jsp_gt_pad: Cross on the box's Yes, before the game runs its Restart), the
+// pause list back on row 0 (jsp_ghost_menu_opened: the game's after-Yes list), or the old guess (the pause away kYesMs). seen: the Yes was
+// seen (no guess: never undone for want of a reload, only by the pause list coming back on the Restart row).
+void fighters_snap(jgt::FighterSnap* s)
+{
+    *s = jgt::FighterSnap();
+    uint32_t h[4], pl[4]; int sl[4], tm[4];
+    const int n = jsp_tr_fighters(h, pl, sl, tm, 4);
+    for (int i = 0; i < n && i < 4; i++) {
+        if (!plausible(h[i]) || vm_read32(h[i]) != 0x00875198u || !plausible(pl[i])) return;
+        s->hp[i] = (int32_t)vm_read32(h[i] + 0x90); s->mx[i] = (int32_t)vm_read32(h[i] + 0x98);
+        const uint32_t xw = vm_read32(pl[i] + 0x10), zw = vm_read32(pl[i] + 0x18);
+        std::memcpy(&s->x[i], &xw, 4); std::memcpy(&s->z[i], &zw, 4);
+    }
+    s->n = n < 4 ? n : 4;
+}
+std::string snap_text(const jgt::FighterSnap& s)
+{
+    std::string t; char b[96];
+    for (int i = 0; i < s.n; i++) { std::snprintf(b, sizeof b, "%s[%d] hp %d/%d at %.2f %.2f", i ? ", " : "", i, (int)s.hp[i], (int)s.mx[i], s.x[i], s.z[i]); t += b; }
+    return t.empty() ? std::string("no fighters found") : t;
+}
+jgt::FighterSnap g_snap_yes;          // the fighters at the seen Yes
+jgt::FighterSnap g_snap_run;          // the fighters on the last running tick (the pause holds them so: the Yes falls back on it when the
+                                      // fighters cannot be found under the pause)
+void snap_at_yes() { fighters_snap(&g_snap_yes); if (g_snap_yes.n <= 0) g_snap_yes = g_snap_run; }
+bool g_commit_seen = false;           // the last commit came from a seen Yes
+int g_snap_check = 0;                 // 1: compare with the first running tick after the pause; 2: log again 1 s later
+unsigned long long g_snap_log_at = 0;
+void commit_now(unsigned long long now, bool seen, const char* how)
+{
+    g_commit_seen = seen;
+    say("the game's Yes (%s)", how);
+#if JSP_GT_CC
+    if (g_cc_req && !g_flow.pending()) {   // our restart for the edits happened: a fresh match with them
+        g_cc_req = false; g_time_was = -1;
+        g_run_match = false; g_counted = false; log_reset();
+        g_commit_at = now; g_commit_req = 0; g_commit_level = g_flow.level(); g_rwatch.begin(now);
+        push_tune("the match restarted with your edits"); push_tune_now();
+        jsp_ghost_gt_begin();
+        say("the match restarts with your ghost edits");
+        return;
+    }
+#endif
+    if (!g_flow.pending()) return;
+    const int req = g_flow.pending(); g_prev_level = g_flow.level();
+    g_flow.commit(); g_time_was = -1;
+    g_run_match = false; g_counted = false; log_reset();   // GT1: a restart is not a match end (no win / loss, no panel); the new fight logs afresh
+    g_commit_at = now; g_commit_req = req; g_commit_level = g_prev_level;   // review S6: confirmed by the fighters' reset or a reload (checked in the tick)
+    g_rwatch.begin(now);
+    if (req == jgt::kReqStart) { if (arm_driver("Start Ghost Match")) jsp_ghost_gt_begin(); else all_off("the ghost could not be loaded"); }
+    else if (req == jgt::kReqLevel) {
+        jsp_ghost_gt_level(g_flow.level());
+#if JSP_GT_CC
+        cc_level(g_flow.level()); if (g_tune_pending) push_tune("the match restarted"); push_tune_now();
+#endif
+        jsp_ghost_gt_begin(); }
+    else if (req == jgt::kReqBack) jsp_ghost_gt_disarm("Back to Training");
+    else if (req == jgt::kReqDrill) {   // GT1: "Practice this": practice rules, the ghost plays on, the fighters put at the spot
+        const jgt::Drill d = jgt::drill_of(g_drill_report);
+        int place = d.place; std::string text = d.text;
+#if JSP_GT_CC
+        if (g_drill_cc) { place = jgd::place_kind(g_drill_spec.band); text = jgd::words(g_drill_spec); }   // the drill an Advice line asked for
+#endif
+        if (arm_driver("Practice this")) { jsp_ghost_gt_begin(); g_place_kind = place; g_place_at = now + 1500; say("drill: %s", text.c_str()); }
+        else all_off("the ghost could not be loaded");
+    }
+    say(req == jgt::kReqBack ? "the match restarts with the practice rules" : req == jgt::kReqDrill ? "the fight restarts as a drill (practice rules)"
+                             : "the match restarts as a ghost match");
+}
+// review S6: a committed Yes taken back (no Restart seen after a guess, or the pause list back on the Restart row after a seen Yes)
+void commit_undo(const char* why)
+{
+    g_commit_at = 0; g_rwatch.stop(); g_snap_check = 0;
+    say("%s: the request is undone (the fight goes on as it was)", why);
+    if (g_commit_req == jgt::kReqStart || g_commit_req == jgt::kReqDrill) all_off("no restart seen");
+    else if (g_commit_req == jgt::kReqLevel) { jsp_ghost_gt_level(g_commit_level); g_flow.set_next(g_commit_level);
+#if JSP_GT_CC
+        cc_level(g_commit_level);
+#endif
+    }
+}
+
 // Once per port-0 pad read (jsp_game.cpp game_pad_filter): the rules, the requests, the offline gate.
 extern "C" void jsp_gt_tick(void)
 {
@@ -1237,42 +1322,23 @@ extern "C" void jsp_gt_tick(void)
     if (!pend || paused) { gone_at = 0; if (!g_commit_at) g_rwatch.stop(); }
     else if (!gone_at) { gone_at = now; if (!g_commit_at) g_rwatch.begin(now); }   // the reload watch starts when the pause goes
     g_rwatch.see(now, fight, paused);
-#if JSP_GT_CC
-    if (g_cc_req && !g_flow.pending() && gone_at && now - gone_at >= kYesMs) {   // our restart for the edits happened: a fresh match with them
-        g_cc_req = false; g_time_was = -1;
-        g_run_match = false; g_counted = false; log_reset();
-        g_commit_at = now; g_commit_req = 0; g_commit_level = g_flow.level(); if (!g_rwatch.on) g_rwatch.begin(now);
-        push_tune("the match restarted with your edits"); push_tune_now();
-        jsp_ghost_gt_begin();
-        say("the match restarts with your ghost edits");
-    } else
-#endif
-    if (g_flow.pending() && gone_at && now - gone_at >= kYesMs) {   // the Restart happens
-        const int req = g_flow.pending(); g_prev_level = g_flow.level();
-        g_flow.commit(); g_time_was = -1;
-        g_run_match = false; g_counted = false; log_reset();   // GT1: a restart is not a match end (no win / loss, no panel); the new fight logs afresh
-        g_commit_at = now; g_commit_req = req; g_commit_level = g_prev_level;   // review S6: confirmed by the fight reload (checked below)
-        if (!g_rwatch.on) g_rwatch.begin(now);
-        if (req == jgt::kReqStart) { if (arm_driver("Start Ghost Match")) jsp_ghost_gt_begin(); else all_off("the ghost could not be loaded"); }
-        else if (req == jgt::kReqLevel) {
-            jsp_ghost_gt_level(g_flow.level());
-#if JSP_GT_CC
-            cc_level(g_flow.level()); if (g_tune_pending) push_tune("the match restarted"); push_tune_now();
-#endif
-            jsp_ghost_gt_begin(); }
-        else if (req == jgt::kReqBack) jsp_ghost_gt_disarm("Back to Training");
-        else if (req == jgt::kReqDrill) {   // GT1: "Practice this": practice rules, the ghost plays on, the fighters put at the spot
-            const jgt::Drill d = jgt::drill_of(g_drill_report);
-            int place = d.place; std::string text = d.text;
-#if JSP_GT_CC
-            if (g_drill_cc) { place = jgd::place_kind(g_drill_spec.band); text = jgd::words(g_drill_spec); }   // the drill an Advice line asked for
-#endif
-            if (arm_driver("Practice this")) { jsp_ghost_gt_begin(); g_place_kind = place; g_place_at = now + 1500; say("drill: %s", text.c_str()); }
-            else all_off("the ghost could not be loaded");
-        }
-        say(req == jgt::kReqBack ? "the match restarts with the practice rules" : req == jgt::kReqDrill ? "the fight restarts as a drill (practice rules)"
-                                 : "the match restarts as a ghost match");
+    if (g_yes_seen && !pend) g_yes_seen = false;
+    { static unsigned k = 0; if (fight && !paused && (k++ & 3) == 0) fighters_snap(&g_snap_run); }   // SGM: the fighters as they run
+    if (pend && (g_yes_seen || (gone_at && now - gone_at >= kYesMs))) {   // the Restart happens (the seen Yes, or the old guess)
+        const bool seen = g_yes_seen; g_yes_seen = false;
+        commit_now(now, seen, seen ? "Cross on Yes, seen" : "guessed: the pause stayed away 400 ms");
     }
+    // SGM: the Restart's proof is the fighters (it resets them in place, no reload): the first running tick after a seen Yes against the
+    // snapshot at the Yes (before the LOWHP test cap below), and one log line 1 s later
+    if (g_snap_check && g_commit_at && fight && !paused && (g_snap_check == 1 || now >= g_snap_log_at)) {
+        jgt::FighterSnap n; fighters_snap(&n);
+        const bool reset = jgt::fight_reset(g_snap_yes, n);
+        say(g_snap_check == 1 ? "fighters first after the Yes: %s (at the Yes: %s)" : "fighters 1 s after the Yes: %s (at the Yes: %s)", snap_text(n).c_str(), snap_text(g_snap_yes).c_str());
+        if (reset) { g_commit_at = 0; g_rwatch.stop(); g_snap_check = 0; say("the game's Restart confirmed (the fighters were reset)"); }
+        else if (g_snap_check == 1) { g_snap_check = 2; g_snap_log_at = now + 1000; }
+        else g_snap_check = 0;
+    }
+    if (!g_commit_at) g_snap_check = 0;
     // the rules: saved and turned off for a ghost match, put back as they were after it
     if (g_flow.live()) {
         const jgt::TrainState want = g_rules.enter(state_now(), g_flow.level());
@@ -1321,16 +1387,12 @@ extern "C" void jsp_gt_tick(void)
     static unsigned long long up_since = 0, down_since = 0;
     if (fight) { if (!up_since) up_since = now; down_since = 0; } else { if (!down_since) down_since = now; if (now - down_since > 1500) up_since = 0; }
     const bool fight_steady = fight && up_since && now - up_since >= 5000;
-    if (g_commit_at && (g_rwatch.reloaded || !fight)) { g_commit_at = 0; g_rwatch.stop(); say("the game's Restart confirmed (the fight reloads)"); }
-    else if (g_commit_at && g_rwatch.undo_due(now)) {   // review S6: no reload, so the guessed Yes was wrong (the pause closed another way): undone
-        g_commit_at = 0; g_rwatch.stop();
-        say("no fight reload after the guessed Yes (the fight ran on 15 s): the request is undone (the fight goes on as it was)");
-        if (g_commit_req == jgt::kReqStart || g_commit_req == jgt::kReqDrill) all_off("no restart seen");
-        else if (g_commit_req == jgt::kReqLevel) { jsp_ghost_gt_level(g_commit_level); g_flow.set_next(g_commit_level);
-#if JSP_GT_CC
-            cc_level(g_commit_level);
-#endif
-        }
+    if (g_commit_at && (g_rwatch.reloaded || (!fight && !paused))) { g_commit_at = 0; g_rwatch.stop(); say("the game's Restart confirmed (the fight reloads)"); }
+    else if (g_commit_at && g_rwatch.undo_due(now)) {
+        if (g_commit_seen) {   // SGM: a seen Yes is no guess: the ghost match goes on (the Restart may have left the fighters where they stood)
+            g_commit_at = 0; g_rwatch.stop();
+            say("WARNING: no fighter reset or reload seen after the Yes (15 s); the ghost match goes on");
+        } else commit_undo("no fight reload after the guessed Yes (the fight ran on 15 s)");   // review S6: the pause closed another way
     }
     if (!g_was_live && live) { g_end_state = -1; log_reset(); g_counted = false; }
     if (live && g_flow.live() && !g_counted) {
@@ -1666,6 +1728,24 @@ extern "C" void jsp_ghost_menu_opened(int game_row)
     }
     if (g_flow.pending() == jgt::kReqDrill && game_row == jgt::kGameRestart) g_drill_cc = false;
 #endif
+    // SGM: a seen Yes whose box answered otherwise after all (the list back on the Restart row): taken back, as a No
+    if (g_commit_at && g_commit_seen && game_row == jgt::kGameRestart && !g_flow.pending()) {
+        if (g_time_was >= 0) set_time(g_time_was, nullptr);
+        g_time_was = -1;
+        commit_undo("the pause list came back on Restart after the Yes");
+        return;
+    }
+    // SGM: the backup Yes: the game's list back on row 0 is its after-Yes list (run g3); a request still waiting commits here
+    bool waiting = g_flow.pending() != 0;
+#if JSP_GT_CC
+    waiting = waiting || g_cc_req;
+#endif
+    if (game_row == 0 && waiting) {
+        snap_at_yes();
+        commit_now(GetTickCount64(), true, "the pause list back on row 0");
+        g_snap_check = g_commit_at ? 1 : 0;
+        return;
+    }
     if (!g_flow.pending() || game_row != jgt::kGameRestart) return;
     say("the game's Restart was declined: nothing changes");
     if (g_time_was >= 0) set_time(g_time_was, nullptr);
@@ -1691,15 +1771,23 @@ extern "C" void jsp_gt_pad(uint32_t port, uint16_t* b)
     if (port != 0) return;
 #if JSP_GT_CC
     g_p1_buttons = *b;   // lane 1's support-call count reads Player 1's buttons (the default layout's L1)
-    if (!g_flow.pending() && !g_cc_req) { nudge.reset(); return; }
+    if (!g_flow.pending() && !g_cc_req) { nudge.reset(); g_yes_edge.reset(); return; }
 #else
-    if (!g_flow.pending()) { nudge.reset(); return; }
+    if (!g_flow.pending()) { nudge.reset(); g_yes_edge.reset(); return; }
 #endif
     int depth = -1, row = 0;
     const bool box = jsp_tr_pause_info(&depth, &row) && depth >= 1;
     const bool was_done = nudge.done;
     if (const uint16_t add = nudge.poll((unsigned)GetTickCount64(), box, row)) *b = (uint16_t)((*b & ~0x0050u) | add);   // Up alone, no Down
     if (nudge.done && !was_done) { std::printf("[ghostgt] the game's box: cursor %s\n", row != nudge.row0 ? "moved to Yes" : "left as it was (time)"); std::fflush(stdout); }
+    // SGM: Cross on the box's Yes (in the word the game gets now): the request commits here, before the game runs its Restart, with the
+    // fighters taken as they stand (the proof of the Restart is their reset)
+    if (g_yes_edge.poll(box && depth == 1, row, *b)) {
+        snap_at_yes();
+        std::printf("[ghostgt] the game's box: Cross on Yes (row %d): committed now; fighters %s\n", row, snap_text(g_snap_yes).c_str()); std::fflush(stdout);
+        commit_now(GetTickCount64(), true, "Cross on Yes, seen");
+        g_snap_check = g_commit_at ? 1 : 0;
+    }
 }
 
 // GT1: everything the ghost screens show, in one struct (jgt::Panel), for the menu painter (lane menu-a)
