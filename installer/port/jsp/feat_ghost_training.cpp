@@ -124,7 +124,7 @@ void test_lowhp_step(bool on)
         const uint32_t h = g_health[i];
         if (!plausible(h) || vm_read32(h) != 0x00875198u) continue;
         const int32_t hp = (int32_t)vm_read32(h + 0x90), mx = (int32_t)vm_read32(h + 0x98);
-        if (mx <= 0 || mx > 100000) continue;
+        if (mx <= 0) continue;
         const int32_t cap = mx * pm / 1000 < 1 ? 1 : mx * pm / 1000;
         if (hp > cap) { vm_write32(h + 0x90, (uint32_t)cap); if (said++ < 12) { std::printf("[ghostgt] TEST JSP_GT_TEST_LOWHP: health %08X %d -> %d (of %d)\n", h, hp, cap, mx); std::fflush(stdout); } }
     }
@@ -597,6 +597,11 @@ extern "C" void jsp_gt_tick(void)
     if (!fight) g_nhealth = 0;
     // the match's end: the local win / loss count (no J-Points or records)
     const bool live = jsp_ghost_gt_live() != 0;
+    // FIX (run g12): the fight HUD blinks away for a moment on a restart's reload; a match counts only after its fight was up 5 s, and the
+    // HUD counts as gone only after 3 s away
+    static unsigned long long up_since = 0, down_since = 0;
+    if (fight) { if (!up_since) up_since = now; down_since = 0; } else { if (!down_since) down_since = now; if (now - down_since > 1500) up_since = 0; }
+    const bool fight_steady = fight && up_since && now - up_since >= 5000;
     if (!g_was_live && live) { g_end_state = -1; g_log.reset(); g_counted = false; }
     if (live && g_flow.live() && !g_counted) {
         const jgh::Ghost* a = nullptr; const jgh::Ghost* b = nullptr; int32_t vg = -1; int pv = jgh::kU; jgh::Stats st;
@@ -608,12 +613,13 @@ extern "C" void jsp_gt_tick(void)
                 g_log.tick(f, have ? &act : nullptr, g_end_op.hp);
             }
         }
-        if (fight) g_run_match = true;
+        if (fight_steady) g_run_match = true;
     }
     // FIX (run g9b): the end of a ghost match is the round's decision (the result word, or our time rule run out), or the fight HUD going
     // away, or the driver letting go: whichever comes first, counted once
     if (g_run_match && !g_counted && g_end_state <= 0 && rule_time_up()) g_end_state = 3;
-    const bool decided = g_run_match && !g_counted && (g_end_state > 0 || (!fight && !paused) || (g_was_live && !live));
+    const bool hud_gone = !fight && !paused && down_since && now - down_since >= 3000;
+    const bool decided = g_run_match && !g_counted && (g_end_state > 0 || hud_gone || (g_was_live && !live));
     if (g_was_live && !live && !g_run_match && !g_counted) say("the ghost let go of slot 2 (a drill or practice: not counted)");
     if (g_was_live && !live) g_counted = false;
     if (decided) {
