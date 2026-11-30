@@ -407,7 +407,7 @@ extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on)
     static int play = 0;
     if (play_on >= 0) play = play_on;
     if (record_on == 0 && g_rec_write) { g_rec_write = false; if (g_f) close_file("recording turned off in the Training menu"); }
-    else if (record_on == 1 && !g_rec_write) { g_rec_write = true; std::printf("[ghost] recorder on (Training menu): offline fights go to run\\ghost_rec from the next fight\n");   // gt0 (review nit): no full path in logs std::fflush(stdout); }
+    else if (record_on == 1 && !g_rec_write) { g_rec_write = true; std::printf("[ghost] recorder on (Training menu): offline fights go to run\\ghost_rec from the next fight\n"); std::fflush(stdout); }   // gt0 (review nit): no full path in logs
     g_ghost_rec_on = (play || g_rec_write || g_ghost_play_on) ? 1 : 0;
     return 1;
 }
