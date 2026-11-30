@@ -107,6 +107,7 @@ struct Ws5cArt {
     Image step_no[5];             // number_000..004: Customize's brushed "01".."05" (the setup's step numerals), customize_deck_US.srd
     Image info_pl, bar_long;      // info_pl_000 (the online search result's info panel), pl_ar_long_000 (a dark slanted label bar)
     Image line;                   // battle_result_line_000: the results' soft rule
+    Image hatena;                 // hatena_000: the online lobby's chrome "?" (the help line's Why?), online_charasele_lobby_US.srd
     bool buttons_ok() const { return set_pl[0].ok() && set_pl[1].ok() && set_pl[2].ok(); }
     bool rim_ok() const { return set_ef[0].ok() && set_ef[1].ok(); }
     bool digits_gold_ok() const { for (int i = 0; i < 10; i++) if (!digit_gold[i].ok()) return false; return true; }
@@ -200,6 +201,8 @@ inline Extra load_extra(jmods::Io& io, std::vector<std::string>& log)
             w.info_pl = srd_image16(s2, v2, "info_pl_000.png");
         if (deep(p, "progress/online/battle/progress_scene_online_battle_US_m.pak", "online_room_US_m.pak", "online_room_US.srd", s2, v2))
             w.bar_long = srd_image16(s2, v2, "pl_ar_long_000.png");
+        if (deep(p, "progress/online/battle/progress_scene_online_battle_US_m.pak", "online_charasele_lobby_US_m.pak", "online_charasele_lobby_US.srd", s2, v2))
+            w.hatena = srd_image16(s2, v2, "hatena_000.png");
         const jmods::Archive b = jmods::load_archive(io, "partition_op_battle_ps3.cpk");
         Bytes bm, bv;
         if (!b.rows.empty() && jpart::cpk_get(io, b, "battle/battle_ui/battle_ui_US_m.pak", bm) && jpart::cpk_get(io, b, "battle/battle_ui/battle_ui_US_v.pak", bv)) {
@@ -1486,6 +1489,7 @@ inline Ws5cGlyph ws5c_glyph(const Set& S, int g)
     case 8: o.a = ok(e.btn_start); break;
     case 9: o.a = ok(e.btn_l1); if (!o.a) o.pre = "L1"; break;   // help words: L1 alone
     case 10: o.a = ok(e.btn_r1); break;                              // R1 alone
+    case 11: o.a = ok(e.w5c.hatena); if (!o.a) o.pre = "Why?"; break;   // the help line's "Why?": the online lobby's chrome "?"
     default: break;
     }
     if (!o.a && o.b) { o.a = o.b; o.b = nullptr; }
@@ -1545,6 +1549,7 @@ inline std::vector<Ws5cUnit> ws5c_units(const std::string& line)
         const int g = ws5c_button_word(b);
         const bool plus = (i + 1 < w.size() && w[i + 1] == "+") || (i > 0 && w[i - 1] == "+");
         if (g >= 0 && (colon || plus) && b != "Up" && b != "Down" && b != "Left" && b != "Right") { u.push_back({ "", g }); continue; }
+        if (t == "Why?" && !u.empty() && u.back().glyph == 5) { u.push_back({ "", 11 }); continue; }   // Triangle: Why? -> the glyph and the "?" mark
         u.push_back({ t, -1 });
     }
     return u;
@@ -1650,16 +1655,19 @@ inline Pic paint_ws_toast(const Set& S, const std::string& text_in)
     const std::string text = ws5c_no_record(text_in);
     WsView q; q.toast = text;
     const WsRect r = ws_geom(S, q).toast;
-    // the parts: "<what changed>:" on the online room's dark label bar (amber), the steps (warm white), "Still you" (gold) and its share in the
-    // results' chrome digits
+    // the parts: "<what changed>:" on the online room's dark label bar (amber), the steps (warm white), and a closing "<meter name> NN%"
+    // sentence (the model's words, whatever the meter is called: "Original play 86%") in gold with its share in the results' chrome digits
     std::string head, rest = text, still, pct;
     const size_t colon = text.find(": ");
     if (colon != std::string::npos && colon < 32) { head = text.substr(0, colon + 1); rest = text.substr(colon + 1); }
-    const size_t sy = rest.rfind("Still you");
-    if (sy != std::string::npos) {
-        still = rest.substr(sy); rest = rest.substr(0, sy);
-        const size_t d = still.find_first_of("0123456789");
-        if (d != std::string::npos && still.back() == '%') { pct = still.substr(d); still = still.substr(0, d); }
+    if (!rest.empty() && rest.back() == '%') {
+        size_t d = rest.size() - 1; while (d > 0 && rest[d - 1] >= '0' && rest[d - 1] <= '9') d--;
+        const size_t dot = rest.rfind(". ", d);
+        const size_t s0 = dot == std::string::npos ? 0 : dot + 2;
+        // only a short closing sentence that is words then the share ("Original play 86%"), never a whole line of numbers
+        if (d < rest.size() - 1 && d > s0 && d - s0 <= 24 && rest.find_first_of("0123456789", s0) == d) {
+            still = rest.substr(s0, d - s0); pct = rest.substr(d); rest = rest.substr(0, s0);
+        }
     }
     auto width = [&](float sc) {
         return ws_tw(S, head, sc) + (head.empty() ? 0 : 14) + ws_tw(S, rest, sc) + ws_tw(S, still, sc) + (pct.empty() ? 0.0f : ws5c_number(nullptr, S, 0, 0, pct, 34 * sc / 0.8f, false));
@@ -1803,12 +1811,15 @@ inline void ws5c_bar(Canvas& c, const Set& S, float x, float y, float w, double 
     const Ws5cArt& w5 = S.extra.w5c; const jpart::MenuA* m = S.menu;
     const float f = std::clamp(float(p), 0.0f, 1.0f);
     if (w5.gauge_ok()) {
-        const Image& tr = w5.gauge[0]; const Image& fl = w5.gauge[gold ? 2 : 1];
-        c.image(tr, x, y, w, 16, 1.0f);
-        if (f > 0) c.image(fl, 0, 0, fl.w * f, float(fl.h), x, y, w * f, 16, 1.0f);
+        // readable: 24 px (the art's 16 scaled 1.5), seated in the pause row band so the dark track shows against the panel; the track
+        // drawn twice (its own art is faint at the panel's dark); the fill cut to the share
+        const float H = 24; const Image& tr = w5.gauge[0]; const Image& fl = w5.gauge[gold ? 2 : 1];
+        if (S.art->band.ok()) c.image(S.art->band, 0, 0, float(S.art->band.w), 50, x - 8, y - 7, w + 16, H + 14, 1.0f);
+        c.image(tr, x, y, w, H, 1.0f); c.image(tr, x, y, w, H, 0.8f);
+        if (f > 0) c.image(fl, 0, 0, fl.w * f, float(fl.h), x, y, w * f, H, 1.0f);
         if (f > 0 && w5.gauge_ef.ok() && count < 1.0f) {   // the glow riding the head as it fills, gone when it settles
-            const float gw = 40; const Image& e = w5.gauge_ef;
-            c.image(e, e.w - 24.0f, 0, 24, float(e.h), x + w * f - gw * 0.6f, y - 8, gw, 32, 0.9f * (1 - count), jpskin::GLOW);
+            const float gw = 48; const Image& e = w5.gauge_ef;
+            c.image(e, e.w - 24.0f, 0, 24, float(e.h), x + w * f - gw * 0.6f, y - 12, gw, 48, 0.9f * (1 - count), jpskin::GLOW);
         }
         return;
     }
@@ -1898,7 +1909,8 @@ inline void ws5c_paint_card(Canvas& c, const Set& S, const WsCard& k, float coun
             const float x = i ? xb : xa;
             ws5c_label(c, S, x, 152, lab[i], cw);
             ws5c_number(&c, S, x, 214, big[i], 54, i == 1);
-            ws5c_ink(c, S, x + cw - ws_tw(S, ws_fit(S, sz[i], cw * 0.5f, 0.58f), 0.58f), 210, ws_fit(S, sz[i], cw * 0.5f, 0.58f), 0.58f, kWs5cGrey);
+            const std::string szc = ws_fit(S, ws_count_word(sz[i], count), cw * 0.5f, 0.58f);   // the sample counts up in step with the share
+            ws5c_ink(c, S, x + cw - ws_tw(S, szc, 0.58f), 210, szc, 0.58f, kWs5cGrey);
             ws5c_bar(c, S, x, 236, cw, p[i], i == 1, count);
         }
         if (e5.arrows_ok()) {   // Character Select's window arrow between them: "compared with"
@@ -1908,13 +1920,27 @@ inline void ws5c_paint_card(Canvas& c, const Set& S, const WsCard& k, float coun
         int n = 0;
         for (const std::string& l : k.lines)
             for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.62f, 2)) if (n < 2) ws5c_rich(c, S, L, 308 + 24.0f * n++, w, 0.62f, {});
-    } else {
+    } else if (k.kind == 3) {
+        // a progress card ("Rebuild my ghost"): the share done in the timer's gold digits, one wide results gauge filling, the step words
         ws5c_frame(c, S, L - 22, 114, R - L + 44, 222);
+        const double p = std::clamp(k.pa, 0.0, 1.0);
+        const std::string pc = std::to_string(int(std::lround(p * 100))) + "%";
+        ws5c_label(c, S, L, 152, k.lines.empty() ? std::string("Working") : k.lines[0], R - L - 180);
+        ws5c_number(&c, S, R - ws5c_number(nullptr, S, 0, 0, pc, 50, true), 206, pc, 50, true);
+        ws5c_bar(c, S, L, 222, R - L, p, true, p < 1 ? 0.4f : 1.0f);   // the head glow while it runs
         int n = 0;
-        for (const std::string& l : k.lines)
-            for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.72f, 3)) if (n < 6) ws5c_rich(c, S, L, 156 + 32.0f * n++, w, 0.72f, {});
+        for (size_t i = 1; i < k.lines.size(); i++)
+            for (const std::string& w : ws_wrap(S, ws5c_no_record(k.lines[i]), R - L, 0.64f, 2)) if (n < 3) { ws5c_rich(c, S, L, 276 + 26.0f * n, w, 0.64f, {}, i > 1); n++; }
+    } else {
+        // lines only (confirm, result, a card without numbers): the panel sized to its lines, centred in the body's room
+        std::vector<std::string> ls;
+        for (const std::string& l : k.lines) for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.72f, 3)) if (ls.size() < 6) ls.push_back(w);
+        const float bh = std::max(110.0f, ls.size() * 32.0f + 52), by = 114 + std::max(0.0f, (222 - bh) / 2);
+        ws5c_frame(c, S, L - 22, by, R - L + 44, bh);
+        const float y0 = by + (bh - ls.size() * 32.0f) / 2 + 23;
+        for (size_t i = 0; i < ls.size(); i++) ws5c_rich(c, S, L, y0 + 32.0f * i, ls[i], 0.72f, {});
     }
-    ws5c_capsules(c, S, W, 352, { { 0, k.act1, 0 }, { 4, k.act2, 1 }, { 1, "Close", 2 } });
+    ws5c_capsules(c, S, W, 352, { { 0, k.act1, 0 }, { 4, k.act2, 1 }, { 1, k.kind == 3 ? "Cancel" : "Close", 2 } });
 }
 // The "Coming next" card (WsCard kind 1): the next version's items and an OK button (lane 5e)
 inline void ws5c_paint_next(Canvas& c, const Set& S, const WsCard& k, float count)
