@@ -2283,8 +2283,9 @@ namespace JStarsLauncher
                                                                                RedirectStandardOutput = true, WorkingDirectory = dir };
                     using (Process pr = Process.Start(psi))
                     {
-                        line = pr.StandardOutput.ReadToEnd().Trim();
-                        if (!pr.WaitForExit(30000)) { try { pr.Kill(); } catch (Exception) { } }
+                        var outTask = pr.StandardOutput.ReadToEndAsync();   // read while waiting, so the 30 s limit really applies
+                        if (!pr.WaitForExit(30000)) { try { pr.Kill(); } catch (Exception) { } line = "HD textures: the status check took over 30 s"; }
+                        else line = outTask.Wait(5000) ? outTask.Result.Trim() : "";
                     }
                 }
                 catch (Exception) { line = ""; }
