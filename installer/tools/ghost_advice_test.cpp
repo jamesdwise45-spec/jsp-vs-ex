@@ -358,6 +358,7 @@ static jgs::MatchLine line_of(const Spec& s, int day)
     l.s.finished_ = true;
     return l;
 }
+static void check_no_record(const jga::Result& r);
 static void check_wording(const jga::Result& r)
 {
     static const char* banned[] = { "bad", "weak", "poor", "terrible", "should", "mistake", "fail", "wrong", "lazy", "noob", "careless", "never", "always", "awful", "sloppy" };
@@ -370,7 +371,39 @@ static void check_wording(const jga::Result& r)
         for (const char* w : banned) { CHECK(!lower_has(a.headline, w)); CHECK(!lower_has(a.why, w)); CHECK(!lower_has(a.action_word, w)); }
         if (a.headline.size() > 90 || count_pct(a.headline) < 2) std::printf("  wording: %s\n", a.headline.c_str());
     }
-    for (const jga::Waiting& w : r.waiting) { CHECK(w.text.rfind("Not enough data yet", 0) == 0 && w.text.size() <= 90 && ascii(w.text)); }
+    for (const jga::Waiting& w : r.waiting) { CHECK(w.text.rfind("Not enough", 0) == 0 && w.text.size() <= 90 && ascii(w.text)); }
+    check_no_record(r);
+}
+// owner ruling 2026-11-30: no win / loss count, record, win rate or streak in any text the player can see
+static bool shows_record(std::string s)
+{
+    for (char& c : s) if (c >= 'A' && c <= 'Z') c += 32;
+    static const char* words[] = { "wins", "losses", "win rate", "winrate", "streak", "w-l", "w/l", "record:", "victories", "defeats" };
+    for (const char* w : words) if (s.find(w) != std::string::npos) return true;
+    static const char* after[] = { " win", " won", " loss", " lost", " defeat", " victor" };   // a number right before: "3 won", "5 losses"
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] < '0' || s[i] > '9') continue;
+        size_t j = i; while (j < s.size() && s[j] >= '0' && s[j] <= '9') j++;
+        for (const char* a : after) if (s.compare(j, std::strlen(a), a) == 0) return true;
+        if (j + 1 < s.size() && (s[j] == '-' || s[j] == ':') && s[j + 1] >= '0' && s[j + 1] <= '9' && (i == 0 || s[i - 1] == ' ')) return true;   // "3-2" / "3:2"
+    }
+    for (const char* b : { "won ", "lost " }) for (size_t k = s.find(b); k != std::string::npos; k = s.find(b, k + 1)) {
+        const size_t d = k + std::strlen(b);
+        if (d < s.size() && s[d] >= '0' && s[d] <= '9') {   // "won 3": a count, unless it is a share of exchanges ("lost 89 % of exchanges")
+            size_t e = d; while (e < s.size() && s[e] >= '0' && s[e] <= '9') e++;
+            if (s.compare(e, 2, " %") != 0) return true;
+        }
+    }
+    return false;
+}
+static void check_no_record(const jga::Result& r)
+{
+    std::vector<std::string> v = { jga::to_text(r) };
+    for (const jga::Advice& a : r.all) { v.push_back(a.headline); v.push_back(a.why); v.push_back(a.action_word); v.push_back(a.ghost_word);
+                                         v.push_back(a.ev.side_a ? a.ev.side_a : ""); v.push_back(a.ev.side_b ? a.ev.side_b : ""); }
+    for (const jga::Waiting& w : r.waiting) v.push_back(w.text);
+    for (const jga::StatRow& s : r.stats) v.push_back(s.label);
+    for (const std::string& s : v) { const bool bad = shows_record(s); CHECK(!bad); if (bad) std::printf("  shows a record: %s\n", s.c_str()); }
 }
 static const jga::Advice* find(const jga::Result& r, int id) { for (const jga::Advice& a : r.all) if (a.id == id) return &a; return nullptr; }
 static const jga::Waiting* findw(const jga::Result& r, const char* s) { for (const jga::Waiting& w : r.waiting) if (!std::strcmp(w.stat, s)) return &w; return nullptr; }
@@ -438,15 +471,22 @@ static void test_advice(const jgh::Ghost& synth)
         jgs::StatsFile g;
         for (int i = 0; i < 12; i++) { Spec s; if (i % 2) { s.result = jgs::kWin; s.score = 1.2; s.cont = { 14, 20 }; } g.add(line_of(s, 20261101 + i)); }
         const jga::Result q = jga::advise(g, 39, nullptr, {});
-        CHECK(!std::strcmp(q.side_b, "wins") && q.m_b == 6);
+        CHECK(!std::strcmp(q.side_b, "won") && q.m_b == -1);
         const jga::Advice* a = find(q, 31);
         CHECK(a && a->slider == jga::kCmbCont && a->step > 0 && a->drill_goal == jga::kGoalContinue);
-        if (a) { CHECK(has(a->headline, "After a hit: you kept attacking 30 % (36 of 120), 70 % in your 6 wins")); CHECK(!std::strcmp(a->ev.side_a, "losses")); }
+        if (a) { CHECK(has(a->headline, "After a hit: you kept attacking 30 % (36 of 120), 70 % in matches you won")); CHECK(!std::strcmp(a->ev.side_a, "lost") && a->ev.matches_a == -1 && a->ev.matches_b == -1);
+        if (a) { CHECK(has(a->why, "in matches you lost (36 of 120). In matches you won: 70 % (84 of 120).")); } }
         check_wording(q);
         // 12 matches, all losses: no comparison, a waiting line for it
         jgs::StatsFile h; for (int i = 0; i < 12; i++) h.add(line_of(Spec(), 20261101 + i));
         const jga::Result z = jga::advise(h, 39, nullptr, {});
         CHECK(z.top.empty() && findw(z, "best") && z.my_best_ok);
+        { const jga::Waiting* w = findw(z, "best"); CHECK(w && w->text == "Not enough matches yet to compare your good and bad games: about 5 more" && w->matches_more == 5); }
+        check_no_record(z); check_wording(z);
+        // the scan itself: it catches every form of a record and lets exchange shares through
+        CHECK(shows_record("3 wins") && shows_record("You won 4 of 6") && shows_record("Win rate 50 %") && shows_record("2 - 1 then 3-2") == true && shows_record("a 4 match streak"));
+        CHECK(shows_record("5 lost, 7 won") && shows_record("Record: 3-1"));
+        CHECK(!shows_record("you lost 89 % of exchanges at mid range") && !shows_record("70 % in matches you won") && !shows_record("about 5 more"));
     }
     // punished more lately (Risk Safe rides along only when simple_only is off), punishing openings less, the damage spot
     {
@@ -496,6 +536,15 @@ static void test_advice(const jgh::Ghost& synth)
         const jga::Advice* a = find(q, 33);
         CHECK(a && has(a->why, "you attacked (100 %)"));
         check_wording(q);
+    }
+    // support calls: counted, never advised in v1 (the button may be remapped)
+    {
+        jgs::StatsFile g;
+        for (int i = 0; i < 20; i++) { Spec s; if (i < 5) s.score = 1.4; jgs::MatchLine l = line_of(s, 20261101 + i); l.s.input_ticks = 30 * 60 * 3; l.s.support = i < 5 ? 12 : 1; g.add(l); }
+        CHECK(!find(jga::advise(g, 39, nullptr, {}), 43));
+        jga::Options o; o.simple_only = false;
+        const jga::Result q = jga::advise(g, 39, nullptr, {}, o);
+        CHECK(find(q, 43)); check_wording(q);
     }
     // the matchup: against character 7 (Goku) the exchanges at mid range go worse than against the others
     {
@@ -572,9 +621,9 @@ static int report(int argc, char** argv)
         if (!jgs::parse_recording(d.data(), d.size(), &r, &why)) { std::printf("%s: refused (%s)\n", base.c_str(), why.c_str()); continue; }
         if (!jgs::line_from_recording(r, m, &l)) { std::printf("%s: no opponent\n", base.c_str()); continue; }
         std::printf("%s: %zu rows, guard close %u/%u mid %u/%u far %u/%u, punished %u/%u, cont %u/%u, pun_given %u/%u, attack %u/%u, repeat %u/%u, wake %u, "
-                    "taken %u dealt %u, result %d\n", base.c_str(), r.rows.size(), l.s.guard_band[0].n, l.s.guard_band[0].d, l.s.guard_band[1].n, l.s.guard_band[1].d,
+                    "taken %u dealt %u\n", base.c_str(), r.rows.size(), l.s.guard_band[0].n, l.s.guard_band[0].d, l.s.guard_band[1].n, l.s.guard_band[1].d,
                     l.s.guard_band[2].n, l.s.guard_band[2].d, l.s.punished.n, l.s.punished.d, l.s.cont.n, l.s.cont.d, l.s.pun_given.n, l.s.pun_given.d, l.s.attack.n,
-                    l.s.attack.d, l.s.repeat.n, l.s.repeat.d, l.s.wake, l.s.dmg_taken, l.s.dmg_dealt, l.result);
+                    l.s.attack.d, l.s.repeat.n, l.s.repeat.d, l.s.wake, l.s.dmg_taken, l.s.dmg_dealt);
         f.add(l);
     }
     std::map<int, int> by; for (const auto& l : f.lines) by[l.character]++;

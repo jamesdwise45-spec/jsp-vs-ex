@@ -4,7 +4,9 @@
 //
 // The rules (7.2), never a fixed target number:
 //   - the player now ("recent": the last 10 counted matches, 20 for the slow wake-up stat) against their own best matches (the top quarter
-//     by score, at least 5 matches); with fewer than 5 best matches, their losses against their wins (5+ each);
+//     by score, at least 5 matches); with fewer than 5 best matches, the matches they lost against the ones they won (5+ each).
+//     Owner ruling (2026-11-30): no text ever shows a win / loss count, record, rate or streak; the won / lost sides are named
+//     without counts ("matches you won") and their Evidence match counts are -1 (do not show);
 //   - their trend: the last 10 against the 10 before;
 //   - their ghost (its own tables) against their best matches.
 // A comparison fires only when both sides have the stat's minimum events (30; 15 for combo continuation; 10 for punishes) and 5+ matches,
@@ -37,7 +39,7 @@ enum SliderId : int { kAggr = 0, kDef, kCmbCont, kCmbLen, kVar, kRisk, kRange, k
 #ifdef JGA_HAVE_TUNE
 static_assert((int)jgh::kSliders == (int)kSliders && (int)jgh::kRange == (int)kRange && (int)jgh::kRisk == (int)kRisk, "slider ids");
 #endif
-// Range: + = Rushdown, - = Zoner. Risk: + = Bold, - = Safe (section 3).
+// Range: + = Rushdown, - = Zoner (confirmed by lane 2, 2026-11-30). Risk: + = Bold, - = Safe (section 3).
 inline constexpr double kStep = 1.4;   // one slider step = x1.4
 
 enum Kind : int { kCoach = 0, kGhost = 1, kData = 2 };
@@ -54,10 +56,10 @@ struct Advice { int id; Kind kind; Act act; double impact; Evidence ev;
 struct Waiting { const char* stat; uint32_t have, need; int matches_more; std::string text; };   // "Not enough data yet ..."
 // added: the stats table (Why? cards, the Workshop) and the matchups
 struct StatRow { const char* stat; const char* label; jgs::Counter recent, best, all; int m_recent = 0, m_best = 0, m_all = 0; };
-struct Matchup { int opponent = -1, matches = 0, wins = 0, losses = 0; uint64_t dealt = 0, taken = 0; };
+struct Matchup { int opponent = -1, matches = 0; uint64_t dealt = 0, taken = 0; };   // no win / loss counts (owner ruling)
 struct Result { std::vector<Advice> top; std::vector<Waiting> waiting; int my_best_steps[kSliders]; bool my_best_ok = false;
                 std::vector<StatRow> stats; std::vector<Matchup> matchups; std::vector<Advice> all;   // added: every advice that fired, ranked
-                int matches = 0; const char* side_b = ""; int m_b = 0;                                // added: what "best" meant this time
+                int matches = 0; const char* side_b = ""; int m_b = 0;                                // added: "best" (m_b best matches) or "won" (m_b = -1: never shown)
                 Result() { for (int& s : my_best_steps) s = 0; } };
 
 inline constexpr int kTop = 3, kRecent = 10, kRecentSlow = 20, kMinMatches = 5, kMinEvents = 30, kMinCont = 15, kMinPunish = 10;
@@ -170,13 +172,15 @@ struct Ctx {
     double H = 1;   // a full health bar (hundredths)
     double per(double x, int m) const { return m ? x / m / H : 0; }
 };
-inline std::string side_a_words(const Ctx& c, int m) { char b[40]; if (!std::strcmp(c.sa, "last")) std::snprintf(b, sizeof b, "your last %d matches", m); else std::snprintf(b, sizeof b, "your %d losses", m); return b; }
-inline std::string side_b_words(const Ctx& c, int m) { char b[40]; if (!std::strcmp(c.sb, "best")) std::snprintf(b, sizeof b, "your %d best matches", m); else std::snprintf(b, sizeof b, "your %d wins", m); return b; }
-inline std::string side_b_short(const Ctx& c, int m) { char b[40]; if (!std::strcmp(c.sb, "best")) std::snprintf(b, sizeof b, "your %d best", m); else std::snprintf(b, sizeof b, "your %d wins", m); return b; }
+inline bool best_mode(const Ctx& c) { return !std::strcmp(c.sb, "best"); }
+inline std::string side_a_words(const Ctx& c, int m) { if (!best_mode(c)) return "matches you lost"; char b[40]; std::snprintf(b, sizeof b, "your last %d matches", m); return b; }
+inline std::string side_b_words(const Ctx& c, int m) { if (!best_mode(c)) return "matches you won"; char b[40]; std::snprintf(b, sizeof b, "your %d best matches", m); return b; }
+inline std::string side_b_short(const Ctx& c, int m) { if (!best_mode(c)) return "matches you won"; char b[40]; std::snprintf(b, sizeof b, "your %d best", m); return b; }
 inline Advice make(int id, Kind k, Act a, const char* stat, const jgs::Counter& ca, int ma, const jgs::Counter& cb, int mb, const char* sa, const char* sb)
 {
     Advice x{}; x.id = id; x.kind = k; x.act = a; x.impact = 0;
-    x.ev = Evidence{ stat, ca.n, ca.d, cb.n, cb.d, ma, mb, sa, sb };
+    // owner ruling: the won / lost sides carry no match count (-1 = do not show)
+    x.ev = Evidence{ stat, ca.n, ca.d, cb.n, cb.d, !std::strcmp(sa, "lost") ? -1 : ma, !std::strcmp(sb, "won") ? -1 : mb, sa, sb };
     x.slider = -1; x.step = 0; x.drill_band = -1; x.drill_doing = 0xF; x.drill_goal = 0;
     return x;
 }
@@ -450,7 +454,7 @@ inline void matchups(const Ctx& c, std::vector<Matchup>* mu, std::vector<Advice>
     for (const jgs::MatchLine* l : c.all) if (l->opponent >= 0) by[l->opponent].push_back(l);
     for (auto& kv : by) {
         Matchup m; m.opponent = kv.first;
-        for (const jgs::MatchLine* l : kv.second) { m.matches++; if (l->result == jgs::kWin) m.wins++; if (l->result == jgs::kLoss) m.losses++; m.dealt += l->s.dmg_dealt; m.taken += l->s.dmg_taken; }
+        for (const jgs::MatchLine* l : kv.second) { m.matches++; m.dealt += l->s.dmg_dealt; m.taken += l->s.dmg_taken; }
         mu->push_back(m);
     }
     if (by.size() < 2) return;
@@ -496,13 +500,12 @@ inline void waiting(const Ctx& c, std::vector<Waiting>* out)
         w.text = b; out->push_back(w);
         return;
     }
-    if (!c.comp) {
+    if (!c.comp) {   // owner ruling: say how many more matches, never how many were won or lost
         const int nw = c.B.m, nl = c.A.m;
-        Waiting w{ "best", (uint32_t)std::min(nw, nl), (uint32_t)kMinMatches, 0, "" };
-        const int need = std::max(kMinMatches - nw, kMinMatches - nl);
-        const int more = std::max(need, (4 * kMinMatches) - n);   // the top quarter needs 20 matches
-        w.matches_more = std::max(1, std::min(more, need > 0 ? need : more));
-        char b[160]; std::snprintf(b, sizeof b, "Not enough data yet: %d wins and %d losses to compare (5 each, or 20 matches)", nw, nl);
+        const int need = std::max(kMinMatches - nw, kMinMatches - nl);   // still missing on the thinner side, if winning / losing more is all it takes
+        const int more = std::max(1, std::min(need > 0 ? need : 4 * kMinMatches - n, 4 * kMinMatches - n));
+        Waiting w{ "best", (uint32_t)n, (uint32_t)(4 * kMinMatches), more, "" };
+        char b[160]; std::snprintf(b, sizeof b, "Not enough matches yet to compare your good and bad games: about %d more", more);
         w.text = b; out->push_back(w);
         return;
     }
@@ -614,7 +617,7 @@ inline Result advise(const jgs::StatsFile& f, int character, const jgh::Ghost* o
     c.H = hp ? (double)hp : 400000.0;
     c.All = pool(c.all);
     auto last = [&](int k) { return std::vector<const jgs::MatchLine*>(c.all.end() - std::min(k, n), c.all.end()); };
-    // best: the top quarter by score (ties: the later match first), when it holds 5+ matches; else wins against losses
+    // best: the top quarter by score (ties: the later match first), when it holds 5+ matches; else won against lost (counts never shown)
     std::vector<int> idx(n); for (int i = 0; i < n; i++) idx[i] = i;
     std::stable_sort(idx.begin(), idx.end(), [&](int x, int y) { return c.all[x]->score != c.all[y]->score ? c.all[x]->score > c.all[y]->score : x > y; });
     const int q = (n + 3) / 4;
@@ -624,10 +627,10 @@ inline Result advise(const jgs::StatsFile& f, int character, const jgh::Ghost* o
     if (q >= kMinMatches) {
         c.A = pool(last(kRecent)); c.B = pool(best); c.A20 = pool(last(kRecentSlow)); c.B20 = c.B; c.comp = true; c.sa = "last"; c.sb = "best";
     } else {
-        c.A = pool(losses); c.B = pool(wins); c.A20 = c.A; c.B20 = c.B; c.sa = "losses"; c.sb = "wins";
+        c.A = pool(losses); c.B = pool(wins); c.A20 = c.A; c.B20 = c.B; c.sa = "lost"; c.sb = "won";
         c.comp = c.A.m >= kMinMatches && c.B.m >= kMinMatches;
     }
-    r.side_b = c.sb; r.m_b = c.B.m;
+    r.side_b = c.sb; r.m_b = !std::strcmp(c.sb, "best") ? c.B.m : -1;
     if (n >= 2 * kMinMatches) {
         const int w = std::min(kRecent, n / 2);
         c.Tlast = pool(last(w));
@@ -643,7 +646,7 @@ inline Result advise(const jgs::StatsFile& f, int character, const jgh::Ghost* o
     std::stable_sort(cand.begin(), cand.end(), [](const Advice& x, const Advice& y) { return x.impact != y.impact ? x.impact > y.impact : x.id < y.id; });
     std::vector<std::string> seen;
     for (Advice& a : cand) {
-        if (o.simple_only && a.id == 33) continue;   // review L1-2: wake-up drills are not in the first version (13.S); the stat stays in Result::stats
+        if (o.simple_only && (a.id == 33 || a.id == 43)) continue;   // 43: the support button may be remapped (L1 = guard for some players): counted, not advised in v1   // review L1-2: wake-up drills are not in the first version (13.S); the stat stays in Result::stats
         if (o.simple_only && a.slider >= 0 && !simple_slider(a.slider)) {
             if (a.act == kActSlider) continue;
             a.slider = -1; a.step = 0; a.ghost_word.clear();
@@ -679,7 +682,9 @@ inline std::string to_text(const Result& r)
 {
     std::string s;
     char b[64];
-    std::snprintf(b, sizeof b, "matches %d, compare %s (%d)\n", r.matches, r.side_b, r.m_b); s += b;
+    if (r.m_b >= 0) std::snprintf(b, sizeof b, "matches %d, compare with the %d best\n", r.matches, r.m_b);
+    else std::snprintf(b, sizeof b, "matches %d, compare %s\n", r.matches, r.side_b[0] ? "good and bad games" : "-");
+    s += b;
     for (const Advice& a : r.top) {
         std::snprintf(b, sizeof b, "[%d k%d a%d] ", a.id, (int)a.kind, (int)a.act); s += b;
         s += a.headline + " | " + a.action_word + (a.ghost_word.empty() ? "" : " | " + a.ghost_word) + "\n  " + a.why + "\n";
