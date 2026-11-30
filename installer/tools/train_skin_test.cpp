@@ -760,18 +760,18 @@ static void test_floor()
     CHECK(sum(b, rx, rx + 40) < sum(a, rx, rx + 40));   // right arrow dimmer
     CHECK(sum(b, lx - 40, lx) == sum(a, lx - 40, lx));  // left one as it was
 }
-static void renders(const char* dir)
+static void renders(const Set& S0, const char* dir, const std::string& pre)
 {
     if (!dir) return;
-    Kit k; const WsSprites sp = ws_sprites(k.S);
-    { Frame F; compose(F, k.S, simple_view(1), sp, 1, -1, 0.86f, 1); shot(dir, "ws_simple_slider", F); }
-    { Frame F; compose(F, k.S, simple_view(4), sp, 1, -1, 0.86f, 1); shot(dir, "ws_simple_still", F); }
-    { Frame F; WsView v = simple_view(-1); v.focus = 0; compose(F, k.S, v, sp, 1, -1, 0.86f, 1); shot(dir, "ws_simple_pages_focus", F); }
-    { Frame F; WsView v = simple_view(2); v.rows[2].floor_hi = true; v.rows[2].step = 3; compose(F, k.S, v, sp, 1, 0, 0.61f, 1); shot(dir, "ws_floor_reached", F); }
-    { Frame F; WsView v = simple_view(1); v.show_bars = false; v.practice = true; v.name = "house"; v.tags = ""; compose(F, k.S, v, sp, 1, -1, 0.86f, 1); shot(dir, "ws_practice_nobars", F); }
+    struct { const Set& S; } k{ S0 }; const WsSprites sp = ws_sprites(k.S);
+    { Frame F; compose(F, k.S, simple_view(1), sp, 1, -1, 0.86f, 1); shot(dir, pre + "ws_simple_slider", F); }
+    { Frame F; compose(F, k.S, simple_view(4), sp, 1, -1, 0.86f, 1); shot(dir, pre + "ws_simple_still", F); }
+    { Frame F; WsView v = simple_view(-1); v.focus = 0; compose(F, k.S, v, sp, 1, -1, 0.86f, 1); shot(dir, pre + "ws_simple_pages_focus", F); }
+    { Frame F; WsView v = simple_view(2); v.rows[2].floor_hi = true; v.rows[2].step = 3; compose(F, k.S, v, sp, 1, 0, 0.61f, 1); shot(dir, pre + "ws_floor_reached", F); }
+    { Frame F; WsView v = simple_view(1); v.show_bars = false; v.practice = true; v.name = "house"; v.tags = ""; compose(F, k.S, v, sp, 1, -1, 0.86f, 1); shot(dir, pre + "ws_practice_nobars", F); }
     {   Frame F; const std::string s90 = "Mid range after your hit when it guards and you dash in from the far side, then jumps away";
         WsView v = simple_view(1); for (WsRow& r : v.rows) { r.label = s90; r.value = s90; } v.name = s90; v.tags = s90 + " " + s90; v.bars.situation = s90; for (auto& x : v.bars.words) x = s90; v.help = s90;
-        compose(F, k.S, v, sp, 1, -1, 0.86f, 1); shot(dir, "ws_long_strings", F); }
+        compose(F, k.S, v, sp, 1, -1, 0.86f, 1); shot(dir, pre + "ws_long_strings", F); }
     {   std::vector<Pic> ps;   // every step, each suggested step: the strip and its mark
         for (int sg = -3; sg <= 3; sg++) for (int st = -3; st <= 3; st++) {
             Canvas c; c.make(7 * kWsSlotPitch + 8, kWsSlotW + 8);
@@ -786,23 +786,23 @@ static void renders(const char* dir)
         std::vector<uint8_t> b(size_t(7 * 250) * 7 * 40 * 3, 30);
         for (int i = 0; i < 49; i++) { const Pic& q = ps[size_t(i)]; const int ox = (i % 7) * 250 + 4, oy = (i / 7) * 40 + 4;
             for (int y = 0; y < q.h; y++) for (int x = 0; x < q.w; x++) for (int c = 0; c < 3; c++) b[(size_t(oy + y) * 1750 + ox + x) * 3 + c] = q.px[(size_t(y) * q.w + x) * 4 + c]; }
-        png(std::string(dir) + "/ws_steps_grid.png", b, 1750, 280);
+        png(std::string(dir) + "/" + pre + "ws_steps_grid.png", b, 1750, 280);
     }
     {   std::vector<Pic> fr;   // motion: the meter fills 0 -> 86 % over 10 frames, the reply bars ease over 8, the cursor grows over 6
         for (int f = 0; f <= 10; f++) {
             Frame F; compose(F, k.S, simple_view(1), sp, ws_t(f, 6), f < 3 ? f : -1, ws_ease_value(0, 0.86f, f, 10), ws_t(f, 8));
-            if (f == 0 || f == 3 || f == 6 || f == 10) shot(dir, "ws_motion_f" + std::to_string(f), F);
+            if (f == 0 || f == 3 || f == 6 || f == 10) shot(dir, pre + "ws_motion_f" + std::to_string(f), F);
         }
         const Pic card = paint_ws_card(k.S, simple_view(1));
         WsView nv = simple_view(1); nv.tags = "Zoner, Combos long"; nv.still = 0.91;
         const Pic card2 = paint_ws_card(k.S, nv);
         for (int f = 0; f <= 10; f += 2) { bool back = false; const float s = ws_flip_scale(f, 10, &back); fr.push_back(scale_pic_x(back ? card2 : card, s)); }
-        strip(dir, "ws_card_flip", fr, 420, 420);
+        strip(dir, pre + "ws_card_flip", fr, 420, 420);
         std::vector<Pic> sc; const Pic pan = paint_ws_panel(k.S, simple_view(1));
         for (int f = 0; f <= 6; f++) sc.push_back(scale_pic(pan, std::max(0.05f, ws_ease_out_back(ws_t(f, 6)))));
-        strip(dir, "ws_scale_in", sc, 860, 440);
+        strip(dir, pre + "ws_scale_in", sc, 860, 440);
     }
-    std::printf("ghost workshop renders: %s\n", dir);
+    std::printf("ghost workshop renders (%s): %s\n", pre.c_str(), dir);
 }
 }   // namespace ws5b
 static void test_ghost_workshop()
@@ -812,7 +812,21 @@ static void test_ghost_workshop()
     ws5b::Kit k; const jptskin::WsView v = ws5b::simple_view(1);
     for (int i = 0; i < 3; i++) { (void)jptskin::paint_ws_card(k.S, v); (void)jptskin::paint_ws_panel(k.S, v); }
     std::printf("ghost workshop card + panel: %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 3.0);
-    ws5b::renders(std::getenv("JSP_SHOTS"));
+    const char* shots = std::getenv("JSP_SHOTS");
+    if (shots && *shots) {
+        ws5b::renders(k.S, shots, "synth_");
+        const char* data = std::getenv("JSP_DATA");
+        if (data && *data) {   // the game's own art from the player's disc copy (private renders only)
+            jpart::DirIo io(data); std::vector<std::string> log;
+            jpart::Art a = jpart::load_art(io, log);
+            jptskin::Set S; S.art = &a; S.extra = jptskin::load_extra(io, log); jptskin::load_words(io, S.words, log);
+            const jpart::MenuA ma = jpart::load_menu_a(io, log); const jlface::Faces fa = jlface::build_all(ma, &a.font);
+            S.menu = &ma; S.faces = &fa;
+            std::printf("lane 5b desk: Style A %d, %s\n", int(S.style_a()), S.extra.summary().c_str());
+            for (const std::string& l : log) std::printf("  %s\n", l.c_str());
+            if (jptskin::ws_ok(S)) ws5b::renders(S, shots, "disc_");
+        }
+    }
 }
 
 // ---- desk previews (private) ------------------------------------------------------------------------------------------------------------
