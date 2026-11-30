@@ -458,6 +458,16 @@ namespace JStarsLauncher
         static readonly string[] AnisoIds = { "1", "2", "4", "8", "16" };
         static readonly string[] SharpIds = { "0", "25", "50", "75", "100" };
         CheckBox pipeBox;   // PIPE for the game: two-thread drawing (toolkit patches 2912, 7907), on by default
+        // HD textures P3: HD_TEXTURES for the game (on unless the file says 0), and the pack's status from jsp-launcher.exe --hdtex-status.
+        CheckBox hdTexBox;
+        Label hdTexStatus;
+        LinkLabel hdTexLink;
+        // The HD texture pack is hosted as release assets of the fork (volumes under 2 GB each, plus a .sha256 per volume).
+        // The one place for its address: the release tag is set by the integration lane for each release. The release step must
+        // attach the pack to that release, or the "Download..." link opens a release page without it.
+        const string HdPackRepo = "jamesdwise45-spec/jsp-vs-ex";
+        const string HdPackTag = "test-0.7.1-test16";
+        static string HdPackPage() { return "https://github.com/" + HdPackRepo + "/releases/tag/" + HdPackTag; }
         CheckBox menuBox;   // MENU_PAGES for the game: the two-page Main Menu (and 3v3 with it), on by default; only the off choice is written
         CheckBox viewerBox; // MODEL_PREVIEW for the game: the 3D model on 1 Player Character Select, off by default
         CheckBox unlockBox;                  // ENHANCEMENT (opt-in): one start with everything unlocked; never saved to the settings file
@@ -554,6 +564,7 @@ namespace JStarsLauncher
             LoadOnline();
             loading = false;
             PresetInit();   // the Remaster look box follows what was loaded (block "Remaster preset (form)")
+            Shown += delegate { RefreshHdTexStatus(); };   // HD textures P3: the pack status once the window exists
             if (autoResNote == null) autoResNote = AutoRes.SafeNote(otherLines);   // the last start stepped an automatic resolution down
             if (autoResNote != null) Status(autoResNote);
             RefreshKeyBoxes();
@@ -846,6 +857,22 @@ namespace JStarsLauncher
             p.Controls.Add(new Label {
                 Text = "Texture filtering keeps floors and far ground sharp at flat angles. Sharpening is for fights only (US disc only for now).",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
+            y += 30;
+            // HD_TEXTURES: the disc-locked HD texture pack in <install>\hdtex\ (next start). The status line is jsp-launcher.exe's.
+            hdTexBox = new CheckBox { Text = "HD textures", Location = P(16, y), AutoSize = true, Checked = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
+            hdTexBox.CheckedChanged += delegate { SaveIfReady(); RefreshHdTexStatus(); };
+            p.Controls.Add(hdTexBox);
+            hdTexLink = new LinkLabel { Text = "Download...", Location = P(250, y + 2), AutoSize = true, Visible = false };
+            hdTexLink.LinkClicked += delegate { try { Process.Start(HdPackPage()); } catch (Exception) { } };
+            p.Controls.Add(hdTexLink);
+            y += 24;
+            hdTexStatus = new Label { Text = installed ? "Checking the HD texture pack..." : "HD textures need the installed game (jsp-launcher.exe).",
+                                      Location = P(34, y), AutoSize = true, ForeColor = SystemColors.GrayText };
+            p.Controls.Add(hdTexStatus);
+            y += 22;
+            p.Controls.Add(new Label {
+                Text = "Upscaled textures from the HD pack, unlocked by your own game disc (US disc only for now). Takes effect at the next start.",
+                Location = P(34, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             return p;
         }
 
@@ -2153,7 +2180,7 @@ namespace JStarsLauncher
                     int eq = t.IndexOf('=');
                     if (t.Length == 0 || t.StartsWith("#") || eq <= 0) continue;
                     string k = t.Substring(0, eq).Trim(), v = t.Substring(eq + 1).Trim();
-                    if (k == "RES_SCALE" || k == "FULLSCREEN" || k == "WINDOW_SIZE" || k == "BOOST_OFF_ON_EXIT" || k == "UI_SCALE" || k == "AA_MODE" || k == "FX_FULL" || k == "TITLE_STATS" || k == "FPS_COUNTER" || k == "ANISO" || k == "SHARPEN" || k == "PIPE" || k == "PIPE_SEEN" || k == "MENU_PAGES" || k == "MODEL_PREVIEW" ||
+                    if (k == "RES_SCALE" || k == "FULLSCREEN" || k == "WINDOW_SIZE" || k == "BOOST_OFF_ON_EXIT" || k == "UI_SCALE" || k == "AA_MODE" || k == "FX_FULL" || k == "TITLE_STATS" || k == "FPS_COUNTER" || k == "ANISO" || k == "SHARPEN" || k == "PIPE" || k == "PIPE_SEEN" || k == "MENU_PAGES" || k == "MODEL_PREVIEW" || k == "HD_TEXTURES" ||
                         k == "SHADOW_SCALE" || k == "SHADOW_RANGE" || k == "MODEL_DETAIL" || k == "OBJECT_DISTANCE" ||
                         k == "INPUT_MODE" || k == "MOUSE_SENS" || k.StartsWith("PAD_KEY_") || k.StartsWith("KB_KEY_") ||
                         k.StartsWith("KBM_KEY_") || k.StartsWith("PAD_BTN_"))
@@ -2192,6 +2219,7 @@ namespace JStarsLauncher
             int shp = 2;   // SHARPEN: the nearest step to a hand-written value
             if (cur.TryGetValue("SHARPEN", out s)) { int v; if (int.TryParse(s.Trim(), out v)) shp = Math.Max(0, Math.Min(4, (v + 12) / 25)); }
             sharpBox.SelectedIndex = shp;
+            hdTexBox.Checked = !(cur.TryGetValue("HD_TEXTURES", out s) && s.Trim() == "0");   // on unless the file says 0 (the game's rule)
             // Two-thread drawing is on by default (toolkit patch 7907). A file written before that has PIPE=0 for everyone who never touched the box:
             // PIPE counts only when the same file carries PIPE_SEEN=2 (written by this window from now on), otherwise the box shows the default (on).
             pipeBox.Checked = !(cur.TryGetValue("PIPE_SEEN", out s) && s == "2" && cur.TryGetValue("PIPE", out s) && s != "1");
@@ -2240,6 +2268,40 @@ namespace JStarsLauncher
             }
         }
 
+        // The pack's status as jsp-launcher.exe --hdtex-status prints it (the same check the game makes), shown under the box.
+        void RefreshHdTexStatus()
+        {
+            if (hdTexStatus == null || !installed || launcherExe == null || !File.Exists(launcherExe)) return;
+            if (!hdTexBox.Checked) { hdTexStatus.Text = "Off: the game uses the original textures."; hdTexLink.Visible = false; return; }
+            hdTexStatus.Text = "Checking the HD texture pack...";
+            string exePath = launcherExe, dir = root;
+            new Thread(delegate () {
+                string line = "";
+                try
+                {
+                    var psi = new ProcessStartInfo(exePath, "--hdtex-status") { UseShellExecute = false, CreateNoWindow = true,
+                                                                               RedirectStandardOutput = true, WorkingDirectory = dir };
+                    using (Process pr = Process.Start(psi))
+                    {
+                        line = pr.StandardOutput.ReadToEnd().Trim();
+                        if (!pr.WaitForExit(30000)) { try { pr.Kill(); } catch (Exception) { } }
+                    }
+                }
+                catch (Exception) { line = ""; }
+                string text = HdTexText(line);
+                bool offer = line.StartsWith("HD textures: not installed");
+                try { BeginInvoke((MethodInvoker)delegate { hdTexStatus.Text = text; hdTexLink.Visible = offer; }); } catch (Exception) { }
+            }) { IsBackground = true }.Start();
+        }
+        static string HdTexText(string line)
+        {
+            if (line.StartsWith("HD textures: on ")) return "Pack installed " + line.Substring("HD textures: on ".Length);
+            if (line.StartsWith("HD textures: not installed")) return "Not installed. The pack goes in the hdtex folder of the install folder.";
+            if (line.StartsWith("HD textures: disc not matched")) return "Disc not matched: your disc folder is not a supported J-Stars disc, so the original textures are used.";
+            if (line.StartsWith("HD textures: ")) return line.Substring("HD textures: ".Length);
+            return "The status could not be read (jsp-launcher.exe --hdtex-status).";
+        }
+
         void SaveIfReady() { if (!loading) SaveSettings(); }
 
         void SaveSettings()
@@ -2260,6 +2322,7 @@ namespace JStarsLauncher
             lines.Add("PIPE_SEEN=2");   // marks PIPE below as a choice made with the on-by-default window
             lines.Add("PIPE=" + (pipeBox.Checked ? "1" : "0"));
             if (!menuBox.Checked) lines.Add("MENU_PAGES=0");   // on is the default: nothing is written for it
+            if (!hdTexBox.Checked) lines.Add("HD_TEXTURES=0");   // on is the default: nothing is written for it
             lines.Add("MODEL_PREVIEW=" + (viewerBox.Checked ? "1" : "0"));
             lines.Add("SHADOW_SCALE=" + (shadowBox.SelectedIndex + 1));
             lines.Add("SHADOW_RANGE=" + (shadowRangeBox.SelectedIndex == 1 ? "2" : "1"));

@@ -129,6 +129,8 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "WAITABLE_SC", "video: presentation only (toolkit 7940, frame-latency waitable swap chain)" },
     // anchor gfx-autores (port/launcher settings)
     // anchor hdtex 7990-7999
+    { "HD_TEXTURES", "video: presentation only (HD textures P3: the disc-locked pack, jsp_hdtex.cpp + toolkit 7996; never writes guest memory)" },
+    { "HDTEX_RAM_MB", "video: presentation only (toolkit 7996, RAM cache of decrypted HD textures)" },
     // anchor gt-native-ui
     // end of lane anchors
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },

@@ -163,6 +163,7 @@ exclude | installer/tools/menu_lang_test.cpp | compiled and run by menu_lang_tes
 exclude | installer/tools/train_readout_test.cpp | compiled and run by train_readout_test.sh
 exclude | installer/tools/feature_gate_test.cpp | compiled and run by feature_gate_test.sh
 exclude | installer/tools/settings_test.cpp | compiled and run by settings_test.sh
+exclude | installer/tools/hdpak_test.cpp | compiled and run by hdpak_test.sh
 exclude | installer/tools/overlay_font_test.cpp | compiled and run by overlay_font_test.sh
 exclude | installer/tools/session_manifest_test.cpp | compiled and run by session_manifest_test.sh
 exclude | installer/tools/net_transport_test.cpp | compiled and run by net_session_test.sh
@@ -190,3 +191,5 @@ exclude | docs/archive/jstars-notes/patches/* | archived notes of the earlier v0
 # toolkit patch 7995 (HD texture dump/replacement, P1): the toolkit's test_texpack.c (key, skip rules, dynamic filter, DDS reader; on Windows the loader and dump threads)
 posix   | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
 windows | installer/tools/hdtex_texpack_test.sh {toolkit} {scratch}
+# HD textures P3: the disc-locked pack reader (installer/port/jsp/jsp_hdpak.h, CNG) and tools/hdtex/build_pack.py; jsp-launcher.exe --hdtex-status
+windows | installer/tools/hdpak_test.sh {scratch} {launcher}

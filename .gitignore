@@ -66,6 +66,9 @@
 /tools/site/*
 !/tools/site/*.py
 !/tools/site/site.js
+!/tools/hdtex/
+/tools/hdtex/*
+!/tools/hdtex/*.py
 !/tools/boost/
 !/tools/ci/
 /tools/boost/*.lnk
@@ -184,6 +187,8 @@ __pycache__/
 !/installer/tools/port_menu_test.cpp
 !/installer/tools/port_menu_test.sh
 !/installer/tools/hdtex_texpack_test.sh
+!/installer/tools/hdpak_test.cpp
+!/installer/tools/hdpak_test.sh
 !/installer/tools/version_line_test.cpp
 !/installer/tools/version_line_test.sh
 !/installer/tools/safemode_test.cpp
@@ -338,3 +343,7 @@ __pycache__/
 !/installer/licenses/
 /installer/licenses/*
 !/installer/licenses/LGPL-2.1.txt
+
+# HD texture pack volumes are release assets, never committed (wherever they sit)
+*.pak.[0-9][0-9][0-9]
+*.pak.[0-9][0-9][0-9].sha256
