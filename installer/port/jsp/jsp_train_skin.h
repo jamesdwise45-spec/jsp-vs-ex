@@ -1228,56 +1228,139 @@ inline void ws_rule(Canvas& c, const Set& S, float x, float y, float w, float al
     if (A.line.ok()) c.image(A.line, 0, 0, float(A.line.w), float(A.line.h), x, y, w, 6, al);
     else c.image(S.art->rule, x, y, w, 8, al);
 }
+// ---- lane 5d: the ghost card (owner 2026-11-30: native look, concise lines that say what they show; "Still you" is "ORIGINAL PLAY") ------
+// The card says four things, each once: whose ghost it is (tab + name), how it plays (Style, from the model's tags), how hard it is (Level),
+// and how much of it is still the player's own play (ORIGINAL PLAY: gold timer digits over the fight HUD gauge, never under the 60 % floor).
+// Its words come from ws5d_card_words only (the test reads them there: never "Still you", never a win / loss count).
+struct Ws5dWords { std::string tab, name, style, level, label, floor; };
+inline std::string ws5d_lower(std::string s)   // "Rushdown, Guards a lot" -> "rushdown, guards a lot" (an all-caps word stays: "AI")
+{
+    for (size_t i = 0; i < s.size(); i++) {
+        const bool start = i == 0 || s[i - 1] == ' ';
+        const bool caps_word = i + 1 < s.size() && std::isupper((unsigned char)s[i + 1]);
+        if (start && !caps_word) s[i] = char(std::tolower((unsigned char)s[i]));
+    }
+    return s;
+}
+inline Ws5dWords ws5d_card_words(const WsView& v)
+{
+    Ws5dWords w;
+    w.tab = v.practice ? "PRACTICE GHOST" : "YOUR GHOST";
+    w.name = v.name.empty() ? std::string("Your ghost") : v.name;
+    if (!v.tags.empty()) w.style = ws5d_lower(v.tags);   // only the model's own tags (read from the recorded fights); none -> no Style line
+    w.level = v.level_word.empty() ? std::string("Normal") : v.level_word;
+    w.label = "ORIGINAL PLAY";
+    w.floor = "min " + std::to_string(int(std::lround(kWsFloor * 100))) + "%";
+    return w;
+}
+// "Key value" in lettered SpFt: the key small and grey, the value white, cut with "..." to the width left
+inline void ws5d_kv(Canvas& c, const Set& S, float x, float base, float maxw, const std::string& key, const std::string& val, float sc)
+{
+    const float ks = sc * 0.78f;
+    ws_text_o(c, S, x, base, key, ks, kWsInkGrey, 1.0f, 1.2f);
+    const float kw = ws_tw(S, key, ks) + 8;
+    ws_text_o(c, S, x + kw, base, ws_fit(S, val, maxw - kw, sc), sc, kWsInkWhite, 1.0f, 1.5f);
+}
+// The window of a frame picture (the transparent region round its centre, by flood fill): where its mask and portrait go. false: none.
+inline bool ws5d_hole(const Image& f, int* x0, int* y0, int* x1, int* y1)
+{
+    if (!f.ok()) return false;
+    auto clear = [&](int x, int y) { return f.px[(size_t(y) * f.w + x) * 4 + 3] < 60; };
+    const int sx = f.w * 2 / 5, sy = f.h / 2;
+    if (!clear(sx, sy)) return false;
+    std::vector<uint8_t> seen(size_t(f.w) * f.h, 0);
+    std::vector<std::pair<int, int>> st{ { sx, sy } };
+    *x0 = f.w; *y0 = f.h; *x1 = -1; *y1 = -1;
+    while (!st.empty()) {
+        const auto [x, y] = st.back(); st.pop_back();
+        if (x < 0 || y < 0 || x >= f.w || y >= f.h || seen[size_t(y) * f.w + x] || !clear(x, y)) continue;
+        seen[size_t(y) * f.w + x] = 1;
+        if (x == 0 || y == 0 || x == f.w - 1 || y == f.h - 1) return false;   // leaks out: not a closed frame
+        *x0 = std::min(*x0, x); *y0 = std::min(*y0, y); *x1 = std::max(*x1, x); *y1 = std::max(*y1, y);
+        st.push_back({ x + 1, y }); st.push_back({ x - 1, y }); st.push_back({ x, y + 1 }); st.push_back({ x, y - 1 });
+    }
+    return *x1 > *x0 && *y1 > *y0;
+}
+// A picture drawn to cover w x h (aspect kept, centred across, `focus_y` down), its alpha multiplied by `mask` stretched to w x h (the
+// frame's slanted window). Without a mask: the covering picture.
+inline Image ws5d_masked(const Image& pic, const Image& mask, int w, int h, float focus_y = 0.3f)
+{
+    Canvas c; c.make(w, h);
+    if (pic.ok()) {
+        const float k = std::max(float(w) / pic.w, float(h) / pic.h), dw = pic.w * k, dh = pic.h * k;
+        c.image(pic, (w - dw) * 0.5f, (h - dh) * focus_y, dw, dh, 1.0f);
+    }
+    Image o; o.w = c.w; o.h = c.h; c.straight(o.px);
+    if (mask.ok()) {
+        Canvas mc; mc.make(w, h); mc.image(mask, 0, 0, float(w), float(h), 1.0f);
+        for (size_t i = 0; i < size_t(o.w) * o.h; i++) o.px[i * 4 + 3] = uint8_t(o.px[i * 4 + 3] * std::clamp(mc.c[i * 4 + 3], 0.0f, 1.0f) + 0.5f);
+    }
+    return o;
+}
+// card layout (card coordinates)
+constexpr int kWs5dTabX = 22, kWs5dTabBase = 21;          // the Player Info card's black tab: whose ghost
+constexpr int kWs5dNameX = 24, kWs5dNameBase = 50;        // the name on its gold band
+constexpr int kWs5dLabelY = 228;                          // ORIGINAL PLAY's label bar (pl_ar_long_000) top
+constexpr int kWs5dPortX = 14, kWs5dPortY = 76, kWs5dPortW = 146, kWs5dPortH = 98;   // the portrait frame, centred in the card's body
+constexpr int kWs5dColX = 168, kWs5dColW = kWsCardW - kWs5dColX - 18;                   // Style and Level beside it
 inline Pic paint_ws_card(const Set& S, const WsView& v)
 {
     if (!ws_ok(S)) return Pic();
     const jpart::Art& a = *S.art; const jpart::MenuA& m = *S.menu; const Extra& e = S.extra; const WsArt& A = e.ws;
+    const Ws5dWords W = ws5d_card_words(v);
     Canvas c; c.make(kWsCardW, kWsCardH);
     panel(c, a, 0, 0, kWsCardW, kWsCardH, 48, 1.0f);
-    // the info block: the Player Info card (else the pause panel's deco corner)
+    // the info block: the online Player Info card (else the pause panel's own band under the name)
     if (A.info_pl.ok()) c.image(A.info_pl, kWsInfoBX, kWsInfoBY, kWsInfoBW, kWsInfoBH, 1.0f);
-    else if (m.deco.ok()) c.image(m.deco, kWsCardW - 70.0f, 4, 64, 64, 0.8f);
-    // the name on the card's gold band (chrome face), "MY GHOST" / "PRACTICE" on its black tab
-    ws_text_o(c, S, 26, 22, v.practice ? "PRACTICE GHOST" : "MY GHOST", 0.5f, kWsInkGrey, 1.0f, 1.5f);
-    face_say(c, S, &S.faces->off, 22, 52, ws_face_fit(S, v.name.empty() ? std::string("Your ghost") : v.name, 24, kWsInfoBW - 40), 24, kWsInfoBW - 40, 1.0f, false);
-    // the portrait: the gold slanted frame; inside, the game's Character Select icon when the set has it, else the name's initials in the
-    // gold face on the frame's dark mask
-    {   const float fx = kWsPortX, fy = kWsPortY, fw = kWsPortS, fh = kWsPortH;
+    else band(c, a, 12, 26, kWsCardW - 24.0f, 34, 1.0f);
+    ws_text_o(c, S, kWs5dTabX, kWs5dTabBase, W.tab, 0.46f, kWsInkGrey, 1.0f, 1.2f);
+    face_say(c, S, &S.faces->off, kWs5dNameX, kWs5dNameBase, ws_face_fit(S, W.name, 24, kWsInfoBW - 44), 24, kWsInfoBW - 44, 1.0f, false);
+    // the portrait in the gold slanted frame: the Character Select icon clipped to the frame's window, else the name's initials in the gold
+    // face on the window's dark mask
+    {   const float fx = kWs5dPortX, fy = kWs5dPortY, fw = kWs5dPortW, fh = kWs5dPortH;
         const auto pi = e.portrait.find(v.portrait);
         const bool pic = v.portrait >= 0 && pi != e.portrait.end() && pi->second.ok();
-        if (A.waku_mask.ok()) c.image(A.waku_mask, 0, 0, float(A.waku_mask.w), float(A.waku_mask.h), fx + fw * 0.06f, fy + fh * 0.08f, fw * 0.76f, fh * 0.86f, 0.85f);
-        else panel(c, a, fx, fy, fw, fh, 24, 0.8f);
-        if (pic) ws_fit_image(c, pi->second, fx + fw * 0.1f, fy + fh * 0.1f, fw * 0.66f, fh * 0.8f, 1.0f);
+        float hx = fx + fw * 0.06f, hy = fy + fh * 0.08f, hw = fw * 0.76f, hh = fh * 0.86f;   // the window (measured from the frame when it has one)
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        if (A.waku_gold.ok() && ws5d_hole(A.waku_gold, &x0, &y0, &x1, &y1)) {
+            const float kx = fw / A.waku_gold.w, ky = fh / A.waku_gold.h;
+            hx = fx + (x0 - 2) * kx; hy = fy + (y0 - 2) * ky; hw = (x1 - x0 + 5) * kx; hh = (y1 - y0 + 5) * ky;
+        }
+        const int iw = std::max(1, int(std::lround(hw))), ih = std::max(1, int(std::lround(hh)));
+        if (A.waku_mask.ok()) {
+            c.image(A.waku_mask, 0, 0, float(A.waku_mask.w), float(A.waku_mask.h), hx, hy, float(iw), float(ih), 0.9f);
+            if (A.info_pl.ok()) c.image(ws5d_masked(A.info_pl, A.waku_mask, iw, ih, 0.9f), hx, hy, float(iw), float(ih), 0.5f);   // the card's green glass inside
+        } else panel(c, a, fx, fy, fw, fh, 24, 0.8f);
+        if (pic) c.image(ws5d_masked(pi->second, A.waku_mask, iw, ih), hx, hy, float(iw), float(ih), 1.0f);
         else {
             const std::string ini = ws_initials(v.name);
-            const jlface::Label L = jlface::render_fit(S.faces->gold, ini, 44, fw * 0.6f);
-            const float cx = fx + fw * 0.42f, cy = fy + fh * 0.5f;
+            const jlface::Label L = jlface::render_fit(S.faces->gold, ini, 44, hw * 0.7f);
+            const float cx = hx + hw * 0.42f, cy = hy + hh * 0.5f;
             if (L.ok()) c.image(L.img, cx - L.img.w * 0.5f, cy - L.img.h * 0.5f, float(L.img.w), float(L.img.h), 1.0f);
             else ws_text_oc(c, S, cx, cy + 16, ini, 1.5f, kWsInkGold, 1.0f, 2.5f);
         }
         if (A.waku_gold.ok()) c.image(A.waku_gold, fx, fy, fw, fh, 1.0f);
         else if (e.chip_frame.ok()) c.image(e.chip_frame, fx, fy, fw, fh, 1.0f);
     }
-    // tags, level, the practice note (beside the portrait, on the card's stripe rows)
-    int k = 0;
-    for (const std::string& l : ws_wrap(S, v.tags, kWsInfoW, 0.56f, 2)) ws_text_o(c, S, kWsInfoX, 86.0f + 20.0f * k++, l, 0.56f, kWsInkAmber, 1.0f, 1.5f);
-    {   const float lx = kWsInfoX, ly = 124, lw = 18, lh = 22;
-        static const int pick[4] = { 1, 3, 5, 8 };
-        for (int i = 0; i < 4; i++) {
-            if (!m.level[pick[i]].ok()) continue;
-            const Image src = ws_points_right(m.level[pick[i]]) ? m.level[pick[i]] : mirror_x(m.level[pick[i]]);   // pointing right
-            const bool lit = i < std::clamp(v.level, 1, 4);
-            ws_fit_image(c, lit ? src : ws_grey(src), lx + i * (lw + 1), ly, lw, lh, 1.0f);
+    // how it plays and how hard it is, beside the portrait (the block centred on it)
+    {   const float x = kWs5dColX, w = float(kWs5dColW);
+        const std::vector<std::string> st = W.style.empty() ? std::vector<std::string>() : ws_wrap(S, W.style, w, 0.58f, 2);
+        const float h = (st.empty() ? 0.0f : 22.0f + 21.0f * float(st.size()) + 14.0f) + 18.0f;   // label + lines + gap, the Level line
+        float base = kWs5dPortY + (kWs5dPortH - h) * 0.5f + 12.0f;
+        if (!st.empty()) {
+            ws_text_o(c, S, x, base, "Style", 0.5f, kWsInkGrey, 1.0f, 1.2f);
+            for (size_t k = 0; k < st.size(); k++) ws_text_o(c, S, x, base + 22.0f + 21.0f * float(k), st[k], 0.58f, kWsInkAmber, 1.0f, 1.5f);
+            base += 22.0f + 21.0f * float(st.size()) + 14.0f;
         }
-        const float tx = lx + 4 * (lw + 1) + 10;
-        ws_text_o(c, S, tx, ly + 18, ws_fit(S, v.level_word, kWsInfoX + kWsInfoW - tx, 0.64f), 0.64f, kWsInkWhite, 1.0f, 1.5f);
+        ws5d_kv(c, S, x, base + 6.0f, w, "Level", W.level, 0.66f);
     }
-    if (v.practice) ws_text_o(c, S, kWsInfoX, 176, ws_fit(S, "Tuned for your practice", kWsInfoW, 0.56f), 0.56f, kWsInkAmber, 1.0f, 1.5f);
-    // Still you: the label, the number in the timer's gold digits; the gauge is the caller's sprites at WsGeom.meter (its floor mark baked in)
+    // ORIGINAL PLAY: the label on the game's dark slanted label bar, the share in the fight timer's gold digits; the gauge (fill, the 60 %
+    // mark) is the caller's sprites at WsGeom.meter, the floor words under the mark
     ws_rule(c, S, 16, 220, kWsCardW - 32.0f, 0.8f);
-    ws_text_o(c, S, kWsMeterX, 250, "STILL YOU", 0.72f, kWsInkWhite, 1.0f, 2.0f);
-    ws_number(&c, S, A.time, A.time_ok(), ws_pct(v.still), kWsMeterX + kWsMeterW, 254, 40, kWsInkGold, true, 1.0f, '.');
-    ws_text_oc(c, S, kWsMeterX + float(kWsMeterW * kWsFloor), kWsMeterY + kWsMeterH + 16.0f, "never under 60%", 0.5f, kWsInkGrey, 1.0f, 1.5f);
+    if (A.bar_long.ok()) c.image(A.bar_long, 0, 0, float(A.bar_long.w), float(A.bar_long.h), 12, float(kWs5dLabelY), 300, 30, 1.0f);
+    ws_text_o(c, S, kWsMeterX, kWs5dLabelY + 22.0f, W.label, 0.64f, kWsInkWhite, 1.0f, 1.6f);
+    ws_number(&c, S, A.time, A.time_ok(), ws_pct(v.still), kWsMeterX + kWsMeterW, kWsMeterY - 6.0f, 36, kWsInkGold, true, 1.0f, '.');
+    ws_text_oc(c, S, kWsMeterX + float(kWsMeterW * kWsFloor), kWsMeterY + kWsMeterH + 15.0f, W.floor, 0.5f, kWsInkGrey, 1.0f, 1.4f);
     // the Workshop's pages: the Main Menu's cascade, small; the selected one on the gold sweep with the flame and the chrome ON letters
     const float al = v.focus != 0 ? kWsDimAlpha : 1.0f;
     for (int i = 0; i < int(v.cats.size()) && i < kWsPagesMax; i++) {

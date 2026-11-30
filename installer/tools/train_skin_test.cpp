@@ -1215,3 +1215,119 @@ static int run()
 }
 [[maybe_unused]] static const int registered = run();
 }  // namespace lane5c
+
+// ---- lane 5d: the ghost card (paint_ws_card) ------------------------------------------------------------------------------------------------
+// Checks: its words never say "Still you" (owner 2026-11-30: "ORIGINAL PLAY", "min 60%") nor a win / loss count; it renders at every level
+// and ORIGINAL PLAY value, the same picture twice (deterministic), with and without the game's card art (the fallback keeps a card); the
+// meter's frames are pure functions of the frame number. Desk renders only with JSP_SHOTS (+ JSP_DATA for the game's own art): private,
+// never committed. Runs before main(); its CHECKs count there.
+namespace lane5d {
+using namespace jptskin;
+static bool says_still_you(const std::string& s) { const std::string l = ws5c_lower(s); return l.find("still you") != std::string::npos; }
+static std::vector<std::string> words_of(const Ws5dWords& w) { return { w.tab, w.name, w.style, w.level, w.label, w.floor }; }
+// the card with its meter (the caller's sprites at WsGeom.meter, the fill cut to `meter`), as one picture in card coordinates
+static Pic card_with_meter(const Set& S, const WsSprites& sp, const WsView& v, float meter)
+{
+    const Pic card = paint_ws_card(S, v);
+    if (card.w <= 0) return card;
+    Canvas c; c.make(card.w, card.h);
+    c.image(ws_image(card), 0, 0, float(card.w), float(card.h), 1.0f);
+    const WsGeom g = ws_geom(S, v);
+    const float mx = float(g.meter.x - card.x), my = float(g.meter.y - card.y);
+    if (sp.meter_track.w > 0) c.image(ws_image(sp.meter_track), mx, my, float(sp.meter_track.w), float(sp.meter_track.h), 1.0f);
+    const int cut = int(sp.meter_fill.w * std::clamp(meter, 0.0f, 1.0f));
+    if (sp.meter_fill.w > 0 && cut > 0) c.image(ws_image(sp.meter_fill), 0, 0, float(cut), float(sp.meter_fill.h), mx, my, float(cut), float(sp.meter_fill.h), 1.0f);
+    return finish(c, card.x, card.y);
+}
+static bool same(const Pic& a, const Pic& b) { return a.w == b.w && a.h == b.h && a.px == b.px; }
+static int ink(const Pic& p) { int n = 0; for (size_t i = 3; i < p.px.size(); i += 4) n += p.px[i] > 0; return n; }
+static void checks(const Set& S)
+{
+    const WsView v = ws5b::simple_view(1);
+    for (bool pr : { false, true }) for (const char* t : { "", "Rushdown, Guards a lot", "Zoner, Combos long" }) {
+        WsView w = v; w.practice = pr; w.tags = t;
+        const Ws5dWords W = ws5d_card_words(w);
+        for (const std::string& s : words_of(W)) { CHECK(!says_still_you(s)); CHECK(!lane5c::has_record(s)); }
+        CHECK(W.label == "ORIGINAL PLAY" && W.floor == "min 60%");
+        CHECK(W.style.empty() == std::string(t).empty());
+    }
+    CHECK(ws5d_lower("Rushdown, Guards a lot") == "rushdown, guards a lot" && ws5d_lower("AI rush") == "AI rush");
+    const WsSprites sp = ws_sprites(S);
+    for (int lvl = 0; lvl <= 5; lvl++) for (double st : { 0.0, 0.6, 0.86, 1.0 }) {
+        WsView w = v; w.level = lvl; w.still = st; w.level_word = lvl <= 1 ? "Easy" : lvl == 2 ? "Normal" : "Hard";
+        const Pic p = paint_ws_card(S, w);
+        CHECK(p.w == kWsCardW && p.h == kWsCardH && p.x == kWsCardX && p.y == kWsCardY && ink(p) > p.w * p.h / 2);
+        CHECK(same(p, paint_ws_card(S, w)));
+    }
+    // the meter: a frame at a fixed time is always the same picture, and later frames differ (it fills)
+    WsView w = v; w.still = 0.86;
+    const Pic f3 = card_with_meter(S, sp, w, ws_ease_value(0, 0.86f, 3, 10)), f3b = card_with_meter(S, sp, w, ws_ease_value(0, 0.86f, 3, 10));
+    CHECK(same(f3, f3b));
+    CHECK(!same(f3, card_with_meter(S, sp, w, ws_ease_value(0, 0.86f, 10, 10))));
+    // the fallback: without the game's card art (Player Info card, frame, mask, label bar, digits, gauge) the card still draws
+    Set bare = S; bare.extra.ws = WsArt();
+    const Pic fb = paint_ws_card(bare, w);
+    CHECK(fb.w == kWsCardW && ink(fb) > fb.w * fb.h / 2);
+    // a frame's window: a closed ring gives its inside; an empty picture gives none
+    Image ring = solid(40, 30, 255, 200, 0, 255);
+    for (int y = 4; y < 26; y++) for (int x = 5; x < 35; x++) ring.px[(size_t(y) * 40 + x) * 4 + 3] = 0;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    CHECK(ws5d_hole(ring, &x0, &y0, &x1, &y1) && x0 == 5 && y0 == 4 && x1 == 34 && y1 == 25);
+    CHECK(!ws5d_hole(solid(40, 30, 0, 0, 0, 0), &x0, &y0, &x1, &y1));
+    // the portrait clipped by a mask: nothing outside the mask's ink
+    Image mask = solid(20, 20, 0, 0, 0, 0);
+    for (int y = 0; y < 20; y++) for (int x = 0; x < 10; x++) mask.px[(size_t(y) * 20 + x) * 4 + 3] = 255;
+    const Image mp = ws5d_masked(solid(50, 50, 255, 0, 0, 255), mask, 20, 20);
+    CHECK(mp.px[(size_t(10) * 20 + 3) * 4 + 3] > 200 && mp.px[(size_t(10) * 20 + 16) * 4 + 3] == 0);
+}
+static void shots(const Set& S, const std::string& d, const std::string& tag)
+{
+    const WsSprites sp = ws_sprites(S);
+    const char* dir = d.c_str();
+    const WsView v = ws5b::simple_view(1);
+    static const char* const nm[5] = { "", "Easy", "Normal", "Hard", "Very hard" };
+    std::vector<Pic> lv;
+    for (int lvl = 1; lvl <= 4; lvl++) {
+        WsView w = v; w.level = lvl; w.level_word = nm[lvl]; w.still = std::min(1.0, 0.55 + 0.15 * lvl);
+        lv.push_back(card_with_meter(S, sp, w, float(w.still)));
+    }
+    ws5b::strip(dir, tag + "_card_levels", lv, 420, 420);
+    std::vector<Pic> vs;
+    {   WsView w = v; w.still = 0.60; vs.push_back(card_with_meter(S, sp, w, 0.60f)); }
+    {   WsView w = v; w.still = 1.0; w.practice = true; w.name = "house"; w.tags = ""; vs.push_back(card_with_meter(S, sp, w, 1.0f)); }
+    {   WsView w = v; w.name = "Kurosaki the Long Named Ghost of Mid Range"; w.tags = "Zoner, Keeps away, Specials far, Combos long, Guards a lot"; w.focus = 0;
+        vs.push_back(card_with_meter(S, sp, w, 0.86f)); }
+    {   WsView w = v; for (const auto& kv : S.extra.portrait) { w.portrait = kv.first; break; } vs.push_back(card_with_meter(S, sp, w, 0.86f)); }
+    ws5b::strip(dir, tag + "_card_values", vs, 420, 420);
+    std::vector<Pic> mt;
+    for (int f = 0; f <= 10; f += 2) mt.push_back(card_with_meter(S, sp, v, ws_ease_value(0, float(v.still), f, 10)));
+    ws5b::strip(dir, tag + "_card_meter_anim", mt, 420, 420);
+    Set bare = S; bare.extra.ws = WsArt();
+    const WsSprites sb = ws_sprites(bare);
+    ws5b::strip(dir, tag + "_card_fallback", { card_with_meter(bare, sb, v, 0.86f) }, 420, 420);
+    { ws5b::Frame F; ws5b::compose(F, S, ws5b::simple_view(4), sp, 1, -1, 0.86f, 1); ws5b::shot(dir, tag + "_screen", F); }
+}
+static int run()
+{
+    { ws5b::Kit k; checks(k.S); }
+    const char* dir = std::getenv("JSP_SHOTS");
+    if (dir && *dir) {
+        const std::string d(dir);
+        { ws5b::Kit k; shots(k.S, d, "synth5d"); }
+        const char* data = std::getenv("JSP_DATA");
+        if (data && *data) {   // the game's own art from the player's disc copy (private renders only)
+            jpart::DirIo io(data); std::vector<std::string> log;
+            jpart::Art a = jpart::load_art(io, log);
+            Set S; S.art = &a; S.extra = load_extra(io, log); load_words(io, S.words, log);
+            const jpart::MenuA ma = jpart::load_menu_a(io, log); const jlface::Faces fa = jlface::build_all(ma, &a.font);
+            S.menu = &ma; S.faces = &fa;
+            std::printf("lane 5d desk: Style A %d, card art: info %d frame %d mask %d bar %d digits %d gauge %d, portraits %d\n", int(S.style_a()),
+                        int(S.extra.ws.info_pl.ok()), int(S.extra.ws.waku_gold.ok()), int(S.extra.ws.waku_mask.ok()), int(S.extra.ws.bar_long.ok()),
+                        int(S.extra.ws.time_ok()), int(S.extra.ws.gauge_ok()), int(S.extra.portrait.size()));
+            if (ws_ok(S)) { checks(S); shots(S, d, "disc5d"); }
+        }
+    }
+    return 0;
+}
+[[maybe_unused]] static const int registered = run();
+}  // namespace lane5d
