@@ -644,7 +644,7 @@ std::shared_ptr<const jptskin::WsView> ws_view(jgw::Model& m)
         v->rows.push_back(w);
     }
     { int at = 0; for (size_t i = 0; i < rows.size(); i++) if (rows[i] == m.sel_row()) at = int(i);
-      static int scroll = 0; const int vis = 6;   /* ws_geom's visible rows (6 by the contract) */
+      static int scroll = 0; v->show_bars = m.sel_cat() == jgw::kCatSimple; const int vis = jptskin::ws_visible_rows(*v);   /* 7 rows, or 5 with the bars */
       if (at < scroll) scroll = at; if (at >= scroll + vis) scroll = at - vis + 1; if (scroll > std::max(0, int(rows.size()) - vis)) scroll = std::max(0, int(rows.size()) - vis);
       v->scroll = scroll; }
     v->show_bars = m.sel_cat() == jgw::kCatSimple;
@@ -747,16 +747,13 @@ bool ws_compose(unsigned long long now)
                 if (lit != s->lit) { s->flash_slot = 3 + (std::abs(lit) > std::abs(s->lit) ? lit : s->lit); s->lit = lit; s->flash_at = now; }
                 if (!s->fired && row.sugg && lit == row.sugg_step && std::fabs(shown - s->to) < 0.01 && s->to == row.sugg_step && row.sugg_step != 0) { s->fired = true; s->fire_at = now; }
             }
-            for (int q = 0; q < 7; q++) {
-                const int st = q - 3;
-                const bool on = st == 0 || (lit > 0 && st > 0 && st <= lit) || (lit < 0 && st < 0 && st >= lit);
+            for (int q = 0; q < 7; q++) {   /* lit / unlit per slot (lane 5b's rule), then the hollow suggested step over its slot */
                 const jptskin::WsRect& R = G.slot[k][size_t(q)];
-                if (on) blit_at(sp.chev_on[q], R.x, R.y);
-                else if (row.sugg && st == row.sugg_step) blit_at(sp.chev_sugg[q], R.x, R.y);   /* the hollow suggested step */
-                else blit_at(sp.chev_off[q], R.x, R.y);
+                blit_at(jptskin::ws_slot_lit(lit, q) ? sp.chev_on[q] : sp.chev_off[q], R.x, R.y);
             }
+            if (row.sugg) { const int q = jptskin::ws_slot_of(row.sugg_step); if (!jptskin::ws_slot_lit(lit, q)) { const jptskin::WsRect& R = G.slot[k][size_t(q)]; blit_at(sp.chev_sugg[q], R.x, R.y); } }
             if (s && s->flash_slot >= 0 && s->flash_slot < 7) { const double fl = frames(now, s->flash_at); if (fl >= 0 && fl < 3) { moving = true; const jptskin::WsRect& R = G.slot[k][size_t(s->flash_slot)]; const jptskin::Pic& f = sp.flash[std::min(2, int(fl))]; blit_at(f, R.x + (R.w - f.w) / 2, R.y + (R.h - f.h) / 2); } }
-            if (s && s->fire_at) { const double fl = frames(now, s->fire_at); if (fl >= 0 && fl < 6) { moving = true; const jptskin::WsRect& R = G.slot[k][size_t(3 + row.sugg_step)]; const jptskin::Pic& f = sp.fire[std::min(2, int(fl / 2))]; blit_at(f, R.x + (R.w - f.w) / 2, R.y + R.h - f.h); } }
+            if (s && s->fire_at) { const double fl = frames(now, s->fire_at); if (fl >= 0 && fl < 6) { moving = true; const jptskin::WsRect& R = G.slot[k][size_t(jptskin::ws_slot_of(row.sugg_step))]; const jptskin::Pic& f = sp.fire[std::min(2, int(fl / 2))]; blit_at(f, R.x + (R.w - f.w) / 2, R.y + R.h - f.h); } }
         }
         /* "Your ghost here": the bars ease from "you" to "edited" (8 frames) */
         if (v.show_bars && v.bars.ok) for (int i = 0; i < v.bars.n && i < 3; i++) {
