@@ -861,11 +861,11 @@ inline std::string tip(std::string s, size_t max = kTipMax)
     return s.substr(0, cut) + "...";
 }
 // The owner's rule above for words that come from elsewhere (lane 1's advice sides and headlines): "your 4 wins" / "your 5 losses" (a win /
-// loss count) become "the matches you won" / "the matches you lost"; the play numbers ("31 %", "41 of 340") stay.
+// loss count) become "your stronger matches" / "your tougher matches" (never a won / lost word); the play numbers ("31 %", "41 of 340") stay.
 inline std::string no_record(std::string s)
 {
     struct R { const char* w; const char* with; };
-    static const R rs[] = { { " wins", "the matches you won" }, { " losses", "the matches you lost" }, { " win", "the match you won" }, { " loss", "the match you lost" } };
+    static const R rs[] = { { " wins", "your stronger matches" }, { " losses", "your tougher matches" }, { " win", "your stronger match" }, { " loss", "your tougher match" } };
     for (size_t at = 0; at < s.size(); at++) {
         // "your <digits> wins" (also "in your 6 wins")
         if (s.compare(at, 5, "your ") != 0) continue;

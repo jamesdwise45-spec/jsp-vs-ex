@@ -1039,9 +1039,9 @@ static jptskin::WsView card_view()
     jptskin::WsView v; v.screen = 4;
     jptskin::WsCard& k = v.card;
     k.title = "Close range guard"; k.from = "(from your 16 ghost matches)"; k.bars = true;
-    k.big_a = "12%"; k.big_b = "31%"; k.label_a = "last 10 matches"; k.label_b = "the matches you won";
+    k.big_a = "12%"; k.big_b = "31%"; k.label_a = "last 10 matches"; k.label_b = "your stronger matches";
     k.size_a = "41 of 340"; k.size_b = "88 of 284"; k.pa = 0.12; k.pb = 0.31;
-    k.lines = { "You lose 38% of your health up close.", "Guarding up close is where the matches you won differ." };
+    k.lines = { "You lose 38% of your health up close.", "Guarding up close is where your stronger matches differ." };
     k.act1 = "Practice: close guard drill"; k.act2 = "Ghost: Defence +2";
     return v;
 }
@@ -1053,7 +1053,7 @@ static jptskin::WsView setup_view(int step)
     s.back = step == 1 ? "Later" : "Back";
     if (step == 1) { s.body = "Your ghost is called KAZE, with Goku's icon."; s.body2 = "Square: another name for your ghost."; s.take = "Use this"; s.change = "Another name"; }
     if (step == 2) { s.body = "Turn on Record my fights? Your offline fights teach your ghost."; s.body2 = "Saved on this PC only, never uploaded. Off any time."; s.take = "Turn on"; s.change = "Not now"; }
-    if (step == 3) { s.body = "My best: your ghost plays like your best matches."; s.body2 = "From the matches you won: guards more up close, longer combos."; s.take = "Use My best"; s.change = "Another style"; }
+    if (step == 3) { s.body = "My best: your ghost plays like your best matches."; s.body2 = "From your stronger matches: guards more up close, longer combos."; s.take = "Use My best"; s.change = "Another style"; }
     if (step == 4) { s.body = "Try it: fight your ghost once at Normal."; s.body2 = "Change anything later in My Ghost (Start, Ghost)."; s.take = "Fight it"; s.change = "Later"; }
     return v;
 }
@@ -1112,8 +1112,8 @@ static void test_lane5c()
 {
     using namespace jptskin;
     // the scrub (owner 2026-11-30: no win / loss data)
-    CHECK(ws5c_no_record("Guard up close in your 4 wins") == "Guard up close in the matches you won");
-    CHECK(ws5c_no_record("3 losses to Goku.") == "the matches you lost to Goku.");
+    CHECK(ws5c_no_record("Guard up close in your 4 wins") == "Guard up close in your stronger matches");
+    CHECK(ws5c_no_record("3 losses to Goku.") == "your tougher matches to Goku.");
     CHECK(ws5c_no_record("You won 4 of 9 and lost 5.") == "You won and lost.");
     CHECK(ws5c_no_record("Record: 3W-2L vs Goku") == "vs Goku");
     CHECK(ws5c_no_record("A 3-2 record here") == "A here");
