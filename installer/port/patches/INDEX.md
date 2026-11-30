@@ -195,3 +195,4 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8004 | fix | Patch 8004 (after 8003): BLOOM, a soft glow added in the present pass (off by default). | rsx_d3d12_backend.c | ds_init, ds_present, ds_shutdown, rsx_d3d12_backend_init | BLOOM, BLOOM_STRENGTH, BLOOM_THRESHOLD | J-Stars |
 | 8005 | fix | Patch 8005 (after 8004): LIGHT, lighting / exposure shaping in the present pass (off by default). | rsx_d3d12_backend.c | ds_init, ds_present, rsx_d3d12_backend_init | LIGHT, LIGHT_SHADOWS, LIGHT_SHOULDER | J-Stars |
 | 8006 | fix | Patch 8006 (after 8005): FXK_LOG reports what a texel-step fix needs (diagnostic, off by default). | rsx_d3d12_backend.c | fxk_log |  | J-Stars |
+| 8007 | fix | Patch 8007 (after 8006): HDR10 output in the present pass (off by default). | rsx_d3d12_backend.c | ds_init, ds_resize, ds_present, init_d3d12, rsx_d3d12_backend_init | HDR, HDR_PAPER_WHITE, HDR_PEAK | J-Stars |
