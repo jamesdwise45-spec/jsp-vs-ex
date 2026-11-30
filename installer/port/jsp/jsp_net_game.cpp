@@ -1311,13 +1311,16 @@ bool nullcall_tick()
 // that iteration see it idle; after jrg::kLoaderMissesOff timeouts in a row the wait is off for the match. Off by default: the idle site was confirmed in 2 matches
 // only, a loader that the main thread must feed would cost every boundary its timeout, and the waits add hitches during loads (KO cut-ins, the fight end).
 uint32_t g_ld_tid = 0; jrg::LoaderGate g_ld; double g_ld_wait_ms = 0, g_ld_wait_max = 0;
-bool loader_wait_on() { static const bool v = [] { char b[8] = {}; return jsp_setting_get("JSP_NET_LOADER_WAIT", b, sizeof b) && b[0] == '1'; }(); return v; }
+// FIX (test16, ON by default now; JSP_NET_LOADER_WAIT=0 turns it off): int16-proof-b and crifs-2b-fix each ended on a site refusal of the loader (tid 18 idle at the
+// save and in a job at the restore, and the reverse). With the wait the saves see the loader idle, so "busy at the save" cannot happen while the wait is on, and
+// the other direction gets the long site wait (jsy::Cfg::idle_lr). The off switch after jrg::kLoaderMissesOff timeouts keeps a loader that never idles from costing every tick.
+bool loader_wait_on() { static const bool v = [] { char b[8] = {}; return !(jsp_setting_get("JSP_NET_LOADER_WAIT", b, sizeof b) && b[0] == '0'); }(); return v; }
 void loader_start()
 {
     g_ld_tid = 0; g_ld = jrg::LoaderGate(); g_ld_wait_ms = g_ld_wait_max = 0;
     if (!loader_wait_on() || g.bench) return;
     for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char nm[64] = {}; if (ps3_ppu_thread_view(t, o, nm) && !std::strcmp(nm, "sp_file_server_load_thread")) { g_ld_tid = t; break; } }
-    std::fprintf(stderr, "[net] loader boundary wait (JSP_NET_LOADER_WAIT=1): %s\n", g_ld_tid ? ("guest tid " + std::to_string(g_ld_tid)).c_str() : "the loader thread was not found, no wait");
+    std::fprintf(stderr, "[net] loader boundary wait (on; JSP_NET_LOADER_WAIT=0 turns it off): %s\n", g_ld_tid ? ("guest tid " + std::to_string(g_ld_tid)).c_str() : "the loader thread was not found, no wait");
 }
 bool loader_idle_once()
 {
@@ -1386,7 +1389,7 @@ void report_start()
     // FIX (test13): the rollback guards in effect (jsp_rb_guard.h)
     for (const char* k : {"JSP_NET_NULLCALL_GUARD", "JSP_NET_REGS_SKIP_FAIL", "JSP_NET_LOADER_WAIT"}) {
         char v[16] = {}; const bool set = jsp_setting_get(k, v, sizeof v) && v[0];
-        g_rep.add_setting(k, set ? v : !std::strcmp(k, "JSP_NET_NULLCALL_GUARD") ? "1 (default)" : "0 (default)");
+        g_rep.add_setting(k, set ? v : (!std::strcmp(k, "JSP_NET_NULLCALL_GUARD") || !std::strcmp(k, "JSP_NET_LOADER_WAIT")) ? "1 (default)" : "0 (default)");
     }
     // FIX (test14 review): the sound barrier's switches as resolved (folded into the build word: two PCs that differ are refused)
     g_rep.add_setting("sound barrier", jfi::switch_text(fs_mode(), ps3_lwcond_wake_on() != 0, cri_per_tick()));
@@ -2571,7 +2574,7 @@ void start_session(ppu_context* c)
     guest_clock_start();
     cri_lock_start();
     nullcall_start();   // FIX (test13): the NULL-call loop guard (JSP_NET_NULLCALL_GUARD)
-    loader_start();     // STRUCTURAL (test13): the loader boundary wait (JSP_NET_LOADER_WAIT=1 only)
+    loader_start();     // STRUCTURAL (test13): the loader boundary wait (FIX test16: on unless JSP_NET_LOADER_WAIT=0)
     jsp_sound_preload_fight_start();   // FIX (test8 sound-barrier hitches): logs how much of the sound archive is still in RAM, reads the rest again
     show("Connecting to opponent...");
 }
@@ -2789,7 +2792,7 @@ void boundary(ppu_context* c)
     }
     // FIX (test13, room 34): a guest thread loops on NULL calls (the guest state is broken): end now, the other PCs are told why (the gate gave up on it already)
     if (nullcall_tick()) { g.sess.abort(kNullCallEnd); send_failure_cancel(); end_with(std::string("Match ended: ") + kNullCallEnd); return; }
-    if (loader_wait_on() && !g.bench) loader_wait();   // STRUCTURAL (test13, off by default): the saves / restores of this iteration see the loader idle
+    if (loader_wait_on() && !g.bench) loader_wait();   // STRUCTURAL (test13; on by default since test16): the saves / restores of this iteration see the loader idle
     const int64_t hz_s0 = hz.armed ? qpc_now() : 0;   // DIAGNOSTIC (per-hitch line): the session part (GekkoNet update, the save or restore it calls, the time-sync stretch)
     const uint64_t u0 = g.glue->updates();
     jsx::Op op = g.glue->iteration(true);   // update is called whenever the stepper has nothing queued (skipping it for pacing stalled both peers in a two-copy test)
@@ -2819,7 +2822,7 @@ void boundary(ppu_context* c)
         const int64_t h0 = qpc_now();
         while (op.kind != jsx::OpKind::Run && qpc_ms(h0, qpc_now()) < 400.0 && !g.sess.failed()) {
             Sleep(1); g.sess.poll();
-            if (loader_wait_on()) loader_wait();   // STRUCTURAL (test13, off by default): as before the first iteration
+            if (loader_wait_on()) loader_wait();   // STRUCTURAL (test13; on by default since test16): as before the first iteration
             const uint64_t u1 = g.glue->updates();
             const int64_t hu0 = hz.armed ? qpc_now() : 0;   // DIAGNOSTIC (per-hitch line): the update and any save it calls are session time, not hold
             op = g.glue->iteration(true);

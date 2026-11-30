@@ -8,7 +8,7 @@
 //   2. Desync first: when one batch of session events holds a Desync and a Disconnected (the PC that found the split leaves right after it), the Desync is handled
 //      first, so the log and the report name it (room 38: the PC that split saw only "Connection lost").
 //   3. Helper-thread register write-back: why one was skipped (the log line of every skip).
-//   4. Loader boundary wait (JSP_NET_LOADER_WAIT, off by default): the bounded wait for the file loader thread at its idle site, with an off switch for the match after
+//   4. Loader boundary wait (JSP_NET_LOADER_WAIT, on by default since test16): the bounded wait for the file loader thread at its idle site, with an off switch for the match after
 //      kLoaderMissesOff timeouts in a row (a loader that never goes idle at a boundary must not cost every tick its timeout).
 #pragma once
 #include <algorithm>
