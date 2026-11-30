@@ -1205,6 +1205,7 @@ static int run()
 // Checks: all four setup steps and Coming next render inside the dialog; a 90-letter body, body2 or item is never cut (every word drawn, no
 // "..."); the same count is the same picture and the motion settles by count 1; the art fallback (no 5e pieces, no portrait) still draws
 // every word. Desk renders only with JSP_SHOTS (+ JSP_DATA for the disc's art): private, never committed.
+#include "../port/jsp/jsp_ghost_ui.h"   // lane 5's Coming next lines (jgw::next_card_line)
 namespace lane5e {
 using namespace jptskin;
 static Ws5eArt art5e()
@@ -1218,11 +1219,10 @@ static Ws5eArt art5e()
 }
 static std::string words_of(const std::vector<std::string>& v) { std::string o; for (const std::string& s : v) o += (o.empty() ? "" : " ") + s; return o; }
 static std::string squash(const std::string& s) { std::string o; for (char c : s) if (c != ' ') o += c; return o; }
-static WsView next_view()
+static WsView next_view(bool rebuild_row = false)
 {
     WsView nx; nx.screen = 4; nx.card.kind = 1; nx.card.title = "Coming next"; nx.card.act1 = "OK";
-    nx.card.lines = { "Full style: combo length, variety, risk, zoner or rushdown", "Moves: ban or favour any move you used", "Levels: a style for Easy, Normal and Hard",
-                      "Type any name and pick any icon for your ghost", "Training data: pick your matches, rebuild in game", "Your own drills: pick the spot, the goal, save them", "Wake-up and punish choices" };   // lane 5's kNextCard (427cfa3)
+    for (int i = 0; i < jgw::kNextCount; i++) nx.card.lines.push_back(jgw::next_card_line(i, rebuild_row));   // lane 5's own strings
     return nx;
 }
 static const char* const kW90 = "Your ghost KAZE plays like you: guards up close, long combos, dashes in when you are open.";
@@ -1262,11 +1262,20 @@ static void check_all(const Set& S, const char* tag)
     CHECK(a.px == paint_ws_dialog(S, nx, 1.0f).px && paint_ws_dialog(S, nx, 0.3f).px == paint_ws_dialog(S, nx, 0.3f).px);
     CHECK(a.px != paint_ws_dialog(S, nx, 0.0f).px);
     // every row inside the window's inner panel (between the rule and the button row), in order, none overlapping; the stock list and the long one
-    for (const WsView& q : { next_view(), nx }) {
+    const WsView qs[3] = { next_view(false), next_view(true), nx };
+    for (int qi = 0; qi < 3; qi++) {
+        const WsView& q = qs[qi];
+        if (qi < 2) {   // lane 5's lines: every word drawn, no "..."
+            std::vector<std::string> sk; ws5c_sink() = &sk; (void)paint_ws_dialog(S, q, 1.0f); ws5c_sink() = nullptr;
+            const std::string got = squash(words_of(sk));
+            for (const std::string& l : q.card.lines) CHECK(!l.empty() && l.find(": ") != std::string::npos && got.find(squash(l)) != std::string::npos);
+            CHECK(got.find("...") == std::string::npos);
+        }
         const std::vector<Ws5eNextRow> rows = ws5e_next_layout(S, q.card, float(d.w));
         CHECK(rows.size() == std::min<size_t>(7, q.card.lines.size()));
         float prev = kWs5eNextTop;
         for (const Ws5eNextRow& r : rows) { CHECK(r.y >= prev - 0.01f && r.y + r.h <= kWs5eNextBot + 0.01f && r.h > 0 && r.f.sc >= 0.5f); prev = r.y + r.h; }
+        if (qi < 2) for (size_t i = 0; i < rows.size(); i++) CHECK(rows[i].f.l.size() == 1 && rows[i].f.sc >= 0.6f);   // the stock lines: one line each, full size
     }
     std::printf("lane 5e checks (%s): done\n", tag);
 }
@@ -1293,6 +1302,7 @@ static void shots(const Set& S, const std::string& d, const char* tag)
     {   WsView v = lane5c::setup_view(1); v.name = "KAZE"; v.portrait = -1; v.setup.body = kW90; v.setup.body2 = kW90b;
         one("setup1_long", v, 1.0f); }
     for (float t : { 0.0f, 0.4f, 1.0f }) one("coming_next_c" + std::to_string(int(t * 10)), next_view(), t);
+    one("coming_next_rebuild", next_view(true), 1.0f);
     {   WsView nx = next_view(); nx.card.lines.back() = kN90; one("coming_next_long", nx, 1.0f); }
 }
 static int run()

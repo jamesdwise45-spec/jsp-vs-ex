@@ -2115,7 +2115,7 @@ inline void ws5c_paint_next(Canvas& c, const Set& S, const WsCard& k, float coun
         const float t = ws_ease_out(ws_clamp01(count * 1.8f - i * 0.11f)), dx = -40.0f * (1.0f - t);
         Canvas row; row.make(int(R - L + 80), int(std::ceil(rh)) + 8);
         const float ox = L - 34;
-        if (w5.bar_long.ok()) row.image(w5.bar_long, 0, 2, R - L + 70, rh + 1, 0.92f);
+        if (w5.bar_long.ok()) row.image(w5.bar_long, 0, 2, R - L + 70, rh + 1, 0.92f);   // one length for every row (an even column of bars)
         const float my = 2 + pad + lh * 0.5f;   // the first line's middle
         if (w.mark.ok()) row.image(w.mark, L - 18 - ox, my - 10, 22, 20, 1.0f);
         else if (ex.arrows_ok()) { const float ah = 16, aw = ex.arrow_r.w * (ah / ex.arrow_r.h); row.image(ex.arrow_r, L - 16 - ox, my - 8, aw, ah, 1.0f); }
