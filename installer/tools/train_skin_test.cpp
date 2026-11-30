@@ -1043,6 +1043,14 @@ static jptskin::WsView setup_view(int step)
     if (step == 4) { s.body = "Try it: fight your ghost once at Normal."; s.body2 = "Change anything later in My Ghost (Start, Ghost)."; s.take = "Fight it"; s.change = "Later"; }
     return v;
 }
+static jptskin::WsView kind_view(int kind)   // the Rebuild cards: 2 confirm, 3 progress, 4 result
+{
+    jptskin::WsView v; v.screen = 4; jptskin::WsCard& k = v.card; k.kind = kind;
+    if (kind == 2) { k.title = "Rebuild my ghost?"; k.lines = { "Your ghost learns again from your 24 picked matches.", "It takes about a minute. Your edits stay." }; k.act1 = "Rebuild"; }
+    if (kind == 3) { k.title = "Rebuilding your ghost"; k.pa = 0.62; k.lines = { "Learning from match 15 of 24", "Close range, then mid and far.", "Cancel any time: your ghost stays as it was." }; }
+    if (kind == 4) { k.title = "Your ghost is rebuilt"; k.lines = { "From 24 matches: it now guards 31% up close.", "Original play 92%." }; k.act1 = "OK"; }
+    return v;
+}
 static std::vector<jptskin::WsKey> all_keys()
 {
     return { { 0, "Pick" }, { 1, "Back" }, { 2, "Move" }, { 3, "Change" }, { 4, "Use suggested" }, { 5, "Why?" }, { 6, "Reset" }, { 7, "Page" }, { 8, "Close" } };
@@ -1065,7 +1073,9 @@ static void check_help(const jptskin::Set& S, const char* tag)
         CHECK(!h.lines.empty() && h.lines.size() <= 3 && h.width.size() == h.lines.size());
         for (size_t k = 0; k < h.lines.size(); k++) {
             CHECK(h.width[k] <= jptskin::kWs5cHelpW + 0.5f);
-            for (const auto& u : h.lines[k]) { if (u.glyph >= 0) glyphs++; else words += (words.empty() ? "" : " ") + u.s; }
+            for (const auto& u : h.lines[k]) {   // a glyph without its picture names itself in words ("L1 /", "Why?")
+                if (u.glyph >= 0) { glyphs++; const std::string pre = jptskin::ws5c_glyph(S, u.glyph).pre; if (!pre.empty()) words += (words.empty() ? "" : " ") + pre; }
+                else words += (words.empty() ? "" : " ") + u.s; }
         }
         std::vector<std::string> sink; jptskin::ws5c_sink() = &sink;
         const jptskin::Pic p = jptskin::paint_ws_help(S, t);
@@ -1093,7 +1103,7 @@ static void test_lane5c()
     CHECK(ws5c_no_record("Record: 3W-2L vs Goku") == "vs Goku");
     CHECK(ws5c_no_record("A 3-2 record here") == "A here");
     CHECK(ws5c_no_record("Guard 0.8s 27% (41 of 340)") == "Guard 0.8s 27% (41 of 340)");   // play numbers stay
-    CHECK(ws5c_no_record("Defence +2, Aggression -1. Still you 86%") == "Defence +2, Aggression -1. Still you 86%");
+    CHECK(ws5c_no_record("Defence +2, Aggression -1. Original play 86%") == "Defence +2, Aggression -1. Original play 86%");
     CHECK(!has_record(ws5c_no_record("your 12 wins, 3 losses, 3W 2L, W-L 4-1")));
     const jpart::Art a = art5c(); const jpart::MenuA m = menu5c(); const jlface::Faces none;
     const Set S = set5c(a, m, none);
@@ -1109,6 +1119,7 @@ static void test_lane5c()
     CHECK(c5.px == c5b.px && c0.px != c5.px && c5.px != c1.px);
     auto has = [](const std::vector<std::string>& v, const std::string& s) { return std::find(v.begin(), v.end(), s) != v.end(); };
     CHECK(has(sink, "0%") && has(sink, "12%") && has(sink, "31%") && has(sink, ws_count_word("31%", 0.5f)));
+    CHECK(has(sink, "0 of 0") && has(sink, ws_count_word("41 of 340", 0.5f)) && has(sink, "41 of 340"));   // the samples count up with the share
     CHECK(has(sink, "Practice: close guard drill") && has(sink, "Ghost: Defence +2") && has(sink, "Close"));
     for (const std::string& s : sink) CHECK(!has_record(s));
     // a card carrying win / loss counts (a model that forgot no_record): none reaches the screen
@@ -1136,6 +1147,14 @@ static void test_lane5c()
         seen.push_back(p1.px);
     }
     CHECK(paint_ws_dialog(S, WsView(), 1.0f).w == 0);   // screen 0: no dialog
+    // the Rebuild cards: confirm (2), progress (3: one gauge, Circle reads Cancel), result (4)
+    for (int kd = 2; kd <= 4; kd++) {
+        std::vector<std::string> sk; ws5c_sink() = &sk; const Pic p = paint_ws_dialog(S, kind_view(kd), 1.0f); ws5c_sink() = nullptr;
+        CHECK(inside(p) && p.w == dr.w);
+        CHECK(has(sk, kd == 3 ? "Cancel" : "Close") && !has(sk, kd == 3 ? "Close" : "Cancel"));
+        if (kd == 3) CHECK(has(sk, "62%") && has(sk, "Learning from match 15 of 24"));
+        for (const std::string& s : sk) CHECK(!has_record(s));
+    }
     // the guide strip: every glyph drawn (found by its colour at its place), on the game's strip, centred at the foot
     const std::vector<WsKey> keys = all_keys();
     const Ws5cGuide L = ws5c_guide_layout(S, keys);
@@ -1154,12 +1173,17 @@ static void test_lane5c()
     { Set T = S; T.extra.btn_l1 = Image(); const Ws5cGlyph q = ws5c_glyph(T, 7); CHECK(q.a == &T.extra.btn_r1 && q.pre == "L1 /"); }
     { std::vector<WsKey> many; for (int i = 0; i < 4; i++) for (const WsKey& k : keys) many.push_back(k); CHECK(inside(paint_ws_guide(S, many))); }   // shrinks to fit
     // the toast: at WsGeom.toast, on the game's notice window, the words whole
-    { const std::string t = "Defensive: Defence +2, Aggression -1. Still you 86%";
+    { const std::string t = "Defensive: Defence +2, Aggression -1. Original play 86%";
       WsView q; q.toast = t; const WsRect r = ws_geom(S, q).toast;
       std::vector<std::string> sk; ws5c_sink() = &sk; const Pic p = paint_ws_toast(S, t); ws5c_sink() = nullptr;
       CHECK(inside(p) && p.x == r.x && p.y == r.y && p.w == r.w && p.h == r.h);
       std::string all; for (const std::string& s : sk) all += s; CHECK(all == t);
       CHECK(paint_ws_toast(S, "").w == 0);
+      // the meter's name is the model's (lane 5 renames "Still you" to "Original play"): drawn as given, never the old words
+      { std::vector<std::string> s3; ws5c_sink() = &s3; (void)paint_ws_toast(S, "Defensive: Defence +2, Aggression -1. Original play 86%"); ws5c_sink() = nullptr;
+        std::string all3; for (const std::string& x : s3) all3 += x;
+        CHECK(all3 == "Defensive: Defence +2, Aggression -1. Original play 86%" && all3.find("Still you") == std::string::npos);
+        CHECK(has(s3, "Original play ") && has(s3, "86%")); }
       std::vector<std::string> s2; ws5c_sink() = &s2; (void)paint_ws_toast(S, "Suggested: your 4 wins say Defence +2"); ws5c_sink() = nullptr;
       for (const std::string& s : s2) CHECK(!has_record(s)); }
     // paint cost (printed)
@@ -1184,11 +1208,12 @@ static void shots(const jptskin::Set& S, const std::string& d, const char* tag)
                       "Your ghost's name and icon", "Training data: pick your matches, rebuild in game", "Your own drills: pick the spot, the goal, save them", "Wake-up and punish choices" };
     one("coming_next", nx, 1.0f, "What the next version adds. Cross: OK");
     for (int st = 1; st <= 4; st++) { one("setup" + std::to_string(st) + "_c0", setup_view(st), 0.0f, ""); one("setup" + std::to_string(st), setup_view(st), 1.0f, ""); }
+    for (int kd = 2; kd <= 4; kd++) one("rebuild_kind" + std::to_string(kd), kind_view(kd), 1.0f, kd == 3 ? "Rebuilding. Circle: cancel (your ghost stays as it was)." : "");
     std::vector<Pic> hs; for (size_t i = 0; i < sizeof(kTips) / sizeof(kTips[0]); i++) { Pic p = paint_ws_help(S, kTips[i]); p.y = int(i) * 84; hs.push_back(p); }
     std::vector<const Pic*> hp2; for (const Pic& p : hs) hp2.push_back(&p);
     ppm(d + tag + "_help_bars.ppm", hp2, std::vector<uint8_t>(), 0, 0);
-    const Pic t1 = paint_ws_toast(S, "Defensive: Defence +2, Aggression -1. Still you 86%");
-    Pic t2 = paint_ws_toast(S, "Combos +1: the suggested step. Still you 91%"); t2.y += 90;
+    const Pic t1 = paint_ws_toast(S, "Defensive: Defence +2, Aggression -1. Original play 86%");
+    Pic t2 = paint_ws_toast(S, "Combos +1: the suggested step. Original play 91%"); t2.y += 90;
     ppm(d + tag + "_toast_guide.ppm", { &t1, &t2, &hp, &gd }, std::vector<uint8_t>(), 0, 0);
 }
 static int run()
