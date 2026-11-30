@@ -1321,6 +1321,15 @@ inline void ws_arrows(Canvas& c, const Set& S, float lx, float rx, float y, bool
 // paint_ws_sel_row the selected one again over the caller's cursor sprite.
 // the floor's words beside the Original play row (the owner 2026-11-30: "Still you" is "Original play", its floor reads "min 60%")
 inline constexpr const char* kWsFloorWords = "min 60%";
+// Words fitted to a width: first shrunk (down to minsc), then cut with "..." only if still too long. *sc gets the scale used.
+inline std::string ws_fit_shrink(const Set& S, const std::string& s, float w, float sc0, float minsc, float* sc)
+{
+    float k = sc0; const float tw = ws_tw(S, s, sc0);
+    if (tw > w && tw > 0) k = std::max(minsc, sc0 * w / tw);
+    *sc = k;
+    return ws_fit(S, s, w, k);
+}
+constexpr int kWsSugX = 600;   // the suggestion column (panel x): the game's yellow arrow and the suggested step in gold, the same place on every row
 // A label plate in the game's style: the online room's dark slanted label bar (else the pause panel's centre), the game's thin gold line
 // above and below it, the words lettered on it (never a yellow fill). (x, y, w, h); align 0 left, 1 centre. Returns the width used.
 inline float ws_plate(Canvas& c, const Set& S, float x, float y, float w, float h, const std::string& words, float sc, WsInk ink, float al, int align)
@@ -1332,19 +1341,11 @@ inline float ws_plate(Canvas& c, const Set& S, float x, float y, float w, float 
         c.image(m.gold_line, 0, 0, float(m.gold_line.w), float(m.gold_line.h), x + 2, y - 1, w - 10, 3, al);
         c.image(m.gold_line, 0, 0, float(m.gold_line.w), float(m.gold_line.h), x + 2, y + h - 2, w - 10, 3, al);
     }
-    const std::string t = ws_fit(S, words, std::max(10.0f, w - 20), sc);
+    float k = sc; const std::string t = ws_fit_shrink(S, words, std::max(10.0f, w - 20), sc, sc * 0.62f, &k); sc = k;
     const float base = y + h * 0.5f + (S.art->font.cap > 0 ? S.art->font.cap * sc * 0.5f : 6.0f);
     if (align == 1) ws_text_oc(c, S, x + w * 0.5f, base, t, sc, ink, al, 1.6f);
     else ws_text_o(c, S, x + 10, base, t, sc, ink, al, 1.5f);
     return w;
-}
-// A small gold tag (the suggestion beside a slider's step): a plate cut to the words, in capitals, gold lettering. Fitted into maxw.
-inline void ws_tag(Canvas& c, const Set& S, float x, float y, float maxw, const std::string& words, float al)
-{
-    std::string t; for (char ch : words) t += char(std::toupper((unsigned char)ch));
-    const float sc = 0.5f;
-    t = ws_fit(S, t, std::max(20.0f, maxw - 20), sc);
-    ws_plate(c, S, x, y, ws_tw(S, t, sc) + 20, 24, t, sc, kWsInkGold, al, 0);
 }
 inline void ws_paint_row(Canvas& c, const Set& S, const WsRow& r, float y, bool dim)
 {
@@ -1353,7 +1354,8 @@ inline void ws_paint_row(Canvas& c, const Set& S, const WsRow& r, float y, bool 
     const bool on = r.sel && !dim;
     const WsTone lt = r.dim || r.kind == 3 ? kWsDim : on ? kWsWhite : kWsGrey;
     const float lw = float(kWsLabelW);
-    ws_text_o(c, S, kWsLabelX, y + 27, ws_fit(S, r.label, lw, kWsRowSc), kWsRowSc, ws_ink(lt), dal, 1.6f);
+    {   float k = kWsRowSc; const std::string l = ws_fit_shrink(S, r.label, lw, kWsRowSc, 0.6f, &k);
+        ws_text_o(c, S, kWsLabelX, y + 27, l, k, ws_ink(lt), dal, 1.6f); }
     if (r.type == 1) {   // a slider: the strip's place stays free (the chevron sprites); the arrows either side; the value words after
         const float sl = kWsStripX, sr = kWsStripX + 6.0f * kWsSlotPitch + kWsSlotW;
         if (on) ws_arrows(c, S, sl - 6, sr + 6, y, r.floor_lo || r.step <= -3, r.floor_hi || r.step >= 3);
@@ -1365,9 +1367,18 @@ inline void ws_paint_row(Canvas& c, const Set& S, const WsRow& r, float y, bool 
             if (!tag.empty() && tag.front() == '(') tag.erase(0, 1);
             if (!tag.empty() && tag.back() == ')') tag.pop_back();
         }
-        const std::string mv = ws_fit(S, main, 60, kWsValSc);
-        ws_text_o(c, S, kWsValX, y + 26, mv, kWsValSc, ws_ink(r.dim ? kWsDim : on ? kWsWhite : kWsGrey), dal, 1.6f);
-        if (!tag.empty()) ws_tag(c, S, kWsValX + std::max(44.0f, ws_tw(S, mv, kWsValSc) + 14), y + 7, W - 30 - (kWsValX + 58), tag, dal);
+        float k = kWsValSc; const std::string mv = ws_fit_shrink(S, main, float(kWsSugX - kWsValX - 12), kWsValSc, 0.55f, &k);
+        ws_text_o(c, S, kWsValX, y + 26, mv, k, ws_ink(r.dim ? kWsDim : on ? kWsWhite : kWsGrey), dal, 1.6f);
+        if (!tag.empty()) {   // the suggestion column (header "Suggested" over it): the game's yellow arrow, then the suggested step in gold
+            const size_t q = tag.find_first_of("+-0123456789");   // "Suggested +2" -> "+2"; "Suggested" (already there) -> the step itself
+            const std::string st = q != std::string::npos ? tag.substr(q) : main;
+            const Extra& e = S.extra;
+            float x = kWsSugX;
+            if (e.arrow_r.ok()) { const float ah = 16, aw = e.arrow_r.w * (ah / e.arrow_r.h); c.image(e.arrow_r, x, y + (kWsBandH - ah) * 0.5f, aw, ah, dal); x += aw + 8; }
+            const bool here = q == std::string::npos;   // at the suggestion: the step in bright gold
+            float k2 = 0.8f; const std::string sv = ws_fit_shrink(S, st, W - 30 - x, 0.8f, 0.55f, &k2);
+            ws_text_o(c, S, x, y + 27, sv, k2, here ? kWsInkGold : kWsInkAmber, dal, 1.8f);
+        }
         return;
     }
     // every other row's value sits in the strip's column (x kWsStripX), so the values line up with the sliders' chevrons:
@@ -1396,13 +1407,17 @@ inline void ws_paint_row(Canvas& c, const Set& S, const WsRow& r, float y, bool 
     }
     const bool still = r.type == 2 && r.meter >= 0;
     if (still) {
-        // a share ("86%") in the gold digits; any other words lettered and fitted (the floor's words keep their room)
-        const bool num = !r.value.empty() && r.value.size() <= 8 && r.value.find_first_not_of("0123456789.% ") == std::string::npos;
-        const float fw = ws_tw(S, kWsFloorWords, 0.5f) + 14;
+        // lane 5's value "86%  min 60%": the share in the gold digits, the floor note after it small and dim (no note: kWsFloorWords);
+        // words that are not a share are lettered and fitted
+        const size_t sp = r.value.find("  ");
+        const std::string nv = sp == std::string::npos ? r.value : r.value.substr(0, sp);
+        const std::string note = sp == std::string::npos ? std::string(kWsFloorWords) : r.value.substr(sp + 2);
+        const bool num = !nv.empty() && nv.size() <= 8 && nv.find_first_not_of("0123456789.% ") == std::string::npos;
+        const float fw = ws_tw(S, note, 0.5f) + 14;
         float w;
-        if (num) w = ws_number(&c, S, A.time, A.time_ok(), r.value, sx, y + 30, 30, kWsInkGold, false, dal, '.');
-        else { const std::string t = ws_fit(S, r.value, vmax - fw, kWsValSc); ws_text_o(c, S, sx, y + 26, t, kWsValSc, kWsInkGold, dal, 1.6f); w = ws_tw(S, t, kWsValSc); }
-        ws_text_o(c, S, sx + w + 14, y + 25, kWsFloorWords, 0.5f, kWsInkGrey, dal, 1.5f);
+        if (num) w = ws_number(&c, S, A.time, A.time_ok(), nv, sx, y + 30, 30, kWsInkGold, false, dal, '.');
+        else { const std::string t = ws_fit(S, nv, vmax - fw, kWsValSc); ws_text_o(c, S, sx, y + 26, t, kWsValSc, kWsInkGold, dal, 1.6f); w = ws_tw(S, t, kWsValSc); }
+        ws_text_o(c, S, sx + w + 14, y + 25, ws_fit(S, note, std::max(20.0f, vmax - w - 14), 0.5f), 0.5f, kWsInkGrey, dal, 1.5f);
         return;
     }
     ws_text_o(c, S, sx, y + 26, ws_fit(S, r.value, vmax, kWsValSc), kWsValSc, ws_ink(r.dim ? kWsDim : on ? kWsWhite : kWsGrey), dal, 1.6f);
@@ -1416,7 +1431,10 @@ inline Pic paint_ws_panel(const Set& S, const WsView& v)
     Canvas c; c.make(kWsPanW, kWsPanH);
     panel(c, a, 0, 0, W, H, 48, dim ? 0.7f : 1.0f);
     if (m.deco.ok()) c.image(m.deco, W - 70, 4, 64, 64, 0.8f);
-    face_say(c, S, &S.faces->off, 30, 44, ws_face_fit(S, v.rtitle, 24, W - 120), 24, W - 120, dim ? 0.75f : 1.0f, false);
+    if (S.extra.ws.bar_long.ok()) c.image(S.extra.ws.bar_long, 0, 0, float(S.extra.ws.bar_long.w), float(S.extra.ws.bar_long.h), 14, 14, 360, 36, dim ? 0.7f : 1.0f);
+    face_say(c, S, &S.faces->off, 30, 44, ws_face_fit(S, v.rtitle, 24, 300), 24, 300, dim ? 0.75f : 1.0f, false);
+    {   bool any = false; for (const WsRow& r : v.rows) any = any || (r.type == 1 && r.value.find("  ") != std::string::npos);
+        if (any) ws_text_o(c, S, kWsSugX, 46, "Suggested", 0.56f, kWsInkGrey, dim ? kWsDimAlpha : 1.0f, 1.5f); }
     ws_rule(c, S, 22, 54, W - 44, dim ? 0.6f : 0.9f);
     const int vis = ws_visible_rows(v), n = int(v.rows.size());
     for (int k = 0; k < vis && v.scroll + k < n; k++) {
@@ -1430,35 +1448,31 @@ inline Pic paint_ws_panel(const Set& S, const WsView& v)
         if (v.scroll > 0) c.image(e.arrow_up, ax, kWsRowY - ah - 2, aw, ah, dim ? 0.5f : 1.0f);
         if (v.scroll + vis < n) c.image(e.arrow_dn, ax, kWsRowY + vis * kWsRowPitch - 6.0f, aw, ah, dim ? 0.5f : 1.0f);
     }
-    if (v.show_bars) {   // "Your ghost here", a small table: the heading on the online room's dark label bar, the situation on a plate, a legend
-                         // (NOW cyan, EDITED gold, each with a cut of its own gauge); per reply its words, then both shares in the game's digits
-                         // with the arrow between them (the bars themselves are the caller's sprites at WsGeom.bar)
+    if (v.show_bars) {   // "Move odds here", a small table: the heading on the online room's dark label bar, the situation on a plate, then
+                         // column heads NOW / AFTER EDITS (each with a cut of its own gauge) over two fixed digit columns; per reply its words,
+                         // its bar (the caller's sprites at WsGeom.bar), the share now in the Results' chrome digits, the arrow, the share after
+                         // the edits in the timer's gold digits. The help line says what the shares are (how often it picks each move here).
         const WsArt& A = S.extra.ws;
         const float by = float(ws_bars_top());
         ws_rule(c, S, 22, by, W - 44, dim ? 0.6f : 0.8f);
-        if (A.bar_long.ok()) c.image(A.bar_long, 0, 0, float(A.bar_long.w), float(A.bar_long.h), 18, by + 6, 250, 30, dal);
-        face_say(c, S, &S.faces->off, 30, by + 30, "Your ghost here", 20, 220, dal, false);
-        // the legend at the right: [cyan cut] NOW  [gold cut] EDITED
-        float lx = W - 30;
-        auto legend = [&](const Image& g, const char* word, WsInk ink) {
-            const float tw = ws_tw(S, word, 0.48f);
-            lx -= tw; ws_text_o(c, S, lx, by + 27, word, 0.48f, ink, dal, 1.4f);
-            lx -= 34; if (g.ok()) c.image(g, 0, 0, float(g.w) * 0.35f, float(g.h), lx, by + 15, 28, 12, dal);
-            lx -= 14;
+        if (A.bar_long.ok()) c.image(A.bar_long, 0, 0, float(A.bar_long.w), float(A.bar_long.h), 18, by + 6, 240, 30, dal);
+        face_say(c, S, &S.faces->off, 30, by + 30, "Move odds here", 20, 210, dal, false);
+        const float cn = kWsBarX + kWsBarW + 16.0f;   // the NOW column's left
+        const float ca = cn + 78;                     // the AFTER EDITS column's left (past the arrow)
+        auto head = [&](float x, const Image& g, const char* word, WsInk ink) {
+            if (g.ok()) c.image(g, 0, 0, float(g.w) * 0.35f, float(g.h), x, by + 20, 18, 9, dal);
+            ws_text_o(c, S, x + (g.ok() ? 22.0f : 0.0f), by + 29, word, 0.46f, ink, dal, 1.4f);
         };
-        if (A.bars_ok()) { legend(A.g_gold, "EDITED", kWsInkGold); legend(A.g_cyan, "NOW", kWsInkGrey); }
-        else { legend(Image(), "EDITED", kWsInkGold); legend(Image(), "NOW", kWsInkGrey); }
-        const float px = 280, pw = std::max(60.0f, lx - 10 - px);
+        head(cn, A.g_cyan, "NOW", kWsInkGrey); head(ca, A.g_gold, "AFTER EDITS", kWsInkGold);
+        const float px = 268, pw = std::max(60.0f, cn - 14 - px);
         ws_plate(c, S, px, by + 8, pw, 26, v.bars.ok ? v.bars.situation : std::string("No preview yet"), 0.58f, v.bars.ok ? kWsInkAmber : kWsInkDim, dal, 0);
         if (v.bars.ok) for (int i = 0; i < v.bars.n && i < 3; i++) {
             const float ry = by + kWsBarDY + i * kWsBarPitch;   // the bar track's top (WsGeom.bar)
-            ws_text_o(c, S, kWsLabelX, ry + 15, ws_fit(S, v.bars.words[i], kWsBarX - kWsLabelX - 16.0f, 0.68f), 0.68f, kWsInkWhite, dal, 1.6f);
-            const std::string pa = ws_pct(v.bars.plain[i]), pb = ws_pct(v.bars.edited[i]);
-            float x = kWsBarX + kWsBarW + 16.0f;
-            x += ws_number(&c, S, A.num_s, A.num_ok(), pa, x, ry + 20, 26, kWsInkGrey, false, dal) + 8;
-            if (S.extra.arrow_r.ok()) { const float ah = 16, aw = S.extra.arrow_r.w * (ah / S.extra.arrow_r.h); c.image(S.extra.arrow_r, x, ry, aw, ah, dal); x += aw + 8; }
-            else { ws_text_o(c, S, x, ry + 15, "to", 0.5f, kWsInkDim, dal, 1.5f); x += ws_tw(S, "to", 0.5f) + 8; }
-            ws_number(&c, S, A.time, A.time_ok(), pb, x, ry + 21, 28, kWsInkGold, false, dal, '.');
+            float k = 0.68f; const std::string wd = ws_fit_shrink(S, v.bars.words[i], kWsBarX - kWsLabelX - 16.0f, 0.68f, 0.52f, &k);
+            ws_text_o(c, S, kWsLabelX, ry + 15, wd, k, kWsInkWhite, dal, 1.6f);
+            ws_number(&c, S, A.num_s, A.num_ok(), ws_pct(v.bars.plain[i]), cn, ry + 20, 26, kWsInkGrey, false, dal);
+            if (S.extra.arrow_r.ok()) { const float ah = 16, aw = S.extra.arrow_r.w * (ah / S.extra.arrow_r.h); c.image(S.extra.arrow_r, ca - aw - 8, ry, aw, ah, dal); }
+            ws_number(&c, S, A.time, A.time_ok(), ws_pct(v.bars.edited[i]), ca, ry + 21, 28, kWsInkGold, false, dal, '.');
         }
     }
     return finish(c, kWsPanX, kWsPanY);
