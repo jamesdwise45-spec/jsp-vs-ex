@@ -1104,9 +1104,9 @@ namespace JStarsLauncher
             if (presetBox == null) return;
             int st = PresetState();
             presetBox.CheckState = st == RemasterPreset.On ? CheckState.Checked : st == RemasterPreset.Custom ? CheckState.Indeterminate : CheckState.Unchecked;
-            presetNote.Text = st == RemasterPreset.On ? "On: smoother edges and cel shading, soft effects and shadows. Click to go back to the game's own look."
+            presetNote.Text = st == RemasterPreset.On ? "On: richer colour, soft glow and lighting, smoother edges, cel shading, effects and shadows. Click to go back to the game's own look."
                             : st == RemasterPreset.Custom ? "Custom: some of its options were changed. Click to turn the whole preset on."
-                            : "Off: the game's own look. Click to turn on smoother edges and cel shading, soft effects and shadows.";
+                            : "Off: the game's own look. Click for richer colour, soft glow and lighting, smoother edges, cel shading, effects and shadows.";
         }
         // ---- end Remaster preset (form)
 
@@ -2813,8 +2813,9 @@ namespace JStarsLauncher
     static class RemasterPreset
     {
         public const int Stock = 0, On = 1, Custom = 2;
-        public static readonly string[] Keys = { "DOWNSAMPLE", "CEL_SMOOTH", "FX_SOFT", "SHADOW_PCF" };
-        static readonly string[] Values = { "1", "1", "1", "1" };
+        // GRADE / BLOOM / LIGHT (toolkit 8003-8005, their defaults): the look of SHEET_remaster.jpg that the owner approved
+        public static readonly string[] Keys = { "DOWNSAMPLE", "CEL_SMOOTH", "FX_SOFT", "SHADOW_PCF", "GRADE", "BLOOM", "LIGHT" };
+        static readonly string[] Values = { "1", "1", "1", "1", "1", "1", "1" };
         public const int MinShadowScale = 2;   // SHADOW_PCF needs SHADOW_SCALE 2 or more; FX_SOFT needs FX_FULL (the window's Full-size effects box)
         public static string Value(string key) { int i = Array.IndexOf(Keys, key); return i < 0 ? null : Values[i]; }
         // What the key does when it is unset (the game's own look): DOWNSAMPLE is already 1 by default when RES_SCALE > 1.
