@@ -5,6 +5,9 @@
 // Switch: JSP_GHOST_RECORD=1 (play_settings.txt or the environment). Unset, empty or anything not starting with '1' = off: a fresh
 // install records nothing and the glue returns after one flag test.
 //
+// Online (opt-in on top: JSP_GHOST_RECORD_ONLINE=1, a local setting): a rollback session's CONFIRMED ticks only (NetPending below), from this PC's
+// side (<...>_net.csv) and, with 2 players, the peer's side (<...>_opp.csv, tagged with the peer's online name); "# online 1" in the header.
+//
 // What is recorded: in an OFFLINE fight only (never while a rollback / online session runs: Gate below), one row per fight tick (the pad
 // read of port 0 that feeds a game frame, 30 per second at full speed), to <run>/ghost_rec/<date>-<time>_<c0>-<c1>-<c2>-<c3>.csv:
 //   # comment lines (format version, build id, stage, picks, the local slot, the column list)
@@ -17,8 +20,10 @@
 //   [0, 360) from the fighter's yaw (0 = +z, 90 = +x); health in hundredths as the game keeps it; Stamina whole units; act = the action id of the state
 //   the fighter is in (the .ocm action list), mot = the motion id last started on it. The field map: D:\jsp-audit\ghost\STATE_MAP.md.
 #pragma once
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -29,7 +34,7 @@ namespace jgr {
 
 inline constexpr const char* kKey = "JSP_GHOST_RECORD";
 inline constexpr const char* kFeedKey = "JSP_GHOST_FEED";   // TEST: <csv> (feed format) drives Player 1 in a recorded fight (offline only)
-inline constexpr int kFormat = 2;   // 2 (P2): + f0_aw..f3_aw at the end of the row, "# keyconfig" (format 1 rows still parse)
+inline constexpr int kFormat = 3;   // 2 (P2): + f0_aw..f3_aw at the end of the row, "# keyconfig"; 3: + combo, f0_dmg..f3_dmg (format 1 and 2 rows still parse)
 inline constexpr int kFighters = 4;
 inline constexpr unsigned kMinFreeMB = 200;   // no new recording with less free space on its drive (review G3)
 
@@ -53,6 +58,7 @@ struct Fighter {
     int32_t hp = 0, hp_max = 0, hp_rec = 0, st = 0, st_max = 0;
     int32_t act = -1, mot = -1;
     int64_t aw = -1;   // format 2: the fighter's mapped action word (its input block +0x18 = pad +0x204, under its mask), -1 unknown
+    int32_t dmg = -1;  // format 3: health damage this fighter took since the last row (the apply-damage call 0x00085B84, r4, hundredths), 0 none, -1 unknown
 };
 
 struct Row {
@@ -60,6 +66,7 @@ struct Row {
     Pad pad;
     int32_t timer = -1, vg[2] = { -1, -1 };
     Fighter f[kFighters];
+    int32_t combo = -1;   // format 3: the combo number on screen (the largest hit count of the combo gauges 0x00879DA0 +0x3F0 while +0x3EC is up), 0 none, -1 unknown
 };
 
 struct Meta {
@@ -72,6 +79,8 @@ struct Meta {
     int local_slot = 0;            // the slot whose pad is recorded (Player 1)
     int time_limit = -1;           // seconds, 0 = unlimited, -1 unknown
     std::string names[kFighters];  // format 2: the player tag of a pad-driven slot (JSP_GHOST_NAME_P1 / _P2, clean_name), "" = none
+    bool online = false;           // "# online 1": a rollback session's CONFIRMED ticks (NetPending), recorded from local_slot's side
+    bool side_opp = false;         // "# side opponent": local_slot is the online PEER's fighter (the _opp file; a ghost built from it copies them)
 };
 
 // A player tag (JSP_GHOST_NAME_P1 / _P2, a local presentation setting): A-Z a-z 0-9 _ - only (spaces become _), at most 31 characters.
@@ -108,10 +117,13 @@ inline std::string columns()
     for (int k = 0; k < kFighters; k++)
         for (const char* n : f) { s += ",f"; s += std::to_string(k); s += '_'; s += n; }
     for (int k = 0; k < kFighters; k++) { s += ",f"; s += std::to_string(k); s += "_aw"; }   // format 2: at the end, so format-1 readers by position still work
+    s += ",combo";                                                                          // format 3: after those, so format-2 readers by position still work
+    for (int k = 0; k < kFighters; k++) { s += ",f"; s += std::to_string(k); s += "_dmg"; }
     return s;
 }
 inline constexpr int kColumns1 = 10 + kFighters * 12;           // format 1
-inline constexpr int kColumns = kColumns1 + kFighters;          // format 2
+inline constexpr int kColumns2 = kColumns1 + kFighters;         // format 2
+inline constexpr int kColumns = kColumns2 + 1 + kFighters;      // format 3
 // "# keyconfig <29 hex words>": the recorded player's key table (input block +0x2F4; the default is jgh::kKeyTable), once per fight
 inline std::string keyconfig_line(const uint32_t* t, int n)
 {
@@ -132,6 +144,8 @@ inline std::string header(const Meta& m)
     for (int k = 0; k < kFighters; k++) { std::snprintf(b, sizeof b, " %d/%d/%d", m.chars[k], m.ctl[k], m.team[k]); s += b; }
     s += "\n";
     for (int k = 0; k < kFighters; k++) if (!m.names[k].empty()) s += "# player " + std::to_string(k) + " " + m.names[k] + "\n";   // format 2
+    if (m.online) s += "# online 1\n";   // readers that do not know the key skip it ('#' line)
+    if (m.side_opp) s += "# side opponent\n";
     s += columns() + "\n";
     return s;
 }
@@ -148,6 +162,8 @@ inline int format_row(const Row& r, char* out, size_t n)
                            (int)f.hp_rec, (int)f.st, (int)f.st_max, (int)f.act, (int)f.mot);
     }
     for (int k = 0; k < kFighters && w > 0 && (size_t)w < n; k++) w += std::snprintf(out + w, n - w, ",%lld", (long long)r.f[k].aw);
+    if (w > 0 && (size_t)w < n) w += std::snprintf(out + w, n - w, ",%d", (int)r.combo);
+    for (int k = 0; k < kFighters && w > 0 && (size_t)w < n; k++) w += std::snprintf(out + w, n - w, ",%d", (int)r.f[k].dmg);
     if (w <= 0 || (size_t)w + 1 >= n) return -1;
     out[w++] = '\n'; out[w] = 0;
     return w;
@@ -163,7 +179,7 @@ inline bool parse_row(const char* line, Row* r)
         if (*p == ',' || !*p || *p == '\n' || *p == '\r') { c.push_back(cur); cur.clear(); if (*p != ',') break; }
         else cur += *p;
     }
-    if ((int)c.size() != kColumns && (int)c.size() != kColumns1) return false;
+    if ((int)c.size() != kColumns && (int)c.size() != kColumns2 && (int)c.size() != kColumns1) return false;
     auto u = [&](int i) { return std::strtoul(c[i].c_str(), nullptr, 10); };
     auto s = [&](int i) { return (int32_t)std::strtol(c[i].c_str(), nullptr, 10); };
     auto f = [&](int i) { return std::strtof(c[i].c_str(), nullptr); };
@@ -178,8 +194,10 @@ inline bool parse_row(const char* line, Row* r)
         x.ok = u(b) != 0;
         x.x = f(b + 1); x.y = f(b + 2); x.z = f(b + 3); x.yaw = f(b + 4);
         x.hp = s(b + 5); x.hp_max = s(b + 6); x.hp_rec = s(b + 7); x.st = s(b + 8); x.st_max = s(b + 9); x.act = s(b + 10); x.mot = s(b + 11);
-        if ((int)c.size() == kColumns) x.aw = std::strtoll(c[kColumns1 + k].c_str(), nullptr, 10);
+        if ((int)c.size() >= kColumns2) x.aw = std::strtoll(c[kColumns1 + k].c_str(), nullptr, 10);
+        if ((int)c.size() == kColumns) x.dmg = s(kColumns2 + 1 + k);
     }
+    if ((int)c.size() == kColumns) r->combo = s(kColumns2);
     return true;
 }
 
@@ -221,5 +239,70 @@ private:
     uint32_t close_after_, off_ = 0;
     bool open_ = false;
 };
+
+// ---- ONLINE recording (opt-in: JSP_GHOST_RECORD=1 AND JSP_GHOST_RECORD_ONLINE=1, both local settings, neither a debug switch) ----------------------
+// A rollback session simulates ticks on predicted inputs and runs them again after a rollback, so a row read at a save may be wrong. NetPending holds the
+// rows of the saves by GekkoNet frame and hands out a row only once its frame is CONFIRMED (frame < GekkoNet's final frame, the same test the KO scan and
+// the page dump use): by then both PCs simulated that frame on the same inputs, and no rollback can reach it any more. A rollback drops the rows above
+// its target (their re-saves put them again); a later save of a frame replaces the earlier one. The inputs of every slot come from the Advance events
+// (the last delivery of a frame is the confirmed one once the frame is final). Main thread only; the writer thread gets the confirmed rows.
+inline constexpr const char* kOnlineKey = "JSP_GHOST_RECORD_ONLINE";
+inline bool net_gate(bool record_key, bool online_key) { return record_key && online_key; }
+
+struct NetRow {
+    int32_t frame = -1;    // GekkoNet frame of the save (session tick - 1)
+    bool fight = false;    // the fight is on in this tick's state (the writer's Span)
+    Row r;                 // the state (r.pad: filled from the inputs when confirmed)
+    Pad pads[kFighters];   // every slot's confirmed input (setup slot order), connected = false: no input known
+    int32_t chars[kFighters] = { -1, -1, -1, -1 };   // each fighter's character (its health object +0x28), -1 = none
+    NetRow() { for (auto& p : pads) p.connected = false; }
+};
+
+class NetPending {
+public:
+    static constexpr size_t kMax = 600;   // 20 s of unconfirmed ticks; more (a stuck peer) drops the oldest and counts them
+    void put(const NetRow& r)
+    {
+        if (r.frame <= emitted_) return;   // already handed out (cannot happen: a confirmed frame is never saved again)
+        rows_.erase(rows_.lower_bound(r.frame), rows_.end());   // a save of frame f: anything above f is from before a rollback
+        rows_[r.frame] = r;
+        while (rows_.size() > kMax) { rows_.erase(rows_.begin()); lost_++; }
+    }
+    void input(int32_t frame, const Pad* by_slot)
+    {
+        if (frame <= emitted_) return;
+        auto& a = pads_[frame];
+        for (int k = 0; k < kFighters; k++) a[k] = by_slot[k];
+        while (pads_.size() > kMax + 64) pads_.erase(pads_.begin());
+    }
+    void drop_after(int32_t frame) { rows_.erase(rows_.upper_bound(frame), rows_.end()); }
+    // the rows of frames below final_frame, oldest first, each with its frame's inputs (pad_shift: inputs of frame + pad_shift)
+    void take(int32_t final_frame, std::vector<NetRow>* out, int local_slot, int pad_shift = 0)
+    {
+        while (!rows_.empty() && rows_.begin()->first < final_frame) {
+            NetRow r = rows_.begin()->second;
+            rows_.erase(rows_.begin());
+            const auto it = pads_.find(r.frame + pad_shift);
+            if (it != pads_.end()) for (int k = 0; k < kFighters; k++) r.pads[k] = it->second[k];
+            if (local_slot >= 0 && local_slot < kFighters) r.r.pad = r.pads[local_slot];
+            emitted_ = r.frame;
+            out->push_back(r);
+        }
+        pads_.erase(pads_.begin(), pads_.lower_bound(emitted_ + pad_shift - 1));
+    }
+    void reset() { rows_.clear(); pads_.clear(); emitted_ = -1; lost_ = 0; }
+    size_t pending() const { return rows_.size(); }
+    int32_t emitted() const { return emitted_; }
+    uint64_t lost() const { return lost_; }
+private:
+    std::map<int32_t, NetRow> rows_;
+    std::map<int32_t, std::array<Pad, kFighters>> pads_;
+    int32_t emitted_ = -1;
+    uint64_t lost_ = 0;
+};
+
+// GekkoNet slot p (= battle slot p = battle unit p, ASSUMPTION from jsp_net_native_fight.h "record i = battle slot i = GekkoNet slot i") -> setup slot
+// (the recorder's fighter order): unit 0 -> 0, 1 -> 2, 2 -> 1, 3 -> 3.
+inline int slot_of_unit(uint32_t u) { return u == 0 ? 0 : u == 1 ? 2 : u == 2 ? 1 : u == 3 ? 3 : -1; }
 
 }  // namespace jgr

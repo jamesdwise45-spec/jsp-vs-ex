@@ -607,6 +607,18 @@ def main():
         check(sb.ghost_file_ok(b"# player 0 Ann_2\n# keyconfig 1000 80\n1,2,3\n")[0] and not sb.ghost_file_ok(b"# player Bobby\n1,2\n")[0]
               and not sb.ghost_file_ok(b"# player 0 Ann Lee\n1,2\n")[0] and not sb.ghost_file_ok(b"# player 7 Ann\n1,2\n")[0],
               "ghost: format 2 player tags only in the recorder's exact form")
+        check(sb.ghost_file_ok(b"# player 2 Bob\n# online 1\n1,2,3\n")[0] and not sb.ghost_file_ok(b"# online yes\n1,2\n")[0]
+              and not sb.ghost_file_ok(b"# online 1 10.0.0.5\n1,2\n")[0], "ghost: the online marker only as '# online 1'")
+        # the ghost key folder (private ed25519 keys) is refused by name and by kind, and never walked into
+        check(sb.denied("appdata/ghost/account.key") and sb.denied("ghost/notes.txt") and sb.denied("game/run/device.key") and sb.denied("ghost")
+              and not sb.denied("game/run/ghost_rec/x.csv") and not sb.denied("ghosts/house_39.txt"), "ghost keys: the folder and *.key are refused")
+        appk = t / "appk"; (appk / "ghost").mkdir(parents=True); (appk / "logs").mkdir()
+        (appk / "ghost" / "account.key").write_text("PRIVATE SEED abcdef\n"); (appk / "ghost" / "readme.txt").write_text("PRIVATE\n")
+        (appk / "logs" / "ghost").mkdir(); (appk / "logs" / "ghost" / "x.log").write_text("PRIVATE\n"); (appk / "logs" / "a.log").write_text("ok\n")
+        (appk / "logs" / "dev.key").write_text("PRIVATE\n")
+        ek, rk, _ = sb.collect(appk)
+        check(not any("ghost/" in n or n.endswith(".key") for n in ek) and "logs/a.log" in ek and any(n.endswith("dev.key") for n, _ in rk),
+              f"ghost keys: never collected ({sorted(ek)}, refused {rk})")
 
         # a missing --out folder is made; a non-existent install folder is an error exit
         check(sb.main(["--root", str(t / "nope")]) == 2, "missing install folder: exit 2")

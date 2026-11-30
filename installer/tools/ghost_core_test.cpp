@@ -104,7 +104,57 @@ int main(int argc, char** argv)
     { auto d = good; d.resize(d.size() - 1); CHECK(refused(d, "body size")); }
     { auto d = good; d.resize(100); CHECK(refused(d, "size")); }
     { auto d = good; d[0] = 'X'; CHECK(refused(d, "magic")); }
-    { auto d = good; d[8] = 2; CHECK(refused(d, "format version")); }
+    { auto d = good; d[8] = 3; CHECK(refused(d, "format version")); }
+    { auto d = good; d[8] = 0; CHECK(refused(d, "format version")); }
+    // ---- forward-compatible loader (GHOST_ECOSYSTEM_PLAN 4.2): format 1 and 2 load; a lower-case (optional) section is skipped; an unknown
+    // upper-case one, or an optional one that breaks a rule (outside the body, overlapping, twice, bad tag), is refused
+    {
+        Ghost g1; CHECK(load(good.data(), good.size(), &g1, &why) && g1.version == 1 && g1.skipped.empty());   // the old (format 1) ghost
+        // a copy of `src` with one more section (tag t, data) at the end of the body; ovl: point it at the first section's bytes instead
+        auto add_sec = [&](const std::vector<uint8_t>& src, const char* t, const std::vector<uint8_t>& data, int ver, bool ovl = false, int64_t off_fix = -1) {
+            std::vector<uint8_t> d(src.begin(), src.begin() + kHeader);
+            const uint8_t* b = src.data() + kHeader; const uint32_t cnt = rd16(b);
+            std::vector<uint8_t> body; body.push_back((uint8_t)(cnt + 1)); body.push_back((uint8_t)((cnt + 1) >> 8)); body.push_back(0); body.push_back(0);
+            const size_t old_tab = 4 + 12 * cnt, new_tab = old_tab + 12;
+            uint32_t first_off = 0;
+            for (uint32_t i = 0; i < cnt; i++) {
+                const uint8_t* e = b + 4 + 12 * i; const uint32_t off = rd32(e + 4) + 12; if (!i) first_off = off;
+                for (int k = 0; k < 4; k++) body.push_back(e[k]);
+                for (int k = 0; k < 4; k++) body.push_back((uint8_t)(off >> (8 * k)));
+                for (int k = 0; k < 4; k++) body.push_back(e[8 + k]);
+            }
+            const uint32_t rest = (uint32_t)(src.size() - kHeader - old_tab);
+            uint32_t noff = (uint32_t)(new_tab + rest);
+            if (ovl) noff = first_off;
+            if (off_fix >= 0) noff = (uint32_t)off_fix;
+            for (int k = 0; k < 4; k++) body.push_back((uint8_t)t[k]);
+            for (int k = 0; k < 4; k++) body.push_back((uint8_t)(noff >> (8 * k)));
+            for (int k = 0; k < 4; k++) body.push_back((uint8_t)(data.size() >> (8 * k)));
+            body.insert(body.end(), b + old_tab, b + old_tab + rest);
+            body.insert(body.end(), data.begin(), data.end());
+            d.insert(d.end(), body.begin(), body.end());
+            put32(d, 80, (uint32_t)body.size()); d[8] = (uint8_t)ver; d[9] = 0;
+            reseal(d);
+            return d;
+        };
+        const std::vector<uint8_t> idnt(96, 0);
+        { auto d = add_sec(good, "idnt", idnt, 2); Ghost x; std::string w;
+          CHECK(load(d.data(), d.size(), &x, &w) && x.version == 2 && x.skipped.size() == 1 && x.skipped[0] == tag("idnt"));
+          if (!w.empty()) std::printf("idnt load: %s\n", w.c_str());
+          CHECK(x.act.size() == g1.act.size() && x.choi.size() == g1.choi.size() && x.keys[3].size() == g1.keys[3].size() && x.lev[0].mistakes == g1.lev[0].mistakes);   // same tables
+          Policy pa, pb; pa.reset(&g1, nullptr, 4, 77); pb.reset(&x, nullptr, 4, 77); Obs me, op; me.ok = op.ok = true; me.hp = op.hp = me.hp_max = op.hp_max = 1000; op.z = 3; me.act = op.act = 0;
+          bool same = true; for (int t = 0; t < 2000; t++) { const Out a = pa.tick(me, op, 0), c = pb.tick(me, op, 0); same = same && a.buttons == c.buttons && a.dir == c.dir && a.cpu == c.cpu; }
+          CHECK(same); }   // an optional section changes nothing the ghost does
+        { auto d = add_sec(good, "idnt", idnt, 1); Ghost x; CHECK(load(d.data(), d.size(), &x, &why) && x.skipped.size() == 1); }   // the rule is the tag's, not the version's
+        { auto d = add_sec(good, "zzzz", std::vector<uint8_t>(7, 1), 2); Ghost x; CHECK(load(d.data(), d.size(), &x, &why) && x.skipped.size() == 1); }   // any size
+        CHECK(refused(add_sec(good, "IDNT", idnt, 2), "unknown section"));        // an unknown REQUIRED (upper-case) section
+        CHECK(refused(add_sec(good, "idnt", idnt, 2, true), "sections overlap"));   // optional, but over another section's bytes
+        CHECK(refused(add_sec(good, "idnt", idnt, 2, false, 0x7FFFFFF0), "section outside the body"));
+        CHECK(refused(add_sec(good, "id\x01t", idnt, 2), "section tag"));
+        { auto d1 = add_sec(good, "idnt", idnt, 2); auto d2 = add_sec(d1, "idnt", std::vector<uint8_t>(4, 0), 2); CHECK(refused(d2, "section twice")); }
+        { auto d = add_sec(good, "idnt", idnt, 2); d[d.size() - 1] ^= 1; CHECK(refused(d, "SHA-256")); }   // a corrupt optional section still fails the body hash
+        { auto d = add_sec(good, "idnt", idnt, 2); d[8] = 3; CHECK(refused(d, "format version")); }
+    }
     { auto d = good; d[good.size() - 1] ^= 1; CHECK(refused(d, "SHA-256")); }
     { auto d = good; d[130] = 1; CHECK(refused(d, "reserved")); }
     { auto d = good; d[40] = '!'; CHECK(refused(d, "alias")); }
@@ -155,6 +205,58 @@ int main(int argc, char** argv)
     { int press = 0; for (uint32_t v : s1) press += (v >> 16) != 0; CHECK(press > 500); }
     std::printf("policy: level 4 decisions %u (L0 %u L1 %u L2 %u L3 %u cpu %u), level 1 decisions %u mistakes %u, punished %u\n", a4.decisions, a4.src[0], a4.src[1],
                 a4.src[2], a4.src[3], a4.src[kSrcCpu], a1.decisions, a1.src[kSrcMistake], a4.punished);
+    // ---- anti-repetition (JSP_GHOST_NOREPEAT, off by default): off = the stream above, unchanged; on = deterministic, fewer long runs of one pick
+    {
+        auto run_nr = [&](int limit, uint64_t seed, std::vector<uint32_t>* stream, int* longest, Stats* st) {
+            Policy p; p.reset(&g, nullptr, 4, seed); p.set_no_repeat(limit);
+            std::srand(9);
+            Obs me, op; me.ok = op.ok = true; me.hp = op.hp = me.hp_max = op.hp_max = 400000;
+            const int32_t acts[] = { 0, 10, 23, 35, 88, 60, 50, 70 };
+            int last = -2, runlen = 0; *longest = 0;
+            for (int t = 0; t < 10000; t++) {
+                if (t % 7 == 0) { me.act = acts[std::rand() % 8]; op.act = acts[std::rand() % 8]; }
+                me.x = (float)(std::rand() % 2000) / 100.0f - 10; me.z = 0; op.x = 0; op.z = (float)(std::rand() % 400) / 100.0f; me.yaw = 90;
+                if (me.act == 70) me.hp -= 100;
+                Trace tr{}; bool dec = false;
+                const Out o = p.tick(me, op, t % 9000, &tr, &dec);
+                if (dec && tr.action >= 0) { if (tr.action == last) runlen++; else { last = tr.action; runlen = 1; } if (runlen > *longest) *longest = runlen; }
+                if (stream) stream->push_back(((uint32_t)o.buttons << 16) | ((uint32_t)o.dir << 8) | ((uint32_t)o.mag << 4) | (o.cpu ? 1u : 0u));
+            }
+            *st = p.stats();
+        };
+        std::vector<uint32_t> off, on1, on2; int l_off = 0, l_on = 0, l_on2 = 0; Stats s_off, s_on, s_on2;
+        run_nr(0, 1234, &off, &l_off, &s_off);
+        run_nr(3, 1234, &on1, &l_on, &s_on);
+        run_nr(3, 1234, &on2, &l_on2, &s_on2);
+        CHECK(off == s1 && s_off.no_repeat == 0);          // off: the very same stream as without the feature
+        CHECK(on1 == on2 && s_on.no_repeat == s_on2.no_repeat);   // on: deterministic for a seed
+        CHECK(l_on <= l_off);                               // never a longer run of one pick
+        CHECK(s_on.decisions > 300);
+        std::printf("anti-repetition (varied fight): longest run of one pick %d off, %d with 3 (left out %u times in %u decisions)\n", l_off, l_on, s_on.no_repeat, s_on.decisions);
+        // one unchanging situation (the same key every decision): there the ghost would repeat; with the cap it must not exceed it
+        // whenever another choice is close
+        auto still = [&](int limit, int* longest, Stats* st, std::vector<int>* picks) {
+            Policy p; p.reset(&g, nullptr, 4, 4321); p.set_no_repeat(limit);
+            Obs me, op; me.ok = op.ok = true; me.hp = op.hp = me.hp_max = op.hp_max = 400000; me.act = 0; op.act = 0; op.z = 3; me.yaw = 0;
+            int last = -2, runlen = 0; *longest = 0;
+            for (int t = 0; t < 6000; t++) {
+                Trace tr{}; bool dec = false; p.tick(me, op, 0, &tr, &dec);
+                if (dec && tr.action >= 0) { picks->push_back(tr.action); if (tr.action == last) runlen++; else { last = tr.action; runlen = 1; } if (runlen > *longest) *longest = runlen; }
+            }
+            *st = p.stats();
+        };
+        int lo = 0, ln = 0; Stats so, sn; std::vector<int> po, pn;
+        still(0, &lo, &so, &po); still(2, &ln, &sn, &pn);
+        CHECK(so.no_repeat == 0 && sn.decisions > 50);
+        CHECK(lo < 3 || (sn.no_repeat > 0 && ln < lo));   // the plain ghost repeated 3+ times: the cap stepped in and shortened the run
+        std::printf("anti-repetition (one situation): longest run %d off, %d with 2 (left out %u times in %u decisions)\n", lo, ln, sn.no_repeat, sn.decisions);
+    }
+    CHECK(parse_norepeat(nullptr) == 0 && parse_norepeat("") == 0 && parse_norepeat("0") == 0 && parse_norepeat("x") == 0 && parse_norepeat("12") == 0);
+    CHECK(parse_norepeat("1") == 2 && parse_norepeat("3") == 3 && parse_norepeat("3\r\n") == 3 && parse_norepeat("9") == 9);
+    CHECK(std::string(kNoRepeatKey) == "JSP_GHOST_NOREPEAT" && std::string(kStarsKey) == "JSP_GHOST_CPU_STARS");
+    // the CPU fallback's stars follow the level (Easy 2, Normal 3, Hard 4, Full 5); the setup COM level is stars - 1
+    CHECK(fallback_stars(1) == 2 && fallback_stars(2) == 3 && fallback_stars(3) == 4 && fallback_stars(4) == 5 && fallback_stars(0) == 2 && fallback_stars(9) == 5);
+    CHECK(fallback_com_level(1) == 1 && fallback_com_level(4) == 4);
     // an empty ghost (no keys) hands the slot to the game's CPU, for kCpuStay ticks at a time
     { Ghost e = g; for (auto& k : e.keys) k.clear(); Policy p; p.reset(&e, nullptr, 4, 1); Obs me, op; me.ok = op.ok = true; me.hp_max = op.hp_max = me.hp = op.hp = 1; me.act = 0; op.act = 0; op.z = 3;
       int cpu = 0; for (int t = 0; t < 300; t++) cpu += p.tick(me, op, 0).cpu; CHECK(cpu >= 280);

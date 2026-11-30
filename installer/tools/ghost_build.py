@@ -76,16 +76,17 @@ def stick_bits(lx, ly):
     if w: w |= 1 << 20
     return w
 
-def pad_from_action_words(pad, aw):
+def pad_from_action_words(pad, aw, shifts=(0, 1)):
     """-> (pad rows with buttons from the action word, shift): the block word is read one frame late or not, the shift (0 or 1) whose
-    stick bits agree best with the recorded stick is used. Rows without a word (-1) keep their raw buttons."""
+    stick bits agree best with the recorded stick is used (an online recording also tries -1: its inputs come from the Advance events, whose frame
+    may be one ahead of the save's). Rows without a word (-1) keep their raw buttons."""
     n = len(pad); best, shift = -1, 0
-    for sh in (0, 1):
-        agree = sum(1 for t in range(n - sh) if aw[t + sh] >= 0 and (aw[t + sh] & STICK_BITS) == stick_bits(pad[t][1], pad[t][2]))
+    for sh in shifts:
+        agree = sum(1 for t in range(max(0, -sh), n - max(0, sh)) if aw[t + sh] >= 0 and (aw[t + sh] & STICK_BITS) == stick_bits(pad[t][1], pad[t][2]))
         if agree > best: best, shift = agree, sh
     out = []
     for t in range(n):
-        w = aw[t + shift] if t + shift < n else -1
+        w = aw[t + shift] if 0 <= t + shift < n else -1
         out.append((aw_buttons(w), pad[t][1], pad[t][2]) if w >= 0 else pad[t])
     return out, shift
 
@@ -131,9 +132,15 @@ class Rec:
             self.f.append(dict(ok=g("ok", int), x=g("x"), y=g("y"), z=g("z"), yaw=g("yaw"), hp=g("hp", int), hpmax=g("hpmax", int),
                                act=g("act", int), mot=g("mot", int)))
         self.aw = [[int(r[self.ix[f"f{k}_aw"]]) for r in self.rows] if f"f{k}_aw" in self.ix else None for k in range(4)]
+        # format 3: the combo number on screen and each fighter's damage taken since the last row (-1 unknown; None in older files)
+        self.combo = [int(r[self.ix["combo"]]) for r in self.rows] if "combo" in self.ix else None
+        self.dmg = [[int(r[self.ix[f"f{k}_dmg"]]) for r in self.rows] if f"f{k}_dmg" in self.ix else None for k in range(4)]
         self.pad = [(int(r[1]), int(r[2]), int(r[3])) for r in self.rows]
         self.aw_shift = 0
-        if self.aw[self.local] is not None: self.pad, self.aw_shift = pad_from_action_words(self.pad, self.aw[self.local])
+        self.online = self.meta.get("online", "0") == "1"   # an online rollback session's confirmed ticks (jsp_ghost_rec.h NetPending)
+        self.opp_side = self.meta.get("side", "") == "opponent"   # "# side opponent": the recorded slot is the online PEER (an _opp file)
+        if self.aw[self.local] is not None:
+            self.pad, self.aw_shift = pad_from_action_words(self.pad, self.aw[self.local], (-1, 0, 1) if self.online else (0, 1))
         self.vg = [(int(r[8]), int(r[9])) for r in self.rows]
         # the match can end with the fight HUD still up (result): everything stands still. Cut the rows after the last change of any
         # fighter's place, action or health (+30 ticks)
@@ -147,6 +154,8 @@ class Rec:
         if self.trimmed > 0:
             self.n = cut; self.rows = self.rows[:cut]; self.pad = self.pad[:cut]; self.vg = self.vg[:cut]
             self.aw = [w[:cut] if w is not None else None for w in self.aw]
+            self.dmg = [w[:cut] if w is not None else None for w in self.dmg]
+            if self.combo is not None: self.combo = self.combo[:cut]
             for F in self.f:
                 for k in F: F[k] = F[k][:cut]
 
@@ -595,6 +604,8 @@ def collect(a):
             if getattr(a, "strings", True): dec = strings(dec, stats=stats)
             ticks += sum(rec.f[k]["ok"])
             rows += [(ri, k, t, c) for t, c in dec]
+            if padsrc and rec.opp_side: stats["opp_side_decisions"] = stats.get("opp_side_decisions", 0) + len(dec)   # idnt bit 4
+            if ctl == 0: stats.setdefault("vs_human_recs", set()).update([ri] if any(rec.slots[j][1] == 0 and rec.team(j) != rec.team(k) for j in range(min(4, len(rec.slots)))) else [])
             reac += reaction_samples(rec, k, mm, [t for t, c in dec])
     if not rows: raise SystemExit(f"no decisions for character {a.char}")
     # actions: dedupe, cap 1024 (the rarest are folded into their class's most common chunk)
@@ -637,7 +648,14 @@ def build(a):
     hist = [0] * 32
     for d in reac: hist[min(31, d)] += 1
     if not reac: hist[6] = 1
-    meta = dict(char=a.char, alias=a.alias, house=a.house, level=a.level, matches=len(recs), ticks=ticks, build=int(builds[0], 16) if builds else 0)
+    meta = dict(char=a.char, alias=a.alias, house=a.house, level=a.level, matches=len(recs), ticks=ticks, build=int(builds[0], 16) if builds else 0, created=getattr(a, "created", None))
+    if getattr(a, "format", 1) == 2:   # format 2: the optional identity section (old loaders skip it; the publish gate needs it)
+        meta["format"] = 2
+        meta["idnt"] = dict(version=a.ghost_version, ghost_id=bytes.fromhex(a.ghost_id) if a.ghost_id else os.urandom(16),
+                            parent=bytes.fromhex(a.parent) if a.parent else bytes(32), creator=bytes.fromhex(a.creator) if a.creator else bytes(8),
+                            avatar_char=a.char if a.avatar_char is None else a.avatar_char, avatar_costume=a.avatar_costume,
+                            flags=I_OWNER_TOOL | (I_OPPONENT_SIDE if stats.get("opp_side_decisions") else 0),
+                            source_mix=int(round(255 * len(stats.get("vs_human_recs", ())) / max(1, len(recs)))))
     st = [0] * 16
     if ev:
         st[0:4] = [int(1000 * ev["cov"][i]) for i in range(4)]; st[4] = int(1000 * ev["any"]); st[5] = int(1000 * (1 - ev["any"]))
@@ -680,6 +698,33 @@ def evaluate(tables, held, keep):
 # ---------------------------------------------------------------- the file
 def tagb(t): return t.encode()
 
+# idnt (format 2, OPTIONAL section, GHOST_ECOSYSTEM_PLAN 4.2 and docs/GHOST_PROTOCOL.md; the same layout as ghostnet's jghost.pack_idnt):
+#   u16 section version 1, u16 ghost version, 16 ghost id, 32 parent body SHA-256 (0 for version 1), 8 creator key id, u16 avatar character,
+#   u16 avatar costume, u8 flags, u8 source mix (share of matches vs humans, 1/255), u16 days since 2026-01-01, 28 x 0
+I_FROZEN, I_IN_GAME, I_OWNER_TOOL, I_LOOPS, I_OPPONENT_SIDE = 1, 2, 4, 8, 16
+DAY0 = 1767225600   # 2026-01-01 00:00 UTC
+
+def pack_idnt(i, created):
+    ver = int(i.get("version", 1))
+    if not 1 <= ver <= 65535: raise SystemExit("idnt: the ghost version is 1..65535")
+    parent = i.get("parent", bytes(32))
+    if (ver == 1) != (parent == bytes(32)): raise SystemExit("idnt: version 1 has no parent; a later version must name its parent body SHA-256")
+    gid, cre = i.get("ghost_id", bytes(16)), i.get("creator", bytes(8))
+    if len(gid) != 16 or len(parent) != 32 or len(cre) != 8: raise SystemExit("idnt: ghost id 16, parent 32, creator 8 bytes")
+    day = max(0, min(65535, (int(created) - DAY0) // 86400))
+    b = struct.pack("<HH", 1, ver) + gid + parent + cre + struct.pack("<HHBBH", int(i.get("avatar_char", 0)), int(i.get("avatar_costume", 0)),
+                                                                     int(i.get("flags", 0)) & 0x1F, max(0, min(255, int(i.get("source_mix", 0)))), day)
+    return b + bytes(96 - len(b))
+
+def created_time(meta, flags):
+    """the header's created time (it is NOT in the hashed body: the body SHA-256 depends only on the recordings and switches). Reproducible
+    builds: meta["created"] or SOURCE_DATE_EPOCH when given; else now, rounded down to the day for a file marked "sharing agreed" (flags bit 1,
+    GHOST_ECOSYSTEM_PLAN 4.2), so two builds on one day give the same whole file too."""
+    if meta.get("created") is not None: return int(meta["created"])
+    if os.environ.get("SOURCE_DATE_EPOCH", "").isdigit(): return int(os.environ["SOURCE_DATE_EPOCH"])
+    t = int(time.time())
+    return t - t % 86400 if flags & 2 else t
+
 def write(path, meta, mm, actions, tables, hist, stat, style=None):
     secs = []
     b = struct.pack("<5f", *BAND["dist"]) + struct.pack("<4f", BAND["h_lo"], BAND["h_hi"], BAND["a_front"], BAND["a_side"])
@@ -709,7 +754,9 @@ def write(path, meta, mm, actions, tables, hist, stat, style=None):
     if style:
         cl = [float(x) for x in style.get("class_mult", [1] * 8)]; bd = [float(x) for x in style.get("band_mult", [1] * 6)]
         secs.append(("STYL", struct.pack("<HHI", 1, int(style.get("source", 3)), 0) + struct.pack("<8f", *cl) + struct.pack("<6f", *bd)))
-    order = ["BAND", "MOVE", "ACTN", "KEY0", "KEY1", "KEY2", "KEY3", "CHOI", "REAC", "LEVL", "STAT", "STYL"]
+    if meta.get("format", 1) == 2 and meta.get("idnt"):
+        secs.append(("idnt", pack_idnt(meta["idnt"], created_time(meta, (1 if meta.get("house") else 0) | 2 | 4))))
+    order = ["BAND", "MOVE", "ACTN", "KEY0", "KEY1", "KEY2", "KEY3", "CHOI", "REAC", "LEVL", "STAT", "STYL", "idnt"]
     secs = [s for o in order for s in secs if s[0] == o]
     off = 4 + 12 * len(secs); table = struct.pack("<HH", len(secs), 0); body = b""
     for t, d in secs:
@@ -719,7 +766,8 @@ def write(path, meta, mm, actions, tables, hist, stat, style=None):
     flags = (1 if meta.get("house") else 0) | 2 | 4
     h = b"JGHOST\r\n" + struct.pack("<HHIIHHHHBBH", VERSION, HEADER, GAMEPLAY_ID, SCHEMA_ID, MASK_ALL, meta["char"], 0xFFFF, 0xFFFF,
                                     meta.get("level", 4), flags, 0)
-    h += alias.ljust(32, b"\0") + struct.pack("<QIII", int(time.time()), meta.get("matches", 0), meta.get("ticks", 0), len(body))
+    if meta.get("format", 1) == 2: h = h[:8] + struct.pack("<H", 2) + h[10:]
+    h += alias.ljust(32, b"\0") + struct.pack("<QIII", created_time(meta, flags), meta.get("matches", 0), meta.get("ticks", 0), len(body))
     h += hashlib.sha256(body).digest() + struct.pack("<I", meta.get("build", 0)) + bytes(40)
     assert len(h) == HEADER
     data = h + body
@@ -866,6 +914,12 @@ def main(argv=None):
     b.add_argument("--no-strings", dest="strings", action="store_false", help="P1 chunks: no attack strings joined")
     b.add_argument("--player", help="format 2: only the fighters tagged with this player tag (# player lines), any slot")
     b.add_argument("--walk-piece", type=int, default=30, help="ticks per walk piece of the neutral action (P1: 30)")
+    b.add_argument("--format", type=int, choices=[1, 2], default=1, help="2: write the optional idnt identity section (old loaders skip it)")
+    b.add_argument("--ghost-id", help="idnt: 32 hex digits, the stable ghost id (default: random)"); b.add_argument("--ghost-version", type=int, default=1)
+    b.add_argument("--parent", help="idnt: 64 hex digits, the parent version's body SHA-256 (version 2+)")
+    b.add_argument("--creator", help="idnt: 16 hex digits, the creator key id (ghostnet crypto.key_id)"); b.add_argument("--avatar-char", type=int)
+    b.add_argument("--avatar-costume", type=int, default=0)
+    b.add_argument("--created", type=int, help="the header's created time (Unix s) for a reproducible whole file; default SOURCE_DATE_EPOCH, else today")
     b.add_argument("recs", nargs="+")
     d = sp.add_parser("dict"); d.add_argument("--out", required=True); d.add_argument("recs", nargs="+")
     u = sp.add_parser("dump"); u.add_argument("file"); u.add_argument("--top", type=int, default=25)
