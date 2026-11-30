@@ -423,12 +423,12 @@ struct PaintShared {
     std::shared_ptr<const Ready> ready;                      /* the newest painted pictures */
     /* GHOST WORKSHOP: its own view and pictures (the same worker paints them) */
     std::shared_ptr<const struct WsReady> ws_ready; std::shared_ptr<const jptskin::WsView> ws_pending; unsigned long long ws_gen = 0;
-    Cached wcard, wpanel, whelp, wguide, wtoast; std::vector<jptskin::Pic> wback; std::string wdlg_key;
+    Cached wcard, wpanel, wsel, whelp, wguide, wtoast; std::vector<jptskin::Pic> wback; std::string wdlg_key;
     std::vector<jptskin::Pic> wdlg, wdlg_in; std::shared_ptr<const jptskin::WsSprites> wspr;
 };
 /* the Workshop's painted pictures; dialog: the card / setup step with its numbers counting up (6 frames, count 0..1), dialog_in: its
  * scale-in (4 frames); geom: where everything is */
-struct WsReady { std::vector<jptskin::Pic> back; jptskin::Pic card, panel, help, guide, toast; std::vector<jptskin::Pic> dialog, dialog_in; std::string dlg_key, toast_text;
+struct WsReady { std::vector<jptskin::Pic> back; jptskin::Pic card, panel, sel, help, guide, toast; std::vector<jptskin::Pic> dialog, dialog_in; std::string dlg_key, toast_text;
                  jptskin::WsGeom geom; std::shared_ptr<const jptskin::WsSprites> spr; std::shared_ptr<const jptskin::WsView> view; };
 PaintShared& g_ps = *new PaintShared;   // never freed (see above)
 Cached &g_pl = g_ps.pl, &g_pr = g_ps.pr, &g_pg = g_ps.pg, &g_ph = g_ps.ph;
@@ -464,7 +464,8 @@ void paint_ws(const jptskin::Set& S, const std::shared_ptr<const jptskin::WsView
     if (!P.wspr) P.wspr = std::make_shared<const jptskin::WsSprites>(jptskin::ws_sprites(S));
     if (P.wback.empty()) P.wback = jptskin::paint_ws_back(S, v);
     { const std::string k = v.key_card(); if (k != P.wcard.key) { P.wcard.pic = jptskin::paint_ws_card(S, v); P.wcard.key = k; } }
-    { const std::string k = v.key_panel(); if (k != P.wpanel.key) { P.wpanel.pic = jptskin::paint_ws_panel(S, v); P.wpanel.key = k; } }
+    { const std::string k = v.key_panel(); if (k != P.wpanel.key) { P.wpanel.pic = jptskin::paint_ws_panel(S, v); P.wpanel.key = k; }
+      if (k != P.wsel.key) { P.wsel.pic = jptskin::paint_ws_sel_row(S, v); P.wsel.key = k; } }   /* the selected row's words over the cursor sweep (lane 5b) */
     { const std::string k = v.help; if (k != P.whelp.key || P.whelp.pic.px.empty()) { P.whelp.pic = jptskin::paint_ws_help(S, v.help); P.whelp.key = k; } }
     { std::string k; for (const jptskin::WsKey& w : v.keys) k += std::to_string(w.glyph) + w.word + '\x1f';
       if (k != P.wguide.key) { P.wguide.pic = jptskin::paint_ws_guide(S, v.keys); P.wguide.key = k; } }
@@ -480,7 +481,7 @@ void paint_ws(const jptskin::Set& S, const std::shared_ptr<const jptskin::WsView
           }
           P.wdlg_key = k; } }
     auto r = std::make_shared<WsReady>();
-    r->back = P.wback; r->card = P.wcard.pic; r->panel = P.wpanel.pic; r->help = P.whelp.pic; r->guide = P.wguide.pic; r->toast = P.wtoast.pic; r->toast_text = v.toast;
+    r->back = P.wback; r->card = P.wcard.pic; r->panel = P.wpanel.pic; r->sel = P.wsel.pic; r->help = P.whelp.pic; r->guide = P.wguide.pic; r->toast = P.wtoast.pic; r->toast_text = v.toast;
     r->dialog = P.wdlg; r->dialog_in = P.wdlg_in; r->dlg_key = P.wdlg_key; r->geom = jptskin::ws_geom(S, v); r->spr = P.wspr; r->view = wv;
     QueryPerformanceCounter(&t1);
     { std::lock_guard<std::mutex> lk(g_pmu); if (cg == g_clear_gen) { P.ws_ready = r; P.ws_gen++; } }
@@ -735,7 +736,8 @@ bool ws_compose(unsigned long long now)
             const int i = v.scroll + int(k);
             if (i >= int(v.rows.size())) break;
             const jptskin::WsRow& row = v.rows[size_t(i)];
-            if (row.sel) { const double fc = frames(now, a.cursor_at); moving |= fc < 6; blit_cut(sp.cursor, G.row[k].x, G.row[k].y, int(G.row[k].w * ease(fc / 6.0) + 0.5)); }
+            if (row.sel) { const double fc = frames(now, a.cursor_at); moving |= fc < 6; blit_cut(sp.cursor, G.row[k].x, G.row[k].y, int(G.row[k].w * ease(fc / 6.0) + 0.5));
+                          blit_at(r.sel, r.sel.x, r.sel.y); }   /* its words again, over the sweep */
             /* a slider's chevrons: eased, one lit after another; a flash on the newest; a flame when it reaches the suggested step */
             if (row.type != jgw::R_SLIDER || k >= G.slot.size() || G.slot[k].size() < 7) continue;
             int id = -1; for (int s = 0; s < jgh::kSliders && id < 0; s++) if (g_wa.sl[s].init && jgw::slider_label(s) == row.label) id = s;
