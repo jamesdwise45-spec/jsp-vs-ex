@@ -26,6 +26,8 @@
  * The addresses and the pause menu's layout are the US disc's (the build the port is lifted from).
  */
 #include <atomic>
+#include <condition_variable>
+#include <memory>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -392,40 +394,77 @@ void first_open_ghost()
     }
 }
 
+/* FIX (review M2, in-game run "after" 2026-11-29: 16-47 ms per view change on the pad-read thread on a busy PC): the pictures are painted
+ * on a worker thread. draw() builds the view (game hooks: pad thread), hands it over and blits the newest finished pictures; the pad
+ * read never waits for a paint. The worker keeps the per-picture caches (g_pl ... above). */
+struct Ready { std::vector<jptskin::Pic> back; jptskin::Pic l, r, h, g; bool a = false; };
+std::mutex g_pmu; std::condition_variable g_pcv;
+std::shared_ptr<const jptskin::View> g_pending;              /* the newest view to paint (older ones are skipped) */
+std::shared_ptr<const Ready> g_ready;                        /* the newest painted pictures */
+unsigned long long g_ready_gen = 0, g_blit_gen = 0, g_clear_gen = 0;
+bool g_worker = false;
+void paint_worker()
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        std::shared_ptr<const jptskin::View> pv; unsigned long long cg;
+        { std::unique_lock<std::mutex> lk(g_pmu); g_pcv.wait(lk, [] { return g_pending != nullptr; }); pv = g_pending; g_pending = nullptr; cg = g_clear_gen; }
+        const jptskin::Set* S = tm_set();
+        if (!S) continue;
+        const jptskin::View& v = *pv;
+        const bool a = S->style_a();
+        LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+        if (a) {   /* STYLE A: the back (strips, slab, title), the list, the panel, the help bar, the guide strip */
+            { const std::string k = v.key_back(); if (k != g_back_key || g_back.empty()) { g_back = jptskin::paint_back_a(*S, v); g_back_key = k; } }
+            { const std::string k = "A" + v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_list_a(*S, v); g_pl.key = k; } }
+            { const std::string k = "A" + v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_panel_a(*S, v); g_pr.key = k; } }
+            { const std::string k = v.help; if (k != g_ph.key || g_ph.pic.px.empty()) { g_ph.pic = jptskin::paint_help_a(*S, v.help); g_ph.key = k; } }
+        } else {
+            { const std::string k = v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_left(*S, v); g_pl.key = k; } }
+            { const std::string k = v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_right(*S, v); g_pr.key = k; } }
+        }
+        { const std::string k = v.key_guide(); if (k != g_pg.key) { g_pg.pic = jptskin::paint_guide(*S, v); g_pg.key = k; } }
+        auto r = std::make_shared<Ready>();
+        r->a = a; r->l = g_pl.pic; r->r = g_pr.pic; r->g = g_pg.pic;
+        if (a) { r->back = g_back; r->h = g_ph.pic; }
+        QueryPerformanceCounter(&t1);
+        { std::lock_guard<std::mutex> lk(g_pmu); if (cg == g_clear_gen) { g_ready = r; g_ready_gen++; } }   /* not for windows that went meanwhile */
+        if (logon()) { std::printf("[trainmenu] painted in %.1f ms (worker)\n", double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart)); std::fflush(stdout); }
+    }
+}
+/* the newest finished pictures on the overlay layer (pad thread) */
+void blit_ready()
+{
+    std::shared_ptr<const Ready> r; unsigned long long gen;
+    { std::lock_guard<std::mutex> lk(g_pmu); r = g_ready; gen = g_ready_gen; }
+    if (!r || !layer_free()) return;
+    if (!jsp_overlay_begin(1280, 720)) return;
+    auto blit = [](const jptskin::Pic& p) { if (!p.px.empty()) jsp_overlay_blit_rgba(p.x, p.y, p.w, p.h, p.px.data(), p.w * 4); };
+    if (r->a) { for (const jptskin::Pic& p : r->back) blit(p); blit(r->h); }
+    for (const jptskin::Pic* p : { &r->l, &r->r, &r->g }) blit(*p);
+    jsp_overlay_end();
+    g_blit_gen = gen; g_drawn_at = GetTickCount64();
+}
+/* windows gone: nothing painted for them is shown again (the next pause waits for its own paint) */
+void clear_ready() { std::lock_guard<std::mutex> lk(g_pmu); g_ready = nullptr; g_pending = nullptr; g_clear_gen++; }
 void draw()
 {
     const jptskin::Set* S = tm_set();
     if (!S) return;
     if (!layer_free()) { g_drawn_at = GetTickCount64(); return; }   /* another user has the layer: not drawn now, tried again with the next re-blit */
-    const jptskin::View v = make_view(*S);
-    /* paint what changed before begin(): the overlay's edit lock stays short */
-    const bool a = S->style_a();
-    const unsigned long long p0 = GetTickCount64();   /* TRAIN_MENU_LOG: the paint time of this view change (review M2) */
-    if (a) {   /* STYLE A: the back (strips, slab, title), the list, the panel, the help bar, the guide strip */
-        { const std::string k = v.key_back(); if (k != g_back_key || g_back.empty()) { g_back = jptskin::paint_back_a(*S, v); g_back_key = k; } }
-        { const std::string k = "A" + v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_list_a(*S, v); g_pl.key = k; } }
-        { const std::string k = "A" + v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_panel_a(*S, v); g_pr.key = k; } }
-        { const std::string k = v.help; if (k != g_ph.key || g_ph.pic.px.empty()) { g_ph.pic = jptskin::paint_help_a(*S, v.help); g_ph.key = k; } }
-    } else {
-        { const std::string k = v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_left(*S, v); g_pl.key = k; } }
-        { const std::string k = v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_right(*S, v); g_pr.key = k; } }
-    }
-    { const std::string k = v.key_guide(); if (k != g_pg.key) { g_pg.pic = jptskin::paint_guide(*S, v); g_pg.key = k; } }
-    if (logon()) { static unsigned long long worst = 0; const unsigned long long dt = GetTickCount64() - p0;
-        if (dt > 0) { worst = dt > worst ? dt : worst; std::printf("[trainmenu] paint %llu ms (worst %llu)\n", dt, worst); std::fflush(stdout); } }
-    if (!jsp_overlay_begin(1280, 720)) return;
-    auto blit = [](const jptskin::Pic& p) { if (!p.px.empty()) jsp_overlay_blit_rgba(p.x, p.y, p.w, p.h, p.px.data(), p.w * 4); };
-    if (a) { for (const jptskin::Pic& p : g_back) blit(p); blit(g_ph.pic); }
-    for (const Cached* c : { &g_pl, &g_pr, &g_pg }) blit(c->pic);
-    jsp_overlay_end();
-    g_drawn_at = GetTickCount64();
+    auto v = std::make_shared<const jptskin::View>(make_view(*S));
+    { std::lock_guard<std::mutex> lk(g_pmu);
+      if (!g_worker) { g_worker = true; std::thread(paint_worker).detach(); }
+      g_pending = v; }
+    g_pcv.notify_one();
+    blit_ready();   /* what is ready now (the new view follows as soon as it is painted: train_menu_pad blits it on the next poll) */
 }
 
 void hide_windows(const char* why)
 {
     if (jsp_ghost_menu_closed) jsp_ghost_menu_closed();   /* GT0: an unanswered consent question is a no */
     if (!g_shown) return;
-    g_shown = false; if (layer_free()) jsp_overlay_close();   /* another user's drawing is not ours to close (its begin() has replaced ours already) */
+    g_shown = false; clear_ready(); if (layer_free()) jsp_overlay_close();   /* another user's drawing is not ours to close (its begin() has replaced ours already) */
     if (logon()) { std::printf("[trainmenu] windows off (%s) at %llu\n", why, GetTickCount64()); std::fflush(stdout); }
 }
 
@@ -580,7 +619,10 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     const int dir = (cur & B_UP) ? 1 : (cur & B_DOWN) ? 2 : (cur & B_LEFT) ? 3 : (cur & B_RIGHT) ? 4 : 0;   /* a held direction repeats */
     if (dir && dir == g_hold_dir) { if (++g_hold > 24 && (g_hold % 8) == 0) pressed |= dir == 1 ? B_UP : dir == 2 ? B_DOWN : dir == 3 ? B_LEFT : B_RIGHT; }
     else { g_hold_dir = dir; g_hold = 0; }
-    if (!pressed) { if (now - g_drawn_at >= kReblitMs) draw(); return 1; }   /* the cached pictures again (another user may have had the layer) */
+    if (!pressed) {   /* a newly painted view (the worker), or the cached pictures again (another user may have had the layer) */
+        bool fresh; { std::lock_guard<std::mutex> lk(g_pmu); fresh = g_ready_gen != g_blit_gen; }
+        if (fresh) blit_ready(); else if (now - g_drawn_at >= kReblitMs) draw();
+        return 1; }   /* the cached pictures again (another user may have had the layer) */
     const std::vector<Cat>& cs = cats();
     if (g_cat >= (int)cs.size()) { g_cat = 0; g_row = 0; g_scroll = 0; }   /* GT0: the model can be built again (a ghost match began or ended) */
     const Cat& cat = cs[(size_t)g_cat];

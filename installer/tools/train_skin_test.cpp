@@ -344,6 +344,8 @@ static void test_hide()
     const std::vector<float> strip = ndc(300, 485, 980, 500);   // the strip's quad, wider than the panel's place
     CHECK(jptskin::pause_hide(strip.data(), false) == 0 && jptskin::pause_hide(strip.data(), true) == 2);
     CHECK(jptskin::pause_hide(ndc(0, 0, 1280, 720).data(), true) == 0);       // the full-screen copy
+    { const float l[4] = { 0.000f, -0.531f, 0.306f, -0.353f }, r[4] = { -0.306f, -0.531f, 0.000f, -0.353f };   // the strip as the in-game log saw it
+      CHECK(jptskin::pause_hide(l, true) == 2 && jptskin::pause_hide(r, true) == 2 && jptskin::pause_hide(l, false) == 0); }
     CHECK(jptskin::pause_hide(ndc(300, 200, 980, 500).data(), true) == 0);    // tall
     CHECK(jptskin::pause_hide(ndc(20, 600, 300, 640).data(), true) == 0);     // the player block, bottom left
     CHECK(jptskin::share_pct("Dash in 46%") == 46 && jptskin::share_pct("100%") == 100 && jptskin::share_pct("Off") == -1 && jptskin::share_pct("%") == -1);
