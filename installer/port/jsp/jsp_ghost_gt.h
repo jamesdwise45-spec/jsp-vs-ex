@@ -333,7 +333,7 @@ inline int winner_of(const jgh::Obs& ghost, const jgh::Obs& player, int end = -1
 
 // ---- "Record my fights": off by default; a short consent first, a second press agrees (the UX review B7: not CONSENT.md) -------------
 inline constexpr const char* kConsentHelp =
-    "Saves offline fights (any mode) on this PC. Never online. Support bundles include them. Right: agree.";
+    "Saves your offline fights (any mode) on this PC only; never uploaded. Online matches only with the row below. Support bundles include them. Right: agree.";
 inline constexpr const char* kRecordHelp = "On: your offline fights (any mode) are saved on this PC; support bundles include them. Off any time.";
 class Consent {
 public:
@@ -358,7 +358,7 @@ private:
 // (Right shows the text, a second Right agrees, Left is off). It writes JSP_GHOST_RECORD_ONLINE=1, is off by default, and is shown and works only
 // once "Record my fights" is consented (the recorder's own gate needs both: jsp_ghost_rec.cpp jsp_ghost_net_on, read at start-up).
 inline constexpr const char* kOnlineConsentHelp =
-    "Also saves your online matches on this PC as ghost data (moves both PCs agreed on). Never uploaded. Support bundles include them. Right: agree.";
+    "Also saves your online matches on this PC only, never uploaded: your moves AND your opponent's. Support bundles include them. Right: agree.";
 inline constexpr const char* kOnlineHelp = "On: your online matches are saved on this PC too, from the next start. Never uploaded. Left: off.";
 inline const char* online_help(const Consent& c) { return c.state() == Consent::kAsked ? kOnlineConsentHelp : kOnlineHelp; }
 // the online row is usable only while the offline recording is consented

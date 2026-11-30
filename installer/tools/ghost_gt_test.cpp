@@ -103,7 +103,7 @@ int main(int argc, char** argv)
         Consent c;
         CHECK(!c.on() && std::string(c.value()) == "Off");
         CHECK(!c.press(1) && c.state() == Consent::kAsked && std::string(c.help()).find("Support bundles include") != std::string::npos);
-        CHECK(std::string(c.help()).find("Never online") != std::string::npos && ascii(c.help()));
+        CHECK(std::string(c.help()).find("never uploaded") != std::string::npos && ascii(c.help()));
         CHECK(!c.press(-1) && !c.on());                         // Left: no
         c.press(2); c.forget_ask(); CHECK(!c.on());             // the menu closed: not agreed
         c.press(1); CHECK(c.press(1) && c.on());               // agreed
@@ -361,7 +361,7 @@ int main(int argc, char** argv)
         on.press(1); CHECK(on.press(1) && on.on() && std::string(online_help(on)) == kOnlineHelp);   // a second Right agrees
         CHECK(on.press(-1) && !on.on());                                                     // one press off
         on.press(1); on.forget_ask(); CHECK(!on.on());                                      // the menu closed: not agreed
-        CHECK(std::string(kOnlineConsentHelp).find("Never uploaded") != std::string::npos && ascii(kOnlineConsentHelp) && ascii(kOnlineHelp));
+        CHECK(std::string(kOnlineConsentHelp).find("never uploaded") != std::string::npos && std::string(kOnlineConsentHelp).find("opponent") != std::string::npos && ascii(kOnlineConsentHelp) && ascii(kOnlineHelp));
     }
     std::printf("ghost_gt_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
