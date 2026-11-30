@@ -16,12 +16,12 @@
  *       Player 1 on its start spot, the other team TRAIN_CLOSE10 / 10 (default 2.5) in front of it, on the line toward
  *       the other team's start spot and at Player 1's height (the spot the held Training dummy used: flat ground on
  *       every stage tried); team mates stand 1.2 apart, side by side.
- *   Support cooldown: On / Off
- *       Off = a Support can be called again as soon as it has left. The cooldown is a timer object (class 0x00886128:
+ *   Infinite Support: On / Off (was "Support cooldown: On / Off"; test15 testers read its Off as "infinite support off")
+ *       On = a Support can be called again as soon as it has left. The cooldown is a timer object (class 0x00886128:
  *       +0x08 value counting up, +0x14 its end) at +0x1C of the object func_0007E95C works on; that function reads the
  *       Support's own time from a table and multiplies card effect 5 in, then starts the timer
- *       through func_00491F98. With the row at Off every such timer seen in the fight has its value put at its end.
- *       TRAIN_NOCOOL=1 (test): Off from the start. (The object at the global 0x00952198 is the Victory Burst manager,
+ *       through func_00491F98. With the row at On every such timer seen in the fight has its value put at its end.
+ *       TRAIN_NOCOOL=1 (test): On from the start. (The object at the global 0x00952198 is the Victory Burst manager,
  *       not this: tried first)
  *   Infinite Victory Burst: Off / On
  *       On = both teams' Victory gauges are held full, so R3 starts a Victory Burst at any time. The gauges are in the
@@ -340,7 +340,7 @@ extern "C" int train_opt_value(int what, int set)
         return what == 0 ? (*v < 0 ? 0 : *v) : (*v > CPU_ATTACK ? CPU_STAND : *v);
     }
     if (f) {
-        if (set >= 0 && *f != (set != 0)) { *f = set != 0; std::printf("[trainopt] %s %s\n", what == 2 ? "Support cooldown" : "Infinite Victory Burst", what == 2 ? (*f ? "Off" : "On") : (*f ? "On" : "Off")); std::fflush(stdout); }
+        if (set >= 0 && *f != (set != 0)) { *f = set != 0; std::printf("[trainopt] %s %s\n", what == 2 ? "Infinite Support" : "Infinite Victory Burst", *f ? "On" : "Off"); std::fflush(stdout); }
         return *f ? 1 : 0;
     }
     return 0;
@@ -365,7 +365,7 @@ const char* train_opt_line(int i)
     case ROW_CPU: std::snprintf(line, sizeof line, "CPU: %s", k_cpu[g_cpu]); return line;
     case ROW_RESET_START: return "Reset to start positions";
     case ROW_RESET_CLOSE: return "Reset close together";
-    case ROW_SUPPORT: std::snprintf(line, sizeof line, "Support cooldown: %s", g_nocool ? "Off" : "On"); return line;
+    case ROW_SUPPORT: std::snprintf(line, sizeof line, "Infinite Support: %s", g_nocool ? "On" : "Off"); return line;   /* FIX (test15 report): as the two-window menu */
     case ROW_BURST: std::snprintf(line, sizeof line, "Infinite Victory Burst: %s", g_burst ? "On" : "Off"); return line;
     default: return "";
     }
@@ -554,7 +554,7 @@ void train_opt_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
                 }
             }
         }
-        if (g_nocool && fight) {   /* Support cooldown: Off: every Support timer seen this fight is run to its end */
+        if (g_nocool && fight) {   /* Infinite Support: On: every Support timer seen this fight is run to its end */
             for (int q = 0; q < g_nsup; q++) {
                 const uint32_t t = g_sup[q];
                 if (!ok(t) || vm_read32(t) != 0x00886128u) continue;
