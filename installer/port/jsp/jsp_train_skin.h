@@ -1642,31 +1642,45 @@ inline Pic paint_ws_guide(const Set& S, const std::vector<WsKey>& keys)
     return finish(c, int(640 - c.w / 2), kAGuideY);
 }
 // ---- the toast: the game's notice window, its busy icon turned into the Main Menu flame; the name and "Still you" in amber -------------
+inline float ws5c_number(Canvas* c, const Set& S, float x, float base, const std::string& s, float h, bool gold);   // below (the digit faces)
 inline Pic paint_ws_toast(const Set& S, const std::string& text_in)
 {
     if (!S.art || !S.art->font.ok() || text_in.empty()) return Pic();
-    const jpart::Art& a = *S.art;
+    const jpart::Art& a = *S.art; const Ws5cArt& w5 = S.extra.w5c;
     const std::string text = ws5c_no_record(text_in);
     WsView q; q.toast = text;
     const WsRect r = ws_geom(S, q).toast;
+    // the parts: "<what changed>:" on the online room's dark label bar (amber), the steps (warm white), "Still you" (gold) and its share in the
+    // results' chrome digits
+    std::string head, rest = text, still, pct;
+    const size_t colon = text.find(": ");
+    if (colon != std::string::npos && colon < 32) { head = text.substr(0, colon + 1); rest = text.substr(colon + 1); }
+    const size_t sy = rest.rfind("Still you");
+    if (sy != std::string::npos) {
+        still = rest.substr(sy); rest = rest.substr(0, sy);
+        const size_t d = still.find_first_of("0123456789");
+        if (d != std::string::npos && still.back() == '%') { pct = still.substr(d); still = still.substr(0, d); }
+    }
+    auto width = [&](float sc) {
+        return ws_tw(S, head, sc) + (head.empty() ? 0 : 14) + ws_tw(S, rest, sc) + ws_tw(S, still, sc) + (pct.empty() ? 0.0f : ws5c_number(nullptr, S, 0, 0, pct, 34 * sc / 0.8f, false));
+    };
     float sc = 0.8f;
-    while (ws_tw(S, text, sc) > r.w - 56 && sc > 0.4f) sc -= 0.02f;   // the geometry is sized for 0.8; never cut a longer one
+    while (width(sc) > r.w - 56 && sc > 0.4f) sc -= 0.02f;   // the geometry is sized for 0.8; never cut a longer one
     Canvas c; c.make(r.w, r.h);
     if (a.note[0].ok() && a.note[1].ok() && a.note[2].ok()) {
         const float k = r.h / 228.0f, cw = 64 * k;
         c.image(a.note[0], 0, 0, cw, float(r.h), 1.0f); c.image(a.note[1], cw, 0, r.w - 2 * cw, float(r.h), 1.0f); c.image(a.note[2], r.w - cw, 0, cw, float(r.h), 1.0f);
     } else panel(c, a, 0, 0, float(r.w), float(r.h), 24, 1.0f);
-    if (S.menu && S.menu->gold_line.ok()) c.image(S.menu->gold_line, 24, r.h - 12.0f, r.w - 48.0f, 6, 0.7f);
-    // the words: "<what changed>: <steps>. Still you 86%" with the head and the Still you part in amber (the words say it all without colour)
-    float x = (r.w - ws_tw(S, text, sc)) / 2; const float b = r.h / 2.0f + 9;
-    std::string head, rest = text, still;
-    const size_t colon = text.find(": ");
-    if (colon != std::string::npos && colon < 32) { head = text.substr(0, colon + 1); rest = text.substr(colon + 1); }
-    const size_t sy = rest.rfind("Still you");
-    if (sy != std::string::npos) { still = rest.substr(sy); rest = rest.substr(0, sy); }
-    if (!head.empty()) { ws5c_ink(c, S, x, b, head, sc, kWs5cAmber); x += ws_tw(S, head, sc); }
-    if (!rest.empty()) { ws5c_ink(c, S, x, b, rest, sc, kWs5cWhite); x += ws_tw(S, rest, sc); }
-    if (!still.empty()) ws5c_ink(c, S, x, b, still, sc, kWs5cGold);
+    if (w5.line.ok()) c.image(w5.line, 24, r.h - 11.0f, r.w - 48.0f, 5, 0.6f);
+    else if (S.menu && S.menu->gold_line.ok()) c.image(S.menu->gold_line, 24, r.h - 12.0f, r.w - 48.0f, 6, 0.7f);
+    float x = (r.w - width(sc)) / 2; const float b = r.h / 2.0f + 10;
+    if (!head.empty()) {
+        if (w5.bar_long.ok()) c.image(w5.bar_long, x - 12, b - 27, ws_tw(S, head, sc) + 60, 36, 0.95f);
+        x += ws5c_ink(c, S, x, b, head, sc, kWs5cAmber) + 14;
+    }
+    if (!rest.empty()) x += ws5c_ink(c, S, x, b, rest, sc, kWs5cBody);
+    if (!still.empty()) x += ws5c_ink(c, S, x, b, still, sc, kWs5cGold);
+    if (!pct.empty()) ws5c_number(&c, S, x, b + 2, pct, 34 * sc / 0.8f, false);
     return finish(c, r.x, r.y);
 }
 // ---- the dialog ---------------------------------------------------------------------------------------------------------------------------
