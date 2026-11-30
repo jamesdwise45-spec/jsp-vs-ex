@@ -151,6 +151,22 @@ public:
     int preview_situation() const { return sit_; }
     double still_you() const { return h_ ? h_->likeness_now().still_you : 1.0; }
     std::string ghost_name() const;                // the profile's name, else the ghost's alias
+    int portrait() const { if (!h_) return -1; const jgp::Profile& p = h_->profile(); if (p.icon_char >= 0) return p.icon_char; const jgh::Ghost* g = h_->ghost(); return g ? int(g->character) : -1; }
+    int portrait_costume() const { if (!h_) return 0; const jgp::Profile& p = h_->profile(); if (p.icon_char >= 0) return p.icon_costume; const jgh::Ghost* g = h_->ghost(); return g && g->costume != 0xFFFF ? int(g->costume) : 0; }
+    bool own() const { return h_ && h_->own_ghost(); }
+    // the extra buttons a row takes now (jgt::RowKeys: 1 Square, 2 Triangle, 4 Select), for the guide strip
+    int row_keys(int row) const
+    {
+        if (!ok(row)) return 0;
+        const RowSpec& r = rows_[size_t(row)]; int k = 0;
+        const bool any = !advice_list().empty();
+        k |= jgt::kKeySelect;   // Reset to suggested works from every row (then Cross)
+        if (r.cat == kCatSimple && any && r.t != R_RESET && r.t != R_NEXT) k |= jgt::kKeySquare;
+        if (r.t == R_SLIDER && slider_advice(r.i)) k |= jgt::kKeyTriangle | jgt::kKeySquare;
+        if (r.t == R_NEXT) k |= jgt::kKeyTriangle;
+        if (r.t == R_ADVICE) { const jga::Advice* a = adv(r.i); k |= jgt::kKeyTriangle; if (a && a->slider >= 0) k |= jgt::kKeySquare; }
+        return k;
+    }
     bool reset_asked() const { return reset_ask_; }
     bool restart_due() const { return dirty_; }
     // the steps a profile would give, and its Still you (pure: lane 2's likeness on lane 3's compile)

@@ -507,7 +507,7 @@ inline const char* row_label(int id)
     case G_WINS: return "Wins - losses";
     case G_VS: return "Your record";
     case G_DELETE: return "Delete my recordings";
-    case G_LOST: return "Where you lost";
+    case G_LOST: return "Where you took damage";
     case G_GOTO: return "Their go-to punish";
     case G_DRILL: return "Practice this";
     case G_ONLINE: return "Also record online matches";
@@ -817,7 +817,7 @@ inline std::string drill_help(const Report& r, bool on)
 {
     const Drill d = drill_of(r);
     if (on) return "Drill: " + d.text + ". Practice rules. Select + Triangle brings the ghost close again. Start Ghost Match fights for real.";
-    if (!d.ok) return "Finish a ghost match first: the drill puts you where you lost.";
+    if (!d.ok) return "Finish a ghost match first: the drill puts you where you took the most damage.";
     return "Cross: practice " + d.text + ". Practice rules: no KO, health refills, no timer. The ghost keeps playing.";
 }
 

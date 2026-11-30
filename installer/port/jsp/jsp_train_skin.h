@@ -259,6 +259,7 @@ struct View {
     std::string rtitle; std::vector<Row> rows; int sel = 0, scroll = 0;
     std::string about;                                          // a category with no rows (one of the game's): its line
     std::string help;                                           // the help line of the selected row (focus 1)
+    int extra_keys = 0;                                         // CREATIVE CONTROL: a ghost row's extra buttons (1 Square, 2 Triangle, 4 Select): the Workshop's guide strip
     int comic = 0;                                              // STYLE A: the comic strips' colour (0 red: Training, 5 purple: Ghost)
     std::string gold;                                           // STYLE A: the screen title in the gold face ("" = the game's "Pause Menu" plate)
     std::string tags;                                           // STYLE A: the ghost's style tags (GT1), right of the panel header
@@ -280,7 +281,7 @@ struct View {
     {
         std::string k;
         for (const jpskin::Guide& g : guide) k += std::to_string(g.glyph) + ',' + std::to_string(g.glyph2) + g.s + '\x1f';
-        return k;
+        return k + std::to_string(extra_keys);
     }
 };
 
