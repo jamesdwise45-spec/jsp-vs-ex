@@ -113,6 +113,10 @@ inline double loader_bound_ms(double spent_ms)
     if (!(spent_ms < kLoaderTickBudgetMs)) return 0.0;
     return std::min(kLoaderWaitMs, kLoaderTickBudgetMs - spent_ms);
 }
+// FIX (test16 review C1): only a full-length wait (bound = kLoaderWaitMs) that ends busy is a timeout of the gate (jrg::LoaderGate::result, its off switch). A
+// wait the iteration budget cut short (say 0.1 s left) says nothing about the loader: not counted, else the barrier could switch itself off too soon. An idle
+// outcome always counts (it resets the run of timeouts).
+inline bool loader_outcome_counts(bool idle, double bound_ms) { return idle || bound_ms >= kLoaderWaitMs; }
 // FIX (test16 review, should-fix b): the wait stops at once when the session failed or the window is closing (nothing to keep in step any more).
 inline bool loader_wait_stop(bool session_failed, bool quitting) { return session_failed || quitting; }
 constexpr int kLoaderMissesOff = 3;               // timeouts in a row that turn the wait off for the rest of the match
