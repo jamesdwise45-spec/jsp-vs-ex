@@ -155,7 +155,8 @@ extern "C" const uint8_t* jsp_train_menu_pic(int kind, const char* text_utf8)
     if (g_tm_art.load(std::memory_order_acquire) < 2 || !text_utf8 || kind < 0 || kind > 3) return nullptr;
     const jptskin::Set* s = g_tm_set.load(std::memory_order_acquire);
     if (!s || !s->art || !s->art->font.ok()) return nullptr;
-    static std::mutex mu; static std::vector<std::pair<std::string, std::vector<uint8_t>>> made;
+    /* FIX (review): never destroyed (as PaintShared below): the main menu's pages may still ask for a picture while exit() runs */
+    static std::mutex& mu = *new std::mutex; static std::vector<std::pair<std::string, std::vector<uint8_t>>>& made = *new std::vector<std::pair<std::string, std::vector<uint8_t>>>;
     const std::string key = std::to_string(kind) + '\x1f' + text_utf8;
     std::lock_guard<std::mutex> lk(mu);
     for (const auto& m : made) if (m.first == key) return m.second.data();
@@ -178,7 +179,7 @@ extern "C" int jsp_train_keyline_blit(void)
     if (g_tm_art.load(std::memory_order_acquire) < 2) return 0;
     const jptskin::Set* s = g_tm_set.load(std::memory_order_acquire);
     if (!s || !jptskin::keys_ok(*s)) return 0;
-    static std::mutex mu; static jptskin::Pic pic; static bool made = false;
+    static std::mutex& mu = *new std::mutex; static jptskin::Pic& pic = *new jptskin::Pic; static bool made = false;   /* never destroyed (exit() under a blit) */
     std::lock_guard<std::mutex> lk(mu);
     if (!made) { pic = jptskin::paint_keyline(*s); made = true; }
     tm_blit(pic);
@@ -189,7 +190,7 @@ extern "C" int jsp_train_toast_blit(const char* text)
     if (g_tm_art.load(std::memory_order_acquire) < 2 || !text) return 0;
     const jptskin::Set* s = g_tm_set.load(std::memory_order_acquire);
     if (!s || !jptskin::fight_ok(*s)) return 0;
-    static std::mutex mu; static jptskin::Pic pic; static std::string key;
+    static std::mutex& mu = *new std::mutex; static jptskin::Pic& pic = *new jptskin::Pic; static std::string& key = *new std::string;   /* never destroyed (exit() under a blit) */
     std::lock_guard<std::mutex> lk(mu);
     if (key != text || pic.px.empty()) { pic = jptskin::paint_toast(*s, text); key = text; }
     tm_blit(pic);
@@ -200,7 +201,7 @@ extern "C" int jsp_train_readout_blit(const char* l1, const char* l2)
     if (g_tm_art.load(std::memory_order_acquire) < 2 || !l1 || !l2) return 0;
     const jptskin::Set* s = g_tm_set.load(std::memory_order_acquire);
     if (!s || !jptskin::fight_ok(*s)) return 0;
-    static std::mutex mu; static jptskin::Pic pic; static std::string key;
+    static std::mutex& mu = *new std::mutex; static jptskin::Pic& pic = *new jptskin::Pic; static std::string& key = *new std::string;   /* never destroyed (exit() under a blit) */
     const std::string k = std::string(l1) + '\n' + l2;
     std::lock_guard<std::mutex> lk(mu);
     if (key != k || pic.px.empty()) { pic = jptskin::paint_readout(*s, l1, l2); key = k; }
@@ -225,7 +226,7 @@ using jptskin::V_RESET_SAVED; using jptskin::V_GHOST0;
  * game's own row names come from it). Only called while tm_set() is non-null. */
 const std::vector<Cat>& cats()
 {
-    static std::vector<Cat> c;
+    static std::vector<Cat>& c = *new std::vector<Cat>;   /* never destroyed: the pad thread may still read it while exit() runs */
     static int built = -2;
     const int gen = jsp_ghost_menu_gen ? jsp_ghost_menu_gen() : -1;   /* GT0: built again when the ghost side changes */
     if (built == gen && !c.empty()) return c;
