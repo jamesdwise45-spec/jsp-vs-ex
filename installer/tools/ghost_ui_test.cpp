@@ -30,7 +30,7 @@ struct Fake : jgw::Host {
     const jga::Result& advice() override { return res; }
     void start_drill(const jgd::DrillSpec& d) override { drills++; last_drill = d; }
     void ask_restart(const char* why) override { restarts++; last_why = why ? why : ""; }
-    // Still you: a simple stand-in (4.5 points a step) so the floor paths are exact; the real likeness() runs in the synth-ghost block below
+    // Original play: a simple stand-in (4.5 points a step) so the floor paths are exact; the real likeness() runs in the synth-ghost block below
     static double fake_still(const jgp::Profile& p) { double s = 0; for (int i = 0; i < jgh::kSliders; i++) s += std::abs(int(p.step[i])); return std::max(0.0, 1.0 - 0.045 * s); }
     bool real_like = false;
     double still_if(const jgp::Profile& p) override { return real_like ? jgw::Host::still_if(p) : fake_still(p); }
@@ -164,7 +164,7 @@ int main(int argc, char** argv)
         m.press(kRight); CHECK(m.value(pr) == "My best: not yet" && m.visual(pr).dim && f.prof.preset == "like_me" && f.changed == 0);
         CHECK(m.help(pr).find("Not enough data yet") != std::string::npos || m.help(pr).find("not enough data") != std::string::npos);
         m.press(kRight); CHECK(m.value(pr) == "More aggressive" && f.prof.step[jgh::kAggr] == 2 && f.changed == 1 && m.toast_text().find("More aggressive") == 0);
-        CHECK(m.toast_text().find("Still you") != std::string::npos);
+        CHECK(m.toast_text().find("Original play") != std::string::npos);
         m.press(kRight); CHECK(m.value(pr) == "Defensive"); m.press(kRight); CHECK(m.value(pr) == "Combo heavy" && f.prof.step[jgh::kCmbLen] == 3);
         m.press(kRight); CHECK(m.value(pr) == "Like me" && f.prof.step[jgh::kCmbCont] == 0);
         m.press(kLeft); CHECK(m.value(pr) == "Combo heavy");
@@ -178,13 +178,13 @@ int main(int argc, char** argv)
         for (int i = 0; i < 5; i++) m.press(kRight);
         CHECK(f.prof.step[jgh::kAggr] == 3 && m.visual(ag).floor_hi && !m.visual(ag).floor_lo);   // the end
         go_row(m, cb); m.press(kRight); m.press(kRight); CHECK(f.prof.step[jgh::kCmbCont] == 2 && f.prof.step[jgh::kCmbLen] == 2);   // Combos moves both
-        go_row(m, df); m.press(kRight); CHECK(f.prof.step[jgh::kDef] == 1);   // 3 + 2 + 2 + 1 = 8 steps: Still you 64 %
+        go_row(m, df); m.press(kRight); CHECK(f.prof.step[jgh::kDef] == 1);   // 3 + 2 + 2 + 1 = 8 steps: Original play 64 %
         CHECK(m.visual(df).floor_hi);                                          // the next step would go under 60 %: the arrow is dimmed
         const int before = f.changed;
-        m.press(kRight); CHECK(f.prof.step[jgh::kDef] == 1 && f.changed == before && m.help(df).find("stop playing like you") != std::string::npos);
+        m.press(kRight); CHECK(f.prof.step[jgh::kDef] == 1 && f.changed == before && m.help(df).find("under 60%") != std::string::npos);
         CHECK(m.still_you() >= kFloor);
-        const int st = find_row(m, R_STILL); CHECK(m.visual(st).meter > 0.6 && m.visual(st).meter < 0.7 && m.value(st) == "64%" && m.kind(st) == kInfo);
-        m.press(kLeft); CHECK(f.prof.step[jgh::kDef] == 0 && m.help(df).find("stop playing") == std::string::npos);
+        const int st = find_row(m, R_STILL); CHECK(m.visual(st).meter > 0.6 && m.visual(st).meter < 0.7 && m.value(st) == "64%  min 60%" && m.kind(st) == kInfo);
+        m.press(kLeft); CHECK(f.prof.step[jgh::kDef] == 0 && m.help(df).find("under 60%") == std::string::npos);
         strings_ok(m, "simple, edited");
         // the preview situations
         const int pv = find_row(m, R_PREVIEW); go_row(m, pv);
@@ -254,7 +254,7 @@ int main(int argc, char** argv)
         m.press(kSquare); CHECK(m.screen() == kScrRows && f.prof.step[jgh::kCmbCont] == 2 && f.prof.step[jgh::kCmbLen] == 2 && f.drills == 0);   // Square: the ghost part
         m.press(kSquare); CHECK(f.drills == 0);
         go_row(m, sv[3]); f.prof = jgp::Profile(); m.press(kCross);
-        CHECK(f.prof.step[jgh::kDef] == 2 && f.prof.step[jgh::kCmbCont] == 2 && m.toast_text().find("Suggested: ") == 0 && m.toast_text().find("Still you") != std::string::npos);
+        CHECK(f.prof.step[jgh::kDef] == 2 && f.prof.step[jgh::kCmbCont] == 2 && m.toast_text().find("Suggested: ") == 0 && m.toast_text().find("Original play") != std::string::npos);
         // Reset to suggested from an edited state
         m.press(kL1); go_row(m, find_row(m, R_SLIDER, jgh::kAggr)); m.press(kLeft); m.press(kLeft);
         m.press(kSelect); m.press(kCross); CHECK(f.prof.step[jgh::kAggr] == 0 && f.prof.step[jgh::kDef] == 2 && f.prof.step[jgh::kCmbLen] == 2);
@@ -281,7 +281,7 @@ int main(int argc, char** argv)
         CHECK(jgt::adv_value(p, 1) == "Practice: combo follow-up" && jgt::adv_help(p, 1) == p.advice[1].headline);
         CHECK(jgt::adv_kind(p, 2) == jgt::kInfo && jgt::adv_value(p, 2) == "-");
         CHECK(jgt::row_keys(p, jgt::G_ADV1) == (jgt::kKeyTriangle | jgt::kKeySquare) && jgt::row_keys(p, jgt::G_ADV3) == 0 && jgt::row_keys(p, jgt::G_STYLE) == jgt::kKeySquare);
-        CHECK(jgt::style_value(p) == "Defensive" && jgt::style_help(p) == "Defensive. Still you 86%. Left / Right: preset. Square: use suggested.");
+        CHECK(jgt::style_value(p) == "Defensive" && jgt::style_help(p) == "Defensive. Original play 86%. Left / Right: preset. Square: use suggested.");
         jgt::Panel e; e.waiting = { jga::Waiting{ "cont", 9, 15, 2, "Not enough data yet for combos: 9 of 15 hits seen. About 2 more matches." } };
         CHECK(jgt::adv_value(e, 0) == "9 of 15 seen" && jgt::adv_help(e, 0).find("Not enough data yet") == 0 && jgt::adv_kind(e, 0) == jgt::kInfo);
         jgt::Panel z; CHECK(jgt::adv_value(z, 0) == "Not enough data yet" && jgt::adv_help(z, 0).size() <= 90 && jgt::style_value(z) == "Like me");
@@ -312,14 +312,14 @@ int main(int argc, char** argv)
         Fake f; f.setup = true; f.res.my_best_ok = true; f.res.my_best_steps[jgh::kAggr] = 1; f.res.my_best_steps[jgh::kDef] = 2; f.res.my_best_steps[jgh::kVar] = 3;
         Model m(&f); m.open();
         m.press(kRight); CHECK(f.prof.preset == "my_best" && f.prof.step[jgh::kDef] == 2 && f.prof.step[jgh::kVar] == 0 && !m.visual(m.sel_row()).dim);
-        CHECK(m.help(m.sel_row()).find("My best:") == 0 && m.help(m.sel_row()).find("Still you") != std::string::npos);
+        CHECK(m.help(m.sel_row()).find("My best:") == 0 && m.help(m.sel_row()).find("Original play") != std::string::npos);
         f.have_stats = true;
         for (int i = 0; i < 5; i++) { m.press(kRight); const std::string h = m.help(m.sel_row()); CHECK(!h.empty() && h.size() <= 90 && ascii(h)); }
         strings_ok(m, "my best");
         // a preset that would go under the floor is refused
         f.res.my_best_steps[jgh::kAggr] = 3; f.res.my_best_steps[jgh::kDef] = 3; f.res.my_best_steps[jgh::kCmbCont] = 3; f.res.my_best_steps[jgh::kRisk] = 3;
         while (m.value(m.sel_row()) != "Like me") m.press(kRight);
-        m.press(kRight); CHECK(f.prof.preset == "like_me" && m.toast_text().find("would stop playing like you") != std::string::npos);
+        m.press(kRight); CHECK(f.prof.preset == "like_me" && m.toast_text().find("That would take Original play under 60%.") != std::string::npos);
     }
     // ---- strings at their longest: long advice words are cut to the limits ----
     {
@@ -349,16 +349,16 @@ int main(int argc, char** argv)
         CHECK(m.card().big_a == "12%" && m.card().size_b == "88 of 284");   // the play numbers stay
         m.press(kSquare); CHECK(clean(m.toast_text()));
     }
-    // ---- the builder's synthetic ghost (ghost_build.py synth): the real Still you and the shared-weight preview (lane 2) ----
+    // ---- the builder's synthetic ghost (ghost_build.py synth): the real Original play and the shared-weight preview (lane 2) ----
     if (argc > 1) {
         std::vector<uint8_t> bytes; std::string why; Fake f; f.setup = true; f.real_like = true;
         CHECK(read_file(argv[1], &bytes) && jgh::load(bytes.data(), bytes.size(), &f.g, &why));
         Model m(&f); m.open();
-        CHECK(m.still_you() > 0.999 && m.value(find_row(m, R_STILL)) == "100%");   // Like me: all of it is you
+        CHECK(m.still_you() > 0.999 && m.value(find_row(m, R_STILL)) == "100%  min 60%");   // Like me: all of it is you
         m.press(kRight); m.press(kRight);                                             // More aggressive
         const double agg = f.still_if(f.prof);
         CHECK(f.prof.preset == "more_aggressive" && agg <= 1.0 && agg >= kFloor);
-        std::printf("  synth ghost: More aggressive keeps Still you %s\n", jgt::pct_word(agg).c_str());
+        std::printf("  synth ghost: More aggressive keeps Original play %s\n", jgt::pct_word(agg).c_str());
         // the preview from lane 2's weights: no tune = the table's own most-used reply first; Defence +3 never lowers a guard share while
         // the player attacks
         const int lv0 = jgh::finest_level(f.g); int keys = 0, same = 0, guard_up = 0, guard_keys = 0;
@@ -390,6 +390,36 @@ int main(int argc, char** argv)
         for (int st = 1; st <= 4 && m.setup_step(); st++) { const Model::Setup s = m.setup(); CHECK(!later(s.body) && !later(s.body2) && !later(s.title)); m.press(kCross); if (st == 4) break; }
         Fake g; g.setup = true; Model n(&g); n.open();
         for (int r = 0; r < n.rows(); r++) if (n.row_type(r) != R_NEXT) CHECK(!later(n.label(r)) && !later(n.value(r)) && !later(n.help(r)));
+    }
+    // the meter is "Original play" (owner 2026-11-30): no visible word says "Still you" (setup, rows, help, toasts, cards, panel help),
+    // and every toast that reports the meter shows it whole
+    {
+        auto old = [](const std::string& t) { return t.find("Still you") == std::string::npos && t.find("still you") == std::string::npos && t.find("stop playing like you") == std::string::npos; };
+        auto whole = [](const std::string& t) { const size_t at = t.find("Original play "); return at == std::string::npos || t.find('%', at) != std::string::npos || t.find("under 60%") != std::string::npos; };
+        Fake f; f.res.my_best_ok = false; Model m(&f); m.open();
+        for (int st = 1; st <= 4 && m.setup_step(); st++) {
+            const Model::Setup s = m.setup(); CHECK(old(s.title) && old(s.body) && old(s.body2) && old(s.take) && old(s.change) && old(s.back));
+            m.press(kCross); CHECK(old(m.toast_text()) && whole(m.toast_text()));
+        }
+        Fake g; g.setup = true; Model w(&g); w.open(); Model& mm = w;
+        int seen = 0, toasts = 0;
+        for (int c = 0; c < mm.cats(); c++) {
+            for (int r = 0; r < mm.rows(); r++) {
+                CHECK(old(mm.label(r)) && old(mm.value(r)) && old(mm.help(r)) && mm.help(r).size() <= size_t(jgt::kTipMax));
+                if (mm.row_type(r) == R_STILL) { CHECK(mm.label(r) == "Original play" && mm.value(r).find("min 60%") != std::string::npos); seen++; }
+                for (Key k : {kRight, kRight, kRight, kRight, kLeft, kSquare, kCross}) {
+                    if (mm.screen() != kScrRows) mm.press(kCircle); if (!mm.is_open()) mm.open();
+                    go_row(mm, r); const auto before = mm.toast_serial(); mm.press(k);
+                    if (mm.toast_serial() != before) { toasts++; CHECK(old(mm.toast_text()) && whole(mm.toast_text()) && mm.toast_text().size() <= size_t(jgt::kTipMax)); }
+                    CHECK(old(mm.help(mm.sel_row())));
+                    if (mm.screen() == kScrWhy) { const Model::Card& cd = mm.card(); CHECK(old(cd.title) && old(cd.from) && old(cd.label_a) && old(cd.label_b) && old(cd.act1) && old(cd.act2)); for (const std::string& l : cd.lines) CHECK(old(l)); mm.press(kCircle); }
+                }
+            }
+            mm.press(kR1);
+        }
+        CHECK(seen == mm.cats() && toasts > 0);   // the rows list spans both categories: the meter row once per pass
+        jgt::Panel p; p.preset = "defensive"; p.like.still_you = 0.86; CHECK(old(jgt::style_help(p)) && jgt::style_help(p).find("Original play 86%") != std::string::npos);
+        std::printf("  Original play: no \"Still you\" in %d categories' rows, help, cards or %d toasts\n", m.cats(), toasts);
     }
     std::printf("ghost_ui_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
