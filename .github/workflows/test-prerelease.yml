@@ -109,11 +109,12 @@ jobs:
           - The HD pack is attached below as numbered volume files (jsphd-<version>.pak.000, .001, ...), each with a .sha256 file.
           - To install:
             1. Download every volume.
-            2. Optional: check each one with \`certutil -hashfile <file> SHA256\` against its .sha256 file.
+            2. Optional: check each one with \`certutil -hashfile <file> SHA256\` against its .sha256 file. Don't rename the volumes or join them into one file.
             3. Put all the volumes in the \`hdtex\` folder inside your install folder (by default C:\Program Files\JSP Fan Revival; make the folder if it is not there). Windows will ask for permission.
           - The pack only unlocks with your own US disc (BLUS31519). With any other disc the game uses the original textures.
           - HD textures switch on once the pack is in the folder. You can untick "HD textures" in the launcher.
           - The launcher's Graphics tab shows the pack status.
+          - Uninstalling the port leaves the \`hdtex\` folder in place: delete it by hand if you want the space back.
           - Some menu screens (Gallery, J-Adventure, Shop, Customize) still use the original textures in this pack.
 
           ### If something breaks
