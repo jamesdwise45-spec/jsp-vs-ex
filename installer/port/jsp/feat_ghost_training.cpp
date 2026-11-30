@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <map>
@@ -105,6 +106,28 @@ uint32_t time_ea()
 std::atomic<uint32_t> g_rule{0};   // the fight's time rule object (class 0x00879730), seen through its update's indirect call (jsp_gt_icall)
 jgt::TimerFix g_tfix;
 int g_end_state = -1;              // the round result seen last in this ghost match (jsp_fight_end_state)
+// TEST ONLY (in-game proof of a KO end in a reasonable time): JSP_GT_TEST_LOWHP=<per mille> holds every fighter's health at most that share
+// of its maximum during a ghost match, so a hit KOs. Off (0) unless the variable is set; never written by any menu.
+int test_lowhp() { static const int v = [] { const char* e = std::getenv("JSP_GT_TEST_LOWHP"); const int k = e ? std::atoi(e) : 0; return k > 0 && k < 1000 ? k : 0; }(); return v; }
+uint32_t g_health[8]; std::atomic<int> g_nhealth{0};
+// TEST ONLY (smoke runs of many fights): JSP_GT_TEST_TIME=<s> gives a ghost match that limit instead of the game's 300 s
+int test_time() { static const int v = [] { const char* e = std::getenv("JSP_GT_TEST_TIME"); const int k = e ? std::atoi(e) : 0; return k >= 10 && k <= 999 ? k : jgt::kStandardTime; }(); return v; }
+void test_lowhp_step(bool on)
+{
+    const int pm = test_lowhp();
+    if (!pm) return;
+    if (!on) return;
+    static unsigned said = 0;
+    const int n = g_nhealth.load();
+    for (int i = 0; i < n && i < 8; i++) {
+        const uint32_t h = g_health[i];
+        if (!plausible(h) || vm_read32(h) != 0x00875198u) continue;
+        const int32_t hp = (int32_t)vm_read32(h + 0x90), mx = (int32_t)vm_read32(h + 0x98);
+        if (mx <= 0 || mx > 100000) continue;
+        const int32_t cap = mx * pm / 1000 < 1 ? 1 : mx * pm / 1000;
+        if (hp > cap) { vm_write32(h + 0x90, (uint32_t)cap); if (said++ < 12) { std::printf("[ghostgt] TEST JSP_GT_TEST_LOWHP: health %08X %d -> %d (of %d)\n", h, hp, cap, mx); std::fflush(stdout); } }
+    }
+}
 void timer_step(bool fight, int want)
 {
     const uint32_t r = g_rule.load();
@@ -394,6 +417,15 @@ jgt::Think think_now(jgh::Stats* st)
 // GT1: every indirect call of the game in Training (jsp_game.cpp training_icall): the fight's time rule object is its update's r3
 extern "C" void jsp_gt_icall(uint32_t target, const uint64_t* gpr)
 {
+    if (target == 0x00085CECu && test_lowhp()) {   // TEST ONLY (JSP_GT_TEST_LOWHP): the fighters' health objects (class 0x00875198)
+        const uint32_t o = (uint32_t)gpr[3];
+        if (plausible(o) && vm_read32(o) == 0x00875198u) {
+            const int n = g_nhealth.load();
+            bool have = false; for (int i = 0; i < n && i < 8; i++) if (g_health[i] == o) have = true;
+            if (!have) { const int k = n < 8 ? n : 0; g_health[k] = o; g_nhealth.store(k + 1); }   // full: start the list again (a restart's new objects)
+        }
+        return;
+    }
     if (target != jgt::kRuleUpdate) return;
     const uint32_t o = (uint32_t)gpr[3];
     if (o != g_rule.load(std::memory_order_relaxed) && plausible(o) && vm_read32(o) == jgt::kRuleVt) g_rule.store(o);
@@ -478,7 +510,9 @@ extern "C" void jsp_gt_tick(void)
     } else if (g_rules.active()) { state_set(g_rules.leave()); say("practice settings put back"); }
     if (!g_flow.live() && !g_flow.armed() && !g_flow.pending()) restore_time("ghost mode is off");
     // GT1: the fight's own timer: 300 s in a ghost match, Unlimited again in practice (only a timer this file changed is put back)
-    timer_step(fight, g_flow.live() ? jgt::kStandardTime : 0);
+    timer_step(fight, g_flow.live() ? test_time() : 0);
+    test_lowhp_step(g_flow.live() && fight && !paused && jsp_ghost_gt_live());
+    if (!fight) g_nhealth = 0;
     // the match's end: the local win / loss count (no J-Points or records)
     const bool live = jsp_ghost_gt_live() != 0;
     if (!g_was_live && live) { g_end_state = -1; g_log.reset(); }
