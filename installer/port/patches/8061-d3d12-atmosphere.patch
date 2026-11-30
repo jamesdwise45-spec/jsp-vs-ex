@@ -1,0 +1,756 @@
+Patch 8061 (after 8001-8006): atmosphere after the 3D scene, before the HUD (all off by default).
+
+Scene hook: right after the title's full-screen copy of the scene into its HUD target (the draw 2511's AA follows,
+found by the same -1..1 box test), the title port's hook g_rsx_atmos_mode(rt_off) is asked (J-Stars: fights only).
+A yes sets ATMOS_REQ (0x100) in the record's aa_after (aa_pass masks it out), and the replay runs atmos_pass() once
+a frame after the AA, then rebinds the game's root signature, heaps and samplers as after ds_convert. The scene's
+depth is the depth surface last drawn with the copied texture as colour target. New file rsx_d3d12_atmos.inc
+(included after aa_pass) holds everything else; see its header for every key.
+- ATMOS_LOG=1: the hook alone (logs the target, the scene depth and the sun); =2 a debug view (depth grey, sun red).
+- ATMOS_HAZE=1: distance + height haze, colour from the scene's far pixels (1x1 average, smoothed).
+- ATMOS_RAYS=1: half-size radial blur of bright sky toward the sun. The sun comes from the shadow light matrix of
+  the shadow receivers' vertex constants (orthographic block, z row = light forward, taken to the camera's clip
+  space as a direction), accepted only when two receivers agree; ATMOS_SUN="u,v" by hand.
+- ATMOS_DUST=1 (dust) / 2 (embers): our own instanced particles, host clock only, faded behind the scene depth.
+- ATMOS_SKY=1: far-plane pixels get ATMOS_SKY_FILE / TEX_HD_DIR\atmos\sky.tga, or a marked PLACEHOLDER.
+GPU_TIME=1 shows the passes as rt:A7A05000. Estimate ~0.55 ms all on at 2560x1440 on an RTX 3050-class GPU.
+
+Display-only: reads the host rsx_state copy and our own D3D12 objects; no vm_* call, no guest write, no readback.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index d145e33..f19723b 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -184,6 +184,9 @@ typedef struct {
+ } D3D12DrawRecord;
+ /* An indexed run (upload_tris_vp_ix) may take the next batch; cleared with the records. */
+ static int s_ix_run_valid;
++/* 8061: atmosphere scene hook (rsx_d3d12_atmos.inc, included after aa_pass) */
++static void atmos_note_draw(const D3D12DrawRecord* dr, const rsx_state* st, int vs_idx);
++static void atmos_note_copy(const D3D12DrawRecord* dr, const float box[4]);
+ 
+ /* Offscreen render target (render-to-texture). Persistent across frames --
+  * pass N's output is sampled by pass N+1 and possibly by later frames. */
+@@ -6524,6 +6527,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+                         dr->vertex_count >= 3 && dr->vertex_count <= 4096 && !dr->indexed && !dr->vpull;
+       const int ui_log = ui_dbg && dr && (dr->rt_off & 0x0FFFFFFFu) == ui_dbg && ui_dbg_n < 900000;
+       if (dr) ((D3D12DrawRecord*)dr)->aa_after = 0;   /* 2511 */
++      atmos_note_draw(dr, st, vs_idx);   /* 8061: scene depth per target; 8062: sun from the shadow receivers */
+       if (ui_log && !ui_ok) {
+           ui_dbg_n++;
+           fprintf(stderr, "[UIDBG] f=%llu SKIP vs=%d pk=%d is_vp=%d n=%u ix=%d vpull=%d fp=0x%08X%c",
+@@ -6566,6 +6570,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+             if (g_rsx_aa_mode && box[0] > -1.001f && box[0] < -0.999f && box[1] > -1.001f && box[1] < -0.999f &&
+                 box[2] > 0.999f && box[2] < 1.001f && box[3] > 0.999f && box[3] < 1.001f)
+                 ((D3D12DrawRecord*)dr)->aa_after = g_rsx_aa_mode(dr->rt_off); }
++          if (dr) atmos_note_copy(dr, box);   /* 8061: the scene copy: the atmosphere passes follow it (ATMOS_REQ) */
+           const float sc = box[0] < 1e8f ? g_rsx_ui_scale(dr->rt_off, box, &ax, &ay) : 1.0f;
+           if (ui_log) { ui_dbg_n++;
+               fprintf(stderr, "[UIDBG] f=%llu vs=%d pk=%d n=%u box=%.3f,%.3f..%.3f,%.3f sc=%.2f fp=0x%08X%c",
+@@ -7734,6 +7739,8 @@ static int aa_pass(int rt, int mode, D3D12_GPU_DESCRIPTOR_HANDLE gh_base)
+     return 1;
+ }
+ 
++#include "rsx_d3d12_atmos.inc"   /* 8061 / 8062: atmosphere passes after the scene copy, before the HUD */
++
+ /* Set by the present entry point: 1 = this batch ends with a swapchain
+  * Present, 0 = execute the recorded draws only. An OFFSCREEN-only batch (a
+  * render-to-texture pass) must still run -- it is what fills the texture a
+@@ -10649,6 +10656,20 @@ static void render_frame_submit(const RfFrame* f)
+                           for (int _u = 0; _u < 16; _u++) samp_bound[_u] = -1;
+                       }
+                   } }
++                { static u64 s_at_frame = (u64)-1;   /* 8061: atmosphere after the scene copy (and its AA), once a frame */
++                  if ((dr->aa_after & ATMOS_REQ) && cur_rt >= 0 && s_at_frame != s_d3d.frame_count) {
++                      s_at_frame = s_d3d.frame_count;
++                      gput_mark(0xA7A05000u);   /* GPU_TIME=1: the atmosphere passes show as rt:A7A05000 */
++                      const int ran = atmos_pass(cur_rt);
++                      gput_mark(dr->rt_off ? dr->rt_off : 2u);
++                      if (ran) {   /* as after ds_convert: the game's root signature, heaps and samplers again */
++                          s_d3d.cmd_list->lpVtbl->SetGraphicsRootSignature(s_d3d.cmd_list, s_d3d.vp_root_sig);
++                          { ID3D12DescriptorHeap* hp2[] = { s_d3d.srv_heap, s_d3d.samp_heap };
++                            s_d3d.cmd_list->lpVtbl->SetDescriptorHeaps(s_d3d.cmd_list, s_d3d.samp_heap ? 2 : 1, hp2); }
++                          force_rebind = 1;
++                          for (int _u = 0; _u < 16; _u++) samp_bound[_u] = -1;
++                      }
++                  } }
+                 /* VP_SUBMIT=<N>: prove the VP pass actually reaches the GPU.
+                  * "records exist" and "draws were submitted" are different
+                  * claims, and every blank-output investigation conflates them. */
+diff --git a/libs/video/rsx_d3d12_atmos.inc b/libs/video/rsx_d3d12_atmos.inc
+new file mode 100644
+index 0000000..9505bd3
+--- /dev/null
++++ b/libs/video/rsx_d3d12_atmos.inc
+@@ -0,0 +1,671 @@
++/* rsx_d3d12_atmos.inc: atmosphere passes (toolkit 8061 scene hook, 8062 haze / god rays / ambient dust / sky hook).
++ * Included once by rsx_d3d12_backend.c, after aa_pass(). Every option is off by default.
++ *
++ * Where it runs: right after the title's full-screen copy of the 3D scene into its HUD target (the same draw 2511's
++ * edge smoothing follows), so the 3D scene is finished and the HUD is not drawn yet. The title port's hook
++ * g_rsx_atmos_mode(rt_off) says yes for that copy (J-Stars: fights only, like AA_MODE).
++ *
++ * Display-only: this file reads the host copy of the RSX state (rsx_state: vertex constants, ucode) and our own
++ * D3D12 objects. It never calls vm_*, never writes guest memory, never writes rsx_state, and nothing it draws is
++ * read back by the guest (the D3D12 backend has no render-target readback into guest memory unless LUM_READBACK=1,
++ * which stays off). Animation time comes from the host clock (QueryPerformanceCounter), never from game state.
++ *
++ * Settings (environment or the settings file; read once at the first scene copy):
++ *   ATMOS_LOG=1       the hook alone: logs where it fires (scene target, scene depth, sun); =2 also a debug view
++ *                     (scene depth as grey, the sun as a red dot) instead of the scene. Diagnostic.
++ *   ATMOS_HAZE=1      depth haze: distance + height fog, its colour taken from the scene's far pixels.
++ *                     ATMOS_HAZE_START (40), _DENSITY (0.0015), _MAX (0.55), _HEIGHT (0.004: height falloff),
++ *                     _FOV (50, vertical degrees, for the height estimate), _RGB ("0.78,0.80,0.86": fallback colour),
++ *                     _SCENE (0.8: share of the scene colour in the haze colour). Distances are in near-plane units
++ *                     (d = 1 / (1 - z) for a far plane well beyond the scene, as 8021 uses).
++ *   ATMOS_RAYS=1      god rays: a half-size radial blur of bright sky pixels toward the sun. The sun's screen position
++ *                     comes from the shadow light matrix (below); ATMOS_SUN="u,v" sets it by hand.
++ *                     ATMOS_RAYS_STRENGTH (0.35), _DECAY (0.95), _THRESHOLD (0.6), _TAPS (24, 8..48), _LEN (0.85).
++ *   ATMOS_DUST=1      ambient particles drawn by us: =1 dust motes, =2 embers. ATMOS_DUST_N (160, max 1024),
++ *                     ATMOS_DUST_SIZE (1.0), ATMOS_DUST_ALPHA (0.6).
++ *   ATMOS_SKY=1       sky replacement hook for the texture pack: pixels at the far plane (depth >= ATMOS_SKY_DEPTH,
++ *                     0.99999) get ATMOS_SKY_FILE (an uncompressed 24/32-bit .tga; default %TEX_HD_DIR%\atmos\sky.tga),
++ *                     or a marked PLACEHOLDER (magenta/black stripes) when there is none. ATMOS_SKY_MIX (1.0),
++ *                     ATMOS_SKY_SCALE (0.6), ATMOS_SKY_DRIFT (0.004 per second).
++ *   ATMOS_DEPTH_FLIPY=1  the scene depth is upside down relative to the copy (check with ATMOS_LOG=2 first).
++ *
++ * Sun from the shadow light matrix (record time, CPU, read-only): a draw that samples a shadow map (a depth surface
++ * the backend saw sampled through a comparison, OffDS.shadow) reads two object-to-clip matrices from its vertex
++ * constants: the shadow one (orthographic: its w row is 0,0,0,1) and the camera one. The shadow matrix's z row is
++ * the light's forward direction in the object's space; the camera matrix takes that direction (w = 0) to the
++ * sun's clip position, a point at infinity, so the object's own transform cancels out. A frame's sun is accepted
++ * only when two or more receiver draws agree within 0.03 of the screen, then smoothed. If none agree for 60 frames
++ * the rays fade out (or use ATMOS_SUN).
++ *
++ * GPU cost (estimate, RTX 3050-class laptop, render 2560x1440 = RES_SCALE 2): average 64 taps on 1 pixel ~0;
++ * rays 1280x720 x 24 taps of colour + depth ~0.20 ms; composite 2560x1440 depth + ray + blend ~0.30 ms; dust 160
++ * quads ~0.02 ms; total ~0.55 ms with all on (budget 0.8). The ray buffer is capped at 1280x720 at any RES_SCALE.
++ * Measure with GPU_TIME=1: the passes are the "rt:A7A05000" line. */
++
++int (*g_rsx_atmos_mode)(u32 rt_off) = 0;   /* 8061: set by the title port (jsp_game.cpp atmos_mode) */
++
++#define ATMOS_REQ      0x100   /* rides in aa_after: aa_pass masks it out (mode & 15, mode & 16) */
++#define ATMOS_SRV_BASE 160     /* heap slots 160..164: between the AA windows (96..143) and the per-draw windows (256+) */
++#define ATMOS_SRV_N    5
++#define ATMOS_RAY_MAXW 1280u
++#define ATMOS_RAY_MAXH 720u
++
++typedef struct {
++    int init, hook, log, haze, rays, dust, sky, flipy;
++    float haze_start, haze_density, haze_max, haze_height, haze_tanfov, haze_rgb[3], haze_scene;
++    float rays_strength, rays_decay, rays_threshold, rays_len; int rays_taps;
++    int dust_n; float dust_size, dust_alpha;
++    float sky_depth, sky_mix, sky_scale, sky_drift;
++    int sun_manual; float sun_uv[2];
++} AtmosCfg;
++static AtmosCfg s_at;
++
++static float atmos_envf(const char* n, float d, float lo, float hi)
++{
++    const char* e = getenv(n);
++    float v = (e && *e) ? (float)atof(e) : d;
++    if (v < lo) v = lo;
++    if (v > hi) v = hi;
++    return v;
++}
++static int atmos_envi(const char* n) { const char* e = getenv(n); return (e && *e) ? atoi(e) : 0; }
++
++static void atmos_cfg(void)
++{
++    if (s_at.init) return;
++    s_at.init = 1;
++    s_at.log = atmos_envi("ATMOS_LOG");
++    s_at.haze = atmos_envi("ATMOS_HAZE") > 0;
++    s_at.rays = atmos_envi("ATMOS_RAYS") > 0;
++    s_at.dust = atmos_envi("ATMOS_DUST"); if (s_at.dust < 0 || s_at.dust > 2) s_at.dust = 1;
++    s_at.sky = atmos_envi("ATMOS_SKY") > 0;
++    s_at.flipy = atmos_envi("ATMOS_DEPTH_FLIPY") > 0;
++    s_at.hook = s_at.log || s_at.haze || s_at.rays || s_at.dust || s_at.sky;
++    s_at.haze_start = atmos_envf("ATMOS_HAZE_START", 40.0f, 0.0f, 1e6f);
++    s_at.haze_density = atmos_envf("ATMOS_HAZE_DENSITY", 0.0015f, 0.0f, 10.0f);
++    s_at.haze_max = atmos_envf("ATMOS_HAZE_MAX", 0.55f, 0.0f, 1.0f);
++    s_at.haze_height = atmos_envf("ATMOS_HAZE_HEIGHT", 0.004f, 0.0f, 10.0f);
++    s_at.haze_tanfov = tanf(atmos_envf("ATMOS_HAZE_FOV", 50.0f, 10.0f, 120.0f) * 0.5f * 3.14159265f / 180.0f);
++    s_at.haze_rgb[0] = 0.78f; s_at.haze_rgb[1] = 0.80f; s_at.haze_rgb[2] = 0.86f;
++    { const char* e = getenv("ATMOS_HAZE_RGB"); float r, g, b;
++      if (e && sscanf(e, "%f,%f,%f", &r, &g, &b) == 3) { s_at.haze_rgb[0] = r; s_at.haze_rgb[1] = g; s_at.haze_rgb[2] = b; } }
++    s_at.haze_scene = atmos_envf("ATMOS_HAZE_SCENE", 0.8f, 0.0f, 1.0f);
++    s_at.rays_strength = atmos_envf("ATMOS_RAYS_STRENGTH", 0.35f, 0.0f, 4.0f);
++    s_at.rays_decay = atmos_envf("ATMOS_RAYS_DECAY", 0.95f, 0.5f, 1.0f);
++    s_at.rays_threshold = atmos_envf("ATMOS_RAYS_THRESHOLD", 0.6f, 0.0f, 1.0f);
++    s_at.rays_len = atmos_envf("ATMOS_RAYS_LEN", 0.85f, 0.1f, 1.0f);
++    s_at.rays_taps = (int)atmos_envf("ATMOS_RAYS_TAPS", 24.0f, 8.0f, 48.0f);
++    s_at.dust_n = (int)atmos_envf("ATMOS_DUST_N", 160.0f, 1.0f, 1024.0f);
++    s_at.dust_size = atmos_envf("ATMOS_DUST_SIZE", 1.0f, 0.1f, 8.0f);
++    s_at.dust_alpha = atmos_envf("ATMOS_DUST_ALPHA", 0.6f, 0.0f, 2.0f);
++    s_at.sky_depth = atmos_envf("ATMOS_SKY_DEPTH", 0.99999f, 0.9f, 1.0f);
++    s_at.sky_mix = atmos_envf("ATMOS_SKY_MIX", 1.0f, 0.0f, 1.0f);
++    s_at.sky_scale = atmos_envf("ATMOS_SKY_SCALE", 0.6f, 0.05f, 4.0f);
++    s_at.sky_drift = atmos_envf("ATMOS_SKY_DRIFT", 0.004f, -1.0f, 1.0f);
++    { const char* e = getenv("ATMOS_SUN"); float u, v;
++      if (e && sscanf(e, "%f,%f", &u, &v) == 2) { s_at.sun_manual = 1; s_at.sun_uv[0] = u; s_at.sun_uv[1] = v; } }
++    if (s_at.hook)
++        fprintf(stderr, "[ATMOS] on: log %d haze %d rays %d dust %d sky %d (8061/8062, display-only)%c",
++                s_at.log, s_at.haze, s_at.rays, s_at.dust, s_at.sky, 10);
++}
++
++/* ---- record side (the thread that records draws; reads rsx_state only) ---- */
++
++/* the depth surface each colour target was last drawn with: the scene copy's source texture names the scene */
++static struct { u32 rt, z; } s_at_zmap[16];
++static int s_at_zmap_n;
++static volatile u32 s_at_scene_z;   /* zeta offset of the scene that was copied (stable frame to frame) */
++static volatile u32 s_at_scene_rt;
++
++/* sun: candidates of the frame being recorded, the accepted (smoothed) value, read by the replay */
++static float s_at_cand[16][3];      /* u, v, in front (1) or behind (0) */
++static int s_at_ncand;
++static volatile float s_at_sun_u = 0.5f, s_at_sun_v = 0.2f, s_at_sun_vis = 0.0f;
++static int s_at_sun_miss = 1000;
++
++typedef struct { u32 h; int n; u16 r[40]; } AtmosVc;   /* the constant registers a vertex program reads */
++static AtmosVc s_at_vc[64];
++static int s_at_nvc;
++
++static const AtmosVc* atmos_vc(const rsx_state* st, int vs_idx)
++{
++    const u32 vh = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? s_d3d.vp_vs[vs_idx].hash : 0;
++    if (!vh) return NULL;
++    for (int i = 0; i < s_at_nvc; i++) if (s_at_vc[i].h == vh) return &s_at_vc[i];
++    if (s_at_nvc >= 64) return NULL;
++    extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
++    static char hl[262144];
++    u32 vs0 = st->transform_program_start * 16u; if (vs0 >= st->vp_ucode_bytes) vs0 = 0;
++    AtmosVc* v = &s_at_vc[s_at_nvc++];
++    v->h = vh; v->n = 0;
++    if (rsx_vp_decompile(st->vp_ucode + vs0, st->vp_ucode_bytes - vs0, hl, sizeof hl) <= 0) return v;
++    for (const char* q = strstr(hl, "vp_c["); q && v->n < 40; q = strstr(q + 1, "vp_c[")) {
++        if (q[5] < '0' || q[5] > '9') continue;   /* address-register reads (vp_c[(k + a0.x)...]) are not matrices */
++        const int r = atoi(q + 5); int dup = 0;
++        for (int k = 0; k < v->n; k++) if (v->r[k] == r) dup = 1;
++        if (!dup && r >= 0 && r + 3 < RSX_MAX_VERTEX_CONSTANTS) v->r[v->n++] = (u16)r;
++    }
++    for (int a = 1; a < v->n; a++) for (int b = a; b > 0 && v->r[b - 1] > v->r[b]; b--) { u16 t = v->r[b]; v->r[b] = v->r[b - 1]; v->r[b - 1] = t; }
++    return v;
++}
++
++static int atmos_has(const AtmosVc* v, int r) { for (int k = 0; k < v->n; k++) if (v->r[k] == r) return 1; return 0; }
++static int atmos_near(float a, float b) { return fabsf(a - b) < 1e-4f; }
++
++/* One shadow receiver: find the orthographic (shadow) and the perspective (camera) matrix among the registers it
++ * reads, in row form (clip.i = dot(c[k + i], p)) or column form (clip = sum c[k + i] * p.i). */
++static void atmos_sun_note(const D3D12DrawRecord* dr, const rsx_state* st, int vs_idx)
++{
++    int recv = 0;
++    for (int u = 0; u < 16 && !recv; u++)
++        if (dr->tex[u].set) { const int ds = off_ds_find(dr->tex[u].raw); if (ds >= 0 && s_d3d.off_ds[ds].shadow) recv = 1; }
++    if (!recv || dr->no_color || s_at_ncand >= 16) return;
++    const AtmosVc* v = atmos_vc(st, vs_idx);
++    if (!v) return;
++    const float (*c)[4] = (const float (*)[4])st->vertex_constants;
++    for (int form = 0; form < 2; form++) {
++        int sk = -1, ck = -1;
++        for (int pass = 0; pass < 2; pass++)   /* pass 0: the shadow (orthographic) block, pass 1: a camera block apart from it */
++            for (int i = 0; i < v->n; i++) {
++                const int k = v->r[i];
++                if (!atmos_has(v, k + 1) || !atmos_has(v, k + 2) || !atmos_has(v, k + 3)) continue;
++                int ortho;
++                if (form == 0) ortho = atmos_near(c[k + 3][0], 0) && atmos_near(c[k + 3][1], 0) && atmos_near(c[k + 3][2], 0) && atmos_near(c[k + 3][3], 1);
++                else ortho = atmos_near(c[k][3], 0) && atmos_near(c[k + 1][3], 0) && atmos_near(c[k + 2][3], 0) && atmos_near(c[k + 3][3], 1);
++                if (pass == 0) { if (ortho && sk < 0) sk = k; continue; }
++                if (sk < 0 || ck >= 0 || ortho || (k < sk + 4 && sk < k + 4)) continue;
++                const float wx = form == 0 ? c[k + 3][0] : c[k][3], wy = form == 0 ? c[k + 3][1] : c[k + 1][3], wz = form == 0 ? c[k + 3][2] : c[k + 2][3];
++                if (wx * wx + wy * wy + wz * wz > 1e-6f) ck = k;
++            }
++        if (sk < 0 || ck < 0) continue;
++        float L[3];
++        for (int j = 0; j < 3; j++) L[j] = form == 0 ? c[sk + 2][j] : c[sk + j][2];
++        const float ln = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
++        if (ln < 1e-8f) continue;
++        const float d[3] = { -L[0] / ln, -L[1] / ln, -L[2] / ln };   /* toward the sun: against the depth gradient */
++        float cl[4];
++        for (int i = 0; i < 4; i++)
++            cl[i] = form == 0 ? c[ck + i][0] * d[0] + c[ck + i][1] * d[1] + c[ck + i][2] * d[2]
++                              : c[ck][i] * d[0] + c[ck + 1][i] * d[1] + c[ck + 2][i] * d[2];
++        float* o = s_at_cand[s_at_ncand++];
++        if (cl[3] > 1e-5f) { o[0] = 0.5f + 0.5f * cl[0] / cl[3]; o[1] = 0.5f - 0.5f * cl[1] / cl[3]; o[2] = 1.0f; }
++        else { o[0] = o[1] = 0.0f; o[2] = 0.0f; }
++        return;
++    }
++}
++
++/* At the scene copy: settle the frame's sun from its candidates. */
++static void atmos_sun_frame(void)
++{
++    int agree = 0, front = 0;
++    float u = 0, v = 0;
++    for (int i = 0; i < s_at_ncand; i++) {
++        int n = 0;
++        for (int j = 0; j < s_at_ncand; j++)
++            if (s_at_cand[j][2] == s_at_cand[i][2] && fabsf(s_at_cand[j][0] - s_at_cand[i][0]) < 0.03f && fabsf(s_at_cand[j][1] - s_at_cand[i][1]) < 0.03f) n++;
++        if (n > agree) { agree = n; u = s_at_cand[i][0]; v = s_at_cand[i][1]; front = s_at_cand[i][2] > 0.5f; }
++    }
++    const int ok = agree >= 2;
++    s_at_ncand = 0;
++    if (s_at.sun_manual) { s_at_sun_u = s_at.sun_uv[0]; s_at_sun_v = s_at.sun_uv[1]; s_at_sun_vis = 1.0f; return; }
++    if (ok) {
++        if (s_at.flipy) v = 1.0f - v;
++        if (s_at_sun_miss > 60) { s_at_sun_u = u; s_at_sun_v = v; }   /* first sight: jump */
++        else { s_at_sun_u += (u - s_at_sun_u) * 0.3f; s_at_sun_v += (v - s_at_sun_v) * 0.3f; }
++        if (s_at_sun_miss > 60 && s_at.log) fprintf(stderr, "[ATMOS] sun from the light matrix: uv %.3f,%.3f %s (%d receivers agree)%c",
++                                                     u, v, front ? "in front" : "behind the camera", agree, 10);
++        s_at_sun_miss = 0;
++    } else s_at_sun_miss++;
++    /* visible: in front, and fading out as the sun leaves the screen by more than half a screen */
++    float tgt = 0.0f;
++    if (ok && front) {
++        const float ex = fmaxf(fmaxf(-s_at_sun_u, s_at_sun_u - 1.0f), fmaxf(-s_at_sun_v, s_at_sun_v - 1.0f));
++        tgt = ex <= 0.0f ? 1.0f : fmaxf(0.0f, 1.0f - ex / 0.5f);
++    } else if (!ok && s_at_sun_miss <= 60) tgt = s_at_sun_vis;   /* hold through short gaps */
++    s_at_sun_vis += (tgt - s_at_sun_vis) * 0.15f;
++}
++
++/* Every recorded draw (vp_record_cb). */
++static void atmos_note_draw(const D3D12DrawRecord* dr, const rsx_state* st, int vs_idx)
++{
++    if (!dr || !dr->is_vp || dr->is_clear) return;
++    atmos_cfg();
++    if (!s_at.hook) return;
++    if (dr->zeta_off && !dr->no_color && dr->rt_off) {
++        int k = 0;
++        for (; k < s_at_zmap_n; k++) if (s_at_zmap[k].rt == dr->rt_off) break;
++        if (k == s_at_zmap_n && s_at_zmap_n < 16) s_at_zmap_n++;
++        if (k < 16) { s_at_zmap[k].rt = dr->rt_off; s_at_zmap[k].z = dr->zeta_off; }
++    }
++    if (s_at.rays && st && !s_at.sun_manual) atmos_sun_note(dr, st, vs_idx);
++}
++
++/* The title's full-screen copy (box -1..1): ask the port, mark the draw, name the scene's depth. */
++static void atmos_note_copy(const D3D12DrawRecord* dr, const float box[4])
++{
++    if (!g_rsx_atmos_mode || !dr) return;
++    atmos_cfg();
++    if (!s_at.hook) return;
++    if (!(box[0] > -1.001f && box[0] < -0.999f && box[1] > -1.001f && box[1] < -0.999f &&
++          box[2] > 0.999f && box[2] < 1.001f && box[3] > 0.999f && box[3] < 1.001f)) return;
++    if (!g_rsx_atmos_mode(dr->rt_off)) return;
++    ((D3D12DrawRecord*)dr)->aa_after |= ATMOS_REQ;
++    if (dr->tex[0].set) {
++        for (int k = 0; k < s_at_zmap_n; k++)
++            if (s_at_zmap[k].rt == dr->tex[0].raw) { s_at_scene_z = s_at_zmap[k].z; s_at_scene_rt = dr->tex[0].raw; break; }
++    }
++    atmos_sun_frame();
++}
++
++/* ---- replay side (records the D3D12 commands) ---- */
++
++typedef struct {   /* b0: 28 root constants, the same layout in every atmosphere shader */
++    float sun[4];      /* u, v, visibility, time (s, host clock) */
++    float haze[4];     /* start, density, max, height falloff */
++    float haze2[4];    /* fallback rgb, tan(fov / 2) */
++    float rays[4];     /* strength, decay, threshold, taps */
++    float dust[4];     /* count, size, alpha, kind (1 dust, 2 embers) */
++    float flags[4];    /* haze, rays, sky mix (0 = off), debug view */
++    float misc[4];     /* target w, h, sky depth, depth flip */
++} AtmosCB;
++#define ATMOS_CB_N ((UINT)(sizeof(AtmosCB) / 4))
++
++static ID3D12RootSignature* s_at_rs;
++static ID3D12PipelineState* s_at_pso[4];   /* 0 average, 1 rays, 2 composite, 3 dust */
++static DXGI_FORMAT s_at_pso_fmt;
++static ID3D12Resource* s_at_ray;     /* RGBA16F, half size (at most 1280x720) */
++static ID3D12Resource* s_at_avg;     /* RGBA16F 1x1: the haze colour, smoothed over frames */
++static ID3D12Resource* s_at_sky;     /* RGBA8: the pack's sky or the placeholder */
++static ID3D12Resource* s_at_sky_up;
++static ID3D12DescriptorHeap* s_at_rtv;
++static u32 s_at_ray_w, s_at_ray_h, s_at_sky_w, s_at_sky_h;
++static int s_at_state;               /* 0 not tried, 1 ready, -1 failed */
++static int s_at_sky_pending, s_at_avg_fresh;
++static ID3D12Resource* s_at_srv_rt;  /* resources whose SRVs sit in our slots now */
++static ID3D12Resource* s_at_srv_ds;
++
++static const char s_at_hlsl[] =
++"cbuffer A : register(b0) { float4 sun, haze, haze2, rays, dust, flags, misc; };\n"
++"Texture2D<float4> tScene : register(t0); Texture2D<float> tDepth : register(t1); Texture2D<float4> tRay : register(t2);\n"
++"Texture2D<float4> tAvg : register(t3); Texture2D<float4> tSky : register(t4);\n"
++"SamplerState sLin : register(s0); SamplerState sPt : register(s1); SamplerState sWrap : register(s2);\n"
++"struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; float4 q : TEXCOORD1; };\n"
++"V vs_fs(uint i : SV_VertexID) { V o; o.uv = float2((i << 1) & 2, i & 2); o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1); o.q = 0; return o; }\n"
++"float2 duv(float2 uv) { return misc.w > 0.5 ? float2(uv.x, 1 - uv.y) : uv; }\n"
++"float depthAt(float2 uv) { return tDepth.SampleLevel(sPt, duv(uv), 0); }\n"
++"float distOf(float z) { return 1.0 / max(1.0 - z, 1e-6); }\n"
++"bool isSky(float z) { return z >= misc.z; }\n"
++"float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }\n"
++/* 1x1: the average colour of the far / sky pixels in the top 70 % of the screen, blended into the last value */
++"float4 ps_avg(V i) : SV_Target {\n"
++"  float3 s = 0; float w = 0;\n"
++"  [unroll] for (int y = 0; y < 8; y++) [unroll] for (int x = 0; x < 8; x++) {\n"
++"    float2 uv = float2((x + 0.5) / 8, (y + 0.5) / 8 * 0.7); float z = depthAt(uv);\n"
++"    float k = isSky(z) ? 1.0 : (z > 0.995 ? 0.35 : 0.0);\n"
++"    s += tScene.SampleLevel(sLin, uv, 0).rgb * k; w += k; }\n"
++"  float3 c = w > 0 ? s / w : haze2.rgb;\n"
++"  return float4(c, 0.06); }\n"
++/* half size: radial blur of bright sky pixels toward the sun */
++"float3 rayMask(float2 uv) { float z = depthAt(uv); float3 c = tScene.SampleLevel(sLin, uv, 0).rgb;\n"
++"  float l = luma(c); float k = isSky(z) ? smoothstep(rays.z, rays.z + 0.3, l) : 0.15 * smoothstep(0.92, 1.0, l);\n"
++"  return c * k; }\n"
++"float4 ps_rays(V i) : SV_Target {\n"
++"  float2 uv = i.uv; float2 st = (sun.xy - uv) * (" "RAYS_LEN" " / rays.w);\n"
++"  float n = frac(52.9829189 * frac(dot(i.p.xy, float2(0.06711056, 0.00583715))));\n"
++"  float2 p = uv + st * n; float3 a = 0; float wt = 1;\n"
++"  [loop] for (int k = 0; k < (int)rays.w; k++) { a += rayMask(p) * wt; wt *= rays.y; p += st; }\n"
++"  float asp = misc.x / max(misc.y, 1);\n"
++"  float fall = saturate(1 - length((uv - sun.xy) * float2(asp, 1)) / 1.3);\n"
++"  return float4(a / rays.w * fall * fall, 1); }\n"
++/* full size, blended ONE / INV_SRC_ALPHA into the scene: haze, sky, rays */
++"float4 ps_comp(V i) : SV_Target {\n"
++"  float2 uv = i.uv; float z = depthAt(uv); bool sky = isSky(z);\n"
++"  if (flags.w > 0.5) { float g = sky ? 1 : saturate(log2(distOf(z)) / 12);\n"
++"    float2 dd = (uv - sun.xy) * float2(misc.x / max(misc.y, 1), 1);\n"
++"    return dot(dd, dd) < 0.0004 ? float4(1, 0, 0, 1) : float4(g, g, g, 1); }\n"
++"  float3 hc = lerp(haze2.rgb, tAvg.SampleLevel(sPt, float2(0.5, 0.5), 0).rgb, " "HAZE_SCENE" ");\n"
++"  float f = 0;\n"
++"  if (flags.x > 0.5 && !sky) { float d = distOf(z); f = 1 - exp(-max(0, d - haze.x) * haze.y);\n"
++"    float h = (0.5 - uv.y) * 2 * d * haze2.w; f *= exp(-max(h, 0) * haze.w); f = min(f, haze.z); }\n"
++"  float3 rgb = hc * f; float a = f;\n"
++"  if (flags.z > 0 && sky) { float asp = misc.x / max(misc.y, 1);\n"
++"    float2 su = sun.z > 0.01 ? (uv - sun.xy) * float2(asp, 1) * " "SKY_SCALE" " + float2(0.5, 0.35) : uv;\n"
++"    su.x += sun.w * " "SKY_DRIFT" ";\n"
++"    rgb = tSky.SampleLevel(sWrap, su, 0).rgb * flags.z; a = flags.z; }\n"
++"  if (flags.y > 0.5) rgb += tRay.SampleLevel(sLin, uv, 0).rgb * rays.x * sun.z;\n"
++"  return float4(rgb, a); }\n"
++/* our own particles: 6 vertices per instance, no vertex buffer */
++"float hash1(float n) { return frac(sin(n) * 43758.5453); }\n"
++"V vs_dust(uint vi : SV_VertexID, uint ii : SV_InstanceID) {\n"
++"  V o; float n = (float)ii + 1.0; float t = sun.w;\n"
++"  float3 r = float3(hash1(n * 1.31), hash1(n * 2.77), hash1(n * 4.13)); float ph = hash1(n * 7.91) * 6.2832;\n"
++"  float layer = r.z; float dp = lerp(6.0, 400.0, layer * layer);\n"
++"  float2 pos;\n"
++"  if (dust.w > 1.5) { float sp = lerp(0.05, 0.015, layer); pos = frac(float2(r.x + sin(t * 0.7 + ph) * 0.02, r.y - sp * t)); }\n"
++"  else pos = frac(float2(r.x + t * 0.004 + sin(t * 0.13 + ph) * 0.05, r.y - t * 0.002 + sin(t * 0.11 + ph * 1.7) * 0.03));\n"
++"  float px = lerp(6.0, 1.5, layer) * dust.y * misc.y / 720.0;\n"
++"  uint c = vi % 6; float2 q = float2((c == 1 || c == 2 || c == 4) ? 1 : -1, (c == 2 || c == 4 || c == 5) ? 1 : -1);\n"
++"  float2 ndc = float2(pos.x * 2 - 1, 1 - pos.y * 2) + q * px * 2 / float2(misc.x, misc.y);\n"
++"  o.p = float4(ndc, 0, 1); o.uv = q;\n"
++"  float fl = dust.w > 1.5 ? 0.6 + 0.4 * sin(t * 3.0 + ph * 3.0) : 1.0;\n"
++"  o.q = float4(pos, dp, fl); return o; }\n"
++"float4 ps_dust(V i) : SV_Target {\n"
++"  float r2 = dot(i.uv, i.uv); float a = saturate(1 - r2); a *= a;\n"
++"  float2 uv = i.p.xy / float2(misc.x, misc.y); float z = depthAt(uv);\n"
++"  float vis = isSky(z) ? 1 : saturate((distOf(z) - i.q.z) / (0.15 * i.q.z));\n"
++"  float3 hc = tAvg.SampleLevel(sPt, float2(0.5, 0.5), 0).rgb;\n"
++"  float3 col = dust.w > 1.5 ? float3(1.0, 0.45, 0.12) * 1.6 * i.q.w : lerp(hc, 1, 0.3) * 0.35;\n"
++"  return float4(col * a * vis * dust.z, 0); }\n";
++
++static ID3DBlob* atmos_compile(const char* entry, const char* target)
++{
++    char len[24], hs[24], ss[24], sd[24];
++    snprintf(len, sizeof len, "%.4f", s_at.rays_len);
++    snprintf(hs, sizeof hs, "%.4f", s_at.haze_scene);
++    snprintf(ss, sizeof ss, "%.4f", s_at.sky_scale);
++    snprintf(sd, sizeof sd, "%.5f", s_at.sky_drift);
++    const D3D_SHADER_MACRO defs[] = { { "RAYS_LEN", len }, { "HAZE_SCENE", hs }, { "SKY_SCALE", ss }, { "SKY_DRIFT", sd }, { NULL, NULL } };
++    ID3DBlob* b = NULL; ID3DBlob* er = NULL;
++    HRESULT hr = D3DCompile(s_at_hlsl, sizeof(s_at_hlsl) - 1, "atmos", defs, NULL, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &er);
++    if (er) { if (FAILED(hr)) fprintf(stderr, "[ATMOS] %s: %s%c", entry, (const char*)er->lpVtbl->GetBufferPointer(er), 10); er->lpVtbl->Release(er); }
++    if (FAILED(hr)) { if (b) b->lpVtbl->Release(b); return NULL; }
++    return b;
++}
++
++static int atmos_rs(void)
++{
++    if (s_at_rs) return 1;
++    D3D12_DESCRIPTOR_RANGE rg; memset(&rg, 0, sizeof rg);
++    rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = ATMOS_SRV_N;
++    D3D12_ROOT_PARAMETER rp[2]; memset(rp, 0, sizeof rp);
++    rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
++    rp[0].Constants.ShaderRegister = 0; rp[0].Constants.Num32BitValues = ATMOS_CB_N;
++    rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++    rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++    rp[1].DescriptorTable.NumDescriptorRanges = 1; rp[1].DescriptorTable.pDescriptorRanges = &rg;
++    rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++    D3D12_STATIC_SAMPLER_DESC ss[3]; memset(ss, 0, sizeof ss);
++    for (int i = 0; i < 3; i++) {
++        ss[i].Filter = i == 1 ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
++        ss[i].AddressU = ss[i].AddressV = ss[i].AddressW = i == 2 ? D3D12_TEXTURE_ADDRESS_MODE_WRAP : D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
++        ss[i].MaxLOD = D3D12_FLOAT32_MAX; ss[i].ShaderRegister = (UINT)i;
++        ss[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
++    }
++    D3D12_ROOT_SIGNATURE_DESC rd; memset(&rd, 0, sizeof rd);
++    rd.NumParameters = 2; rd.pParameters = rp; rd.NumStaticSamplers = 3; rd.pStaticSamplers = ss;
++    ID3DBlob* sig = NULL; ID3DBlob* er = NULL;
++    HRESULT hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &er);
++    if (er) er->lpVtbl->Release(er);
++    if (SUCCEEDED(hr)) hr = s_d3d.device->lpVtbl->CreateRootSignature(s_d3d.device, 0, sig->lpVtbl->GetBufferPointer(sig),
++                                                                      sig->lpVtbl->GetBufferSize(sig), &IID_ID3D12RootSignature, (void**)&s_at_rs);
++    if (sig) sig->lpVtbl->Release(sig);
++    if (FAILED(hr)) { s_at_rs = NULL; return 0; }
++    return 1;
++}
++
++/* pso k: 0 average (RGBA16F, alpha blend), 1 rays (RGBA16F), 2 composite (scene format, ONE / INV_SRC_ALPHA, rgb only),
++ * 3 dust (scene format, ONE / ONE, rgb only) */
++static ID3D12PipelineState* atmos_pso(int k, DXGI_FORMAT fmt)
++{
++    static const char* const ent[4][2] = { { "vs_fs", "ps_avg" }, { "vs_fs", "ps_rays" }, { "vs_fs", "ps_comp" }, { "vs_dust", "ps_dust" } };
++    ID3DBlob* vb = atmos_compile(ent[k][0], "vs_5_0");
++    ID3DBlob* pb = vb ? atmos_compile(ent[k][1], "ps_5_0") : NULL;
++    ID3D12PipelineState* pso = NULL;
++    if (pb) {
++        D3D12_GRAPHICS_PIPELINE_STATE_DESC pd; memset(&pd, 0, sizeof pd);
++        pd.pRootSignature = s_at_rs;
++        pd.VS.pShaderBytecode = vb->lpVtbl->GetBufferPointer(vb); pd.VS.BytecodeLength = vb->lpVtbl->GetBufferSize(vb);
++        pd.PS.pShaderBytecode = pb->lpVtbl->GetBufferPointer(pb); pd.PS.BytecodeLength = pb->lpVtbl->GetBufferSize(pb);
++        pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
++        pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
++        D3D12_RENDER_TARGET_BLEND_DESC* b = &pd.BlendState.RenderTarget[0];
++        b->RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
++        b->BlendOp = b->BlendOpAlpha = D3D12_BLEND_OP_ADD;
++        b->SrcBlendAlpha = D3D12_BLEND_ZERO; b->DestBlendAlpha = D3D12_BLEND_ONE;
++        b->LogicOp = D3D12_LOGIC_OP_NOOP;
++        if (k == 0) { b->BlendEnable = TRUE; b->SrcBlend = D3D12_BLEND_SRC_ALPHA; b->DestBlend = D3D12_BLEND_INV_SRC_ALPHA; }
++        if (k == 2) { b->BlendEnable = TRUE; b->SrcBlend = D3D12_BLEND_ONE; b->DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
++                      b->RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE; }
++        if (k == 3) { b->BlendEnable = TRUE; b->SrcBlend = D3D12_BLEND_ONE; b->DestBlend = D3D12_BLEND_ONE;
++                      b->RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE; }
++        pd.SampleMask = UINT_MAX;
++        pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
++        pd.NumRenderTargets = 1; pd.RTVFormats[0] = k < 2 ? DXGI_FORMAT_R16G16B16A16_FLOAT : fmt;
++        pd.SampleDesc.Count = 1;
++        if (FAILED(s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&pso))) pso = NULL;
++    }
++    if (vb) vb->lpVtbl->Release(vb);
++    if (pb) pb->lpVtbl->Release(pb);
++    return pso;
++}
++
++/* Sky: the pack's .tga (uncompressed 24/32-bit, bottom-up or top-down) or the marked placeholder. Pixels as RGBA8. */
++static u8* atmos_sky_load(u32* w, u32* h, int* placeholder)
++{
++    char path[1024] = "";
++    const char* e = getenv("ATMOS_SKY_FILE");
++    if (e && *e) snprintf(path, sizeof path, "%s", e);
++    else { const char* d = getenv("TEX_HD_DIR"); if (d && *d) snprintf(path, sizeof path, "%s\\atmos\\sky.tga", d); }
++    *placeholder = 1;
++    FILE* f = path[0] ? fopen(path, "rb") : NULL;
++    if (f) {
++        u8 hd[18];
++        if (fread(hd, 1, 18, f) == 18 && hd[2] == 2 && (hd[16] == 24 || hd[16] == 32)) {
++            const u32 tw = hd[12] | (u32)hd[13] << 8, th = hd[14] | (u32)hd[15] << 8, bpp = hd[16] / 8u;
++            if (tw >= 16 && th >= 16 && tw <= 8192 && th <= 8192) {
++                fseek(f, 18 + hd[0], SEEK_SET);
++                u8* src = (u8*)malloc((size_t)tw * th * bpp);
++                u8* px = (u8*)malloc((size_t)tw * th * 4);
++                if (src && px && fread(src, 1, (size_t)tw * th * bpp, f) == (size_t)tw * th * bpp) {
++                    const int top = (hd[17] & 0x20) != 0;
++                    for (u32 y = 0; y < th; y++) for (u32 x = 0; x < tw; x++) {
++                        const u8* s = src + ((size_t)(top ? y : th - 1 - y) * tw + x) * bpp;
++                        u8* o = px + ((size_t)y * tw + x) * 4;
++                        o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = 255;
++                    }
++                    free(src); fclose(f);
++                    *w = tw; *h = th; *placeholder = 0;
++                    fprintf(stderr, "[ATMOS] sky: %s (%ux%u)%c", path, tw, th, 10);
++                    return px;
++                }
++                free(src); free(px);
++            }
++        }
++        fclose(f);
++        fprintf(stderr, "[ATMOS] sky: %s is not an uncompressed 24/32-bit .tga: placeholder%c", path, 10);
++    }
++    /* PLACEHOLDER (art comes later): a blue gradient crossed by a magenta / black striped band, so it is never mistaken
++     * for finished art */
++    const u32 tw = 512, th = 256;
++    u8* px = (u8*)malloc((size_t)tw * th * 4);
++    if (!px) return NULL;
++    for (u32 y = 0; y < th; y++) for (u32 x = 0; x < tw; x++) {
++        u8* o = px + ((size_t)y * tw + x) * 4;
++        const float t = (float)y / (float)th;
++        o[0] = (u8)(70 + 120 * t); o[1] = (u8)(120 + 90 * t); o[2] = (u8)(200 + 40 * t); o[3] = 255;
++        if (y > th * 2 / 5 && y < th * 3 / 5) { const int s = ((x + y) / 16) & 1; o[0] = s ? 255 : 0; o[1] = 0; o[2] = s ? 255 : 0; }
++    }
++    *w = tw; *h = th;
++    if (!path[0] || !f) fprintf(stderr, "[ATMOS] sky: PLACEHOLDER (no ATMOS_SKY_FILE / TEX_HD_DIR\\atmos\\sky.tga yet)%c", 10);
++    return px;
++}
++
++static int atmos_ready(u32 w, u32 h, DXGI_FORMAT fmt)
++{
++    if (s_at_state < 0) return 0;
++    if (s_at_state == 0) {
++        s_at_state = -1;
++        if (!atmos_rs()) { fprintf(stderr, "[ATMOS] root signature failed: off%c", 10); return 0; }
++        D3D12_DESCRIPTOR_HEAP_DESC hd; memset(&hd, 0, sizeof hd);
++        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 2;
++        if (FAILED(s_d3d.device->lpVtbl->CreateDescriptorHeap(s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_at_rtv))) return 0;
++        D3D12_HEAP_PROPERTIES hp; memset(&hp, 0, sizeof hp); hp.Type = D3D12_HEAP_TYPE_DEFAULT;
++        D3D12_RESOURCE_DESC td; memset(&td, 0, sizeof td);
++        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; td.DepthOrArraySize = 1; td.MipLevels = 1; td.SampleDesc.Count = 1;
++        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
++        D3D12_CLEAR_VALUE cv; memset(&cv, 0, sizeof cv); cv.Format = td.Format;
++        cv.Color[0] = s_at.haze_rgb[0]; cv.Color[1] = s_at.haze_rgb[1]; cv.Color[2] = s_at.haze_rgb[2]; cv.Color[3] = 1;
++        td.Width = 1; td.Height = 1;
++        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
++                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv, &IID_ID3D12Resource, (void**)&s_at_avg))) return 0;
++        s_at_ray_w = w / 2 > ATMOS_RAY_MAXW ? ATMOS_RAY_MAXW : (w / 2 ? w / 2 : 1);
++        s_at_ray_h = h / 2 > ATMOS_RAY_MAXH ? ATMOS_RAY_MAXH : (h / 2 ? h / 2 : 1);
++        td.Width = s_at_ray_w; td.Height = s_at_ray_h;
++        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
++                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL, &IID_ID3D12Resource, (void**)&s_at_ray))) return 0;
++        D3D12_CPU_DESCRIPTOR_HANDLE rh; s_at_rtv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_at_rtv, &rh);
++        const SIZE_T rinc = s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
++        s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_at_avg, NULL, rh); rh.ptr += rinc;
++        s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_at_ray, NULL, rh);
++        /* sky texture (placeholder when the pack has none) */
++        u32 sw = 0, sh = 0; int ph = 1;
++        u8* px = atmos_sky_load(&sw, &sh, &ph);
++        if (!px) return 0;
++        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.Flags = D3D12_RESOURCE_FLAG_NONE; td.Width = sw; td.Height = sh;
++        HRESULT hr = s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
++                D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&s_at_sky);
++        const u32 pitch = (sw * 4u + 255u) & ~255u;
++        if (SUCCEEDED(hr)) {
++            D3D12_HEAP_PROPERTIES up; memset(&up, 0, sizeof up); up.Type = D3D12_HEAP_TYPE_UPLOAD;
++            D3D12_RESOURCE_DESC bd; memset(&bd, 0, sizeof bd);
++            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = (u64)pitch * sh; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
++            bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++            hr = s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &up, D3D12_HEAP_FLAG_NONE, &bd,
++                    D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&s_at_sky_up);
++        }
++        u8* m = NULL;
++        if (SUCCEEDED(hr)) hr = s_at_sky_up->lpVtbl->Map(s_at_sky_up, 0, NULL, (void**)&m);
++        if (SUCCEEDED(hr)) { for (u32 y = 0; y < sh; y++) memcpy(m + (u64)y * pitch, px + (u64)y * sw * 4u, (size_t)sw * 4u);
++                             s_at_sky_up->lpVtbl->Unmap(s_at_sky_up, 0, NULL); }
++        free(px);
++        if (FAILED(hr)) return 0;
++        s_at_sky_w = sw; s_at_sky_h = sh; s_at_sky_pending = 1; s_at_avg_fresh = 1;
++        const UINT map = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
++        srv_write(ATMOS_SRV_BASE + 2, s_at_ray, DXGI_FORMAT_R16G16B16A16_FLOAT, map);
++        srv_write(ATMOS_SRV_BASE + 3, s_at_avg, DXGI_FORMAT_R16G16B16A16_FLOAT, map);
++        srv_write(ATMOS_SRV_BASE + 4, s_at_sky, DXGI_FORMAT_R8G8B8A8_UNORM, map);
++        s_at_state = 1;
++        fprintf(stderr, "[ATMOS] ready: scene %ux%u, ray buffer %ux%u%c", w, h, s_at_ray_w, s_at_ray_h, 10);
++    }
++    if (s_at_pso_fmt != fmt || !s_at_pso[2]) {
++        for (int k = 0; k < 4; k++) { if (s_at_pso[k]) { wait_for_gpu(); s_at_pso[k]->lpVtbl->Release(s_at_pso[k]); s_at_pso[k] = NULL; } }
++        for (int k = 0; k < 4; k++) s_at_pso[k] = atmos_pso(k, fmt);
++        s_at_pso_fmt = fmt;
++        if (!s_at_pso[0] || !s_at_pso[1] || !s_at_pso[2] || !s_at_pso[3]) { fprintf(stderr, "[ATMOS] pipelines failed: off%c", 10); s_at_state = -1; return 0; }
++    }
++    return 1;
++}
++
++static void atmos_barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b)
++{
++    D3D12_RESOURCE_BARRIER br; memset(&br, 0, sizeof br);
++    br.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++    br.Transition.pResource = r; br.Transition.StateBefore = a; br.Transition.StateAfter = b;
++    br.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &br);
++}
++
++/* Replay, right after the scene copy draw into target rt (once a frame). Returns 1 when it changed the command
++ * list's root signature, heaps, targets or pipeline: the caller then rebinds (as after ds_convert). */
++static int atmos_pass(int rt)
++{
++    atmos_cfg();
++    if (!s_at.hook || rt < 0) return 0;
++    OffRT* r = &s_d3d.off_rt[rt];
++    const int zi = off_ds_find(s_at_scene_z);
++    { static int said = 0; static u32 last_z = 0xFFFFFFFFu;
++      if (s_at.log && (!said || last_z != s_at_scene_z)) { said = 1; last_z = s_at_scene_z;
++          fprintf(stderr, "[ATMOS] hook: after the scene copy into 0x%08X (%ux%u x%g), scene 0x%08X, depth 0x%08X (%s)%c",
++                  r->off, r->w, r->h, r->sc, s_at_scene_rt, s_at_scene_z, zi >= 0 ? "found" : "not found", 10); } }
++    const int effects = s_at.haze || s_at.rays || s_at.dust || s_at.sky || s_at.log >= 2;
++    if (!effects || zi < 0 || !r->res) return 0;
++    D3D12_RESOURCE_DESC rd;
++    { D3D12_RESOURCE_DESC* got = r->res->lpVtbl->GetDesc(r->res, &rd); (void)got; }
++    if (!atmos_ready((u32)rd.Width, rd.Height, (DXGI_FORMAT)r->dxgi)) return 0;
++    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
++    OffDS* z = &s_d3d.off_ds[zi];
++    /* our SRVs of the target and the scene depth (made again when the resources change) */
++    if (s_at_srv_rt != r->res) { srv_write(ATMOS_SRV_BASE + 0, r->res, (DXGI_FORMAT)r->dxgi, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING); s_at_srv_rt = r->res; }
++    if (s_at_srv_ds != z->res) {
++        D3D12_SHADER_RESOURCE_VIEW_DESC sv; memset(&sv, 0, sizeof sv);
++        sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
++        sv.Texture2D.MipLevels = 1; sv.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
++        D3D12_CPU_DESCRIPTOR_HANDLE sh; s_d3d.srv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.srv_heap, &sh);
++        sh.ptr += (u64)(ATMOS_SRV_BASE + 1) * s_d3d.srv_inc;
++        s_d3d.device->lpVtbl->CreateShaderResourceView(s_d3d.device, z->res, &sv, sh);
++        s_at_srv_ds = z->res;
++    }
++    if (s_at_sky_pending) {
++        s_at_sky_pending = 0;
++        D3D12_TEXTURE_COPY_LOCATION d, s; memset(&d, 0, sizeof d); memset(&s, 0, sizeof s);
++        d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; d.pResource = s_at_sky;
++        s.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; s.pResource = s_at_sky_up;
++        s.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++        s.PlacedFootprint.Footprint.Width = s_at_sky_w; s.PlacedFootprint.Footprint.Height = s_at_sky_h; s.PlacedFootprint.Footprint.Depth = 1;
++        s.PlacedFootprint.Footprint.RowPitch = (s_at_sky_w * 4u + 255u) & ~255u;
++        cl->lpVtbl->CopyTextureRegion(cl, &d, 0, 0, 0, &s, NULL);
++        atmos_barrier(s_at_sky, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++    }
++    AtmosCB cb; memset(&cb, 0, sizeof cb);
++    cb.sun[0] = s_at_sun_u; cb.sun[1] = s_at_sun_v; cb.sun[2] = s_at.rays ? s_at_sun_vis : 0.0f;
++    cb.sun[3] = (float)fmod(perf_now(), 3600.0);   /* display clock only */
++    cb.haze[0] = s_at.haze_start; cb.haze[1] = s_at.haze_density; cb.haze[2] = s_at.haze_max; cb.haze[3] = s_at.haze_height;
++    cb.haze2[0] = s_at.haze_rgb[0]; cb.haze2[1] = s_at.haze_rgb[1]; cb.haze2[2] = s_at.haze_rgb[2]; cb.haze2[3] = s_at.haze_tanfov;
++    cb.rays[0] = s_at.rays_strength; cb.rays[1] = s_at.rays_decay; cb.rays[2] = s_at.rays_threshold; cb.rays[3] = (float)s_at.rays_taps;
++    cb.dust[0] = (float)s_at.dust_n; cb.dust[1] = s_at.dust_size; cb.dust[2] = s_at.dust_alpha; cb.dust[3] = (float)s_at.dust;
++    cb.flags[0] = (float)s_at.haze; cb.flags[1] = (s_at.rays && cb.sun[2] > 0.01f) ? 1.0f : 0.0f;
++    cb.flags[2] = s_at.sky ? s_at.sky_mix : 0.0f; cb.flags[3] = s_at.log >= 2 ? 1.0f : 0.0f;
++    cb.misc[0] = (float)rd.Width; cb.misc[1] = (float)rd.Height; cb.misc[2] = s_at.sky_depth; cb.misc[3] = (float)s_at.flipy;
++    const D3D12_RESOURCE_STATES zst = z->st;
++    off_ds_transition(zi, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++    cl->lpVtbl->SetGraphicsRootSignature(cl, s_at_rs);
++    { ID3D12DescriptorHeap* hp[] = { s_d3d.srv_heap }; cl->lpVtbl->SetDescriptorHeaps(cl, 1, hp); }
++    D3D12_GPU_DESCRIPTOR_HANDLE gh; s_d3d.srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_d3d.srv_heap, &gh);
++    gh.ptr += (u64)ATMOS_SRV_BASE * s_d3d.srv_inc;
++    cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gh);
++    cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, ATMOS_CB_N, &cb, 0);
++    cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    D3D12_CPU_DESCRIPTOR_HANDLE rh0; s_at_rtv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_at_rtv, &rh0);
++    D3D12_CPU_DESCRIPTOR_HANDLE rh1 = rh0; rh1.ptr += s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
++    const int need_avg = s_at.haze || s_at.dust == 1;
++    const int need_rays = cb.flags[1] > 0.5f;
++    if (need_avg || need_rays) {
++        off_rt_transition(rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++        if (need_avg) {   /* the haze colour: 1 pixel, blended into last frame's value (the first frame starts from the clear) */
++            D3D12_VIEWPORT vp = { 0, 0, 1, 1, 0, 1 }; D3D12_RECT sc = { 0, 0, 1, 1 };
++            atmos_barrier(s_at_avg, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
++            if (s_at_avg_fresh) { s_at_avg_fresh = 0;   /* start from the fallback colour */
++                const float c0[4] = { s_at.haze_rgb[0], s_at.haze_rgb[1], s_at.haze_rgb[2], 1.0f };
++                cl->lpVtbl->ClearRenderTargetView(cl, rh0, c0, 0, NULL); }
++            cl->lpVtbl->OMSetRenderTargets(cl, 1, &rh0, FALSE, NULL);
++            cl->lpVtbl->RSSetViewports(cl, 1, &vp); cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
++            cl->lpVtbl->SetPipelineState(cl, s_at_pso[0]);
++            cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
++            atmos_barrier(s_at_avg, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++        }
++        if (need_rays) {
++            D3D12_VIEWPORT vp = { 0, 0, (float)s_at_ray_w, (float)s_at_ray_h, 0, 1 }; D3D12_RECT sc = { 0, 0, (LONG)s_at_ray_w, (LONG)s_at_ray_h };
++            atmos_barrier(s_at_ray, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
++            cl->lpVtbl->OMSetRenderTargets(cl, 1, &rh1, FALSE, NULL);
++            cl->lpVtbl->RSSetViewports(cl, 1, &vp); cl->lpVtbl->RSSetScissorRects(cl, 1, &sc);
++            cl->lpVtbl->SetPipelineState(cl, s_at_pso[1]);
++            cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
++            atmos_barrier(s_at_ray, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++        }
++    }
++    off_rt_transition(rt, D3D12_RESOURCE_STATE_RENDER_TARGET);
++    D3D12_CPU_DESCRIPTOR_HANDLE th = off_rt_rtv(rt);
++    cl->lpVtbl->OMSetRenderTargets(cl, 1, &th, FALSE, NULL);
++    { D3D12_VIEWPORT vp = { 0, 0, (float)rd.Width, (float)rd.Height, 0, 1 }; D3D12_RECT sc = { 0, 0, (LONG)rd.Width, (LONG)rd.Height };
++      cl->lpVtbl->RSSetViewports(cl, 1, &vp); cl->lpVtbl->RSSetScissorRects(cl, 1, &sc); }
++    if (s_at.haze || need_rays || s_at.sky || s_at.log >= 2) {
++        cl->lpVtbl->SetPipelineState(cl, s_at_pso[2]);
++        cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
++    }
++    if (s_at.dust && s_at.log < 2) {
++        cl->lpVtbl->SetPipelineState(cl, s_at_pso[3]);
++        cl->lpVtbl->DrawInstanced(cl, 6, (UINT)s_at.dust_n, 0, 0);
++    }
++    off_ds_transition(zi, zst);
++    return 1;
++}

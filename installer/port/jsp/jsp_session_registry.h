@@ -134,6 +134,11 @@ inline constexpr LocalSetting kLocalOnly[] = {
     // anchor gfx-stutter 8041-8049
     // anchor gfx-refresh 8051-8059
     // anchor gfx-atmos 8061-8069
+    { "ATMOS_HAZE", "video: presentation only (toolkit 8061, depth haze after the scene copy; ATMOS_HAZE_*)" },
+    { "ATMOS_RAYS", "video: presentation only (toolkit 8061, god rays toward the sun from the shadow light matrix; ATMOS_RAYS_*, ATMOS_SUN)" },
+    { "ATMOS_DUST", "video: presentation only (toolkit 8061, our own ambient dust / embers, host clock only; ATMOS_DUST_*)" },
+    { "ATMOS_SKY", "video: presentation only (toolkit 8061, sky replacement hook for the texture pack; ATMOS_SKY_*)" },
+    { "ATMOS_LOG", "video: diagnostic (toolkit 8061 scene hook log / debug view)" },
     // anchor gfx-autores (port/launcher settings)
     // anchor hdtex 7990-7999
     { "HD_TEXTURES", "video: presentation only (HD textures P3: the disc-locked pack, jsp_hdtex.cpp + toolkit 7996; never writes guest memory)" },
