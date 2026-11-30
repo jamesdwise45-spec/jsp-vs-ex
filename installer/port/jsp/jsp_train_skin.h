@@ -497,7 +497,15 @@ inline int share_pct(const std::string& v)
 // a line in a cut-out face at (x, base line) with capital height `cap`, fitted into maxw; SpFt when the face is not there (never blank)
 inline void face_say(Canvas& c, const Set& S, const jlface::Face* f, float x, float base, const std::string& s, float cap, float maxw, float al, bool dark)
 {
-    const jlface::Label L = f ? jlface::render_fit(*f, s, cap, maxw) : jlface::Label();
+    // set lines are kept (a cursor move re-composites, it does not set the words again): keyed by face, text, size and width
+    static thread_local std::map<std::string, jlface::Label> memo;
+    jlface::Label L;
+    if (f) {
+        const std::string k = std::to_string(reinterpret_cast<uintptr_t>(f)) + "|" + std::to_string(int(cap * 4)) + "|" + std::to_string(int(maxw)) + "|" + s;
+        const auto it = memo.find(k);
+        if (it != memo.end()) L = it->second;
+        else { L = jlface::render_fit(*f, s, cap, maxw); if (memo.size() > 96) memo.clear(); memo[k] = L; }
+    }
     if (L.ok()) { c.image(L.img, x - L.left, base - L.base, float(L.img.w), float(L.img.h), al); return; }
     const jpart::Font& F = S.art->font; const jpskin::Painter P(S.art, nullptr);
     float sc = F.cap > 0 ? cap / float(F.cap) : 1.0f;
@@ -562,13 +570,24 @@ inline Pic paint_panel_a(const Set& S, const View& v)
     const jpart::Art& a = *S.art; const jpart::MenuA& m = *S.menu; const Extra& e = S.extra; const jpskin::Painter P(S.art, nullptr);
     const bool dim = v.focus != 1;
     const float W = kAPW, H = kAPH;
-    Canvas c; c.make(kAPW, kAPH);
-    panel(c, a, 0, 0, W, H, 48, dim ? 0.7f : 1.0f);
-    if (m.deco.ok()) c.image(m.deco, W - 70, 4, 64, 64, 0.8f);
+    // the part that does not move with the cursor (panel, deco, header, tags, rule, the row bands) is kept and copied (review M2: a cursor
+    // move re-composites only the rows)
+    const int nb = v.rows.empty() ? 0 : std::min(kARows, int(v.rows.size()) - v.scroll);
+    static thread_local std::string bkey; static thread_local Canvas base;
+    const std::string key = std::to_string(reinterpret_cast<uintptr_t>(&S)) + "|" + std::to_string(reinterpret_cast<uintptr_t>(S.faces)) + "|" + (dim ? "d" : "f") + "|" +
+                            std::to_string(nb);
+    if (key != bkey) {
+        base.make(kAPW, kAPH);
+        panel(base, a, 0, 0, W, H, 48, dim ? 0.7f : 1.0f);
+        if (m.deco.ok()) base.image(m.deco, W - 70, 4, 64, 64, 0.8f);
+        base.image(a.rule, 22, 58, W - 44, 8, dim ? 0.6f : 1.0f);
+        for (int k = 0; k < nb; k++) band(base, a, 18, float(kARowY + k * kARowPitch), W - 36, kBandH, dim ? 0.5f : 1.0f);
+        bkey = key;
+    }
+    Canvas c = base;
     const float tw_ = v.tags.empty() ? 0.0f : std::min(260.0f, P.tw(v.tags, 0.62f));
     face_say(c, S, &S.faces->off, 30, 48, v.rtitle, kAHeadCap, W - 120 - (tw_ > 0 ? tw_ + 20 : 0), dim ? 0.75f : 1.0f, false);
     if (tw_ > 0) say(c, a, W - 84 - tw_, 46, P.fit(v.tags, 260.0f, 0.62f), 0.62f, jpskin::AMBER, dim);   // GT1 style tags
-    c.image(a.rule, 22, 58, W - 44, 8, dim ? 0.6f : 1.0f);
     if (v.rows.empty()) {
         int k = 0;
         for (const std::string& l : wrap(P, v.about, W - 80.0f, 0.78f, 3)) say_c(c, a, P, W * 0.5f, 150.0f + 32.0f * k++, l, 0.78f, jpskin::WHITE, dim);
@@ -585,7 +604,6 @@ inline Pic paint_panel_a(const Set& S, const View& v)
         const int i = v.scroll + k; const Row& r = v.rows[size_t(i)];
         const float y = float(kARowY + k * kARowPitch);
         const bool on = !dim && i == v.sel;
-        band(c, a, 18, y, W - 36, kBandH, dim ? 0.5f : 1.0f);
         if (on) cursor(c, a, 18, y, W - 36, kBandH, 1.0f);
         say(c, a, 40, y + 29, P.fit(r.label, vcx - 120.0f - 40.0f, kRowSc), kRowSc, on ? jpskin::WHITE : jpskin::GREY, dim);
         float vw = 0;
@@ -635,9 +653,15 @@ inline Pic paint_panel_a(const Set& S, const View& v)
 inline Pic paint_help_a(const Set& S, const std::string& help)
 {
     const jpart::Art& a = *S.art; const jpart::MenuA& m = *S.menu; const jpskin::Painter P(S.art, nullptr);
-    Canvas c; c.make(1280, kAHelpH + 16);
-    c.image(m.help_pl, 0, 8, 1280, kAHelpH, 0.95f);
-    c.image(m.gold_line, 0, 2, 1280, 10, 0.9f); c.image(m.gold_line, 0, kAHelpH + 4, 1280, 10, 0.9f);
+    static thread_local std::string bkey; static thread_local Canvas base;   // the bar itself is kept; only the words change
+    const std::string key = std::to_string(reinterpret_cast<uintptr_t>(&m));
+    if (key != bkey) {
+        base.make(1280, kAHelpH + 16);
+        base.image(m.help_pl, 0, 8, 1280, kAHelpH, 0.95f);
+        base.image(m.gold_line, 0, 2, 1280, 10, 0.9f); base.image(m.gold_line, 0, kAHelpH + 4, 1280, 10, 0.9f);
+        bkey = key;
+    }
+    Canvas c = base;
     if (help.find('\n') != std::string::npos) {   // GT1's one-card explainer: up to three lines
         std::vector<std::string> ls; std::string cur;
         for (char ch : help) { if (ch == '\n') { ls.push_back(cur); cur.clear(); } else cur += ch; }

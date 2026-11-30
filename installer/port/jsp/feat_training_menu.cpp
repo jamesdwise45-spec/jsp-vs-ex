@@ -400,6 +400,7 @@ void draw()
     const jptskin::View v = make_view(*S);
     /* paint what changed before begin(): the overlay's edit lock stays short */
     const bool a = S->style_a();
+    const unsigned long long p0 = GetTickCount64();   /* TRAIN_MENU_LOG: the paint time of this view change (review M2) */
     if (a) {   /* STYLE A: the back (strips, slab, title), the list, the panel, the help bar, the guide strip */
         { const std::string k = v.key_back(); if (k != g_back_key || g_back.empty()) { g_back = jptskin::paint_back_a(*S, v); g_back_key = k; } }
         { const std::string k = "A" + v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_list_a(*S, v); g_pl.key = k; } }
@@ -410,6 +411,8 @@ void draw()
         { const std::string k = v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_right(*S, v); g_pr.key = k; } }
     }
     { const std::string k = v.key_guide(); if (k != g_pg.key) { g_pg.pic = jptskin::paint_guide(*S, v); g_pg.key = k; } }
+    if (logon()) { static unsigned long long worst = 0; const unsigned long long dt = GetTickCount64() - p0;
+        if (dt > 0) { worst = dt > worst ? dt : worst; std::printf("[trainmenu] paint %llu ms (worst %llu)\n", dt, worst); std::fflush(stdout); } }
     if (!jsp_overlay_begin(1280, 720)) return;
     auto blit = [](const jptskin::Pic& p) { if (!p.px.empty()) jsp_overlay_blit_rgba(p.x, p.y, p.w, p.h, p.px.data(), p.w * 4); };
     if (a) { for (const jptskin::Pic& p : g_back) blit(p); blit(g_ph.pic); }

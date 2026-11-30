@@ -277,7 +277,10 @@ inline Face build(Look look, const std::vector<jpart::LabelSrc>& src, const jpar
     if (!spaces.empty()) f.space = std::clamp(median(spaces), 0.32f, 0.8f);
     f.cap = caps.empty() ? 28.0f : median(caps);
     if (font && font->ok() && f.ok())
-        for (int c = 33; c < 127; c++) if (!f.g.count(char(c)) && font->g[c - 32].ok) f.g[char(c)] = patch(*font, char(c), look, f.cap);
+        for (int c = 33; c < 127; c++) if (!f.g.count(char(c)) && font->g[c - 32].ok) {
+            Glyph p = patch(*font, char(c), look, f.cap);
+            if (p.img.ok() && p.cap > 0) f.g[char(c)] = std::move(p);   // review M3: never a zero-cap glyph (render divides by it)
+        }
     return f;
 }
 
@@ -289,7 +292,7 @@ inline float advance(const Face& f, const std::string& s, float cap)
     float x = 0; bool first = true;
     for (char c : s) {
         if (c == ' ') { x += f.space * cap; continue; }
-        const auto it = f.g.find(c); if (it == f.g.end()) continue;
+        const auto it = f.g.find(c); if (it == f.g.end() || it->second.cap <= 0) continue;
         if (!first) x += f.track * cap;
         x += it->second.w * cap / it->second.cap; first = false;
     }
@@ -307,7 +310,7 @@ inline Label render(const Face& f, const std::string& s, float cap)
     float x = m; bool first = true;
     for (char ch : s) {
         if (ch == ' ') { x += f.space * cap; continue; }
-        const auto it = f.g.find(ch); if (it == f.g.end()) continue;
+        const auto it = f.g.find(ch); if (it == f.g.end() || it->second.cap <= 0 || !it->second.img.ok()) continue;
         const Glyph& g = it->second; const float k = cap / g.cap;
         if (!first) x += f.track * cap;
         c.image(g.img, x - g.l * k, base - g.base * k, g.img.w * k, g.img.h * k, 1.0f);
