@@ -615,6 +615,10 @@ extern "C" void jsp_gt_tick(void)
             }
         }
         if (fight_steady) g_run_match = true;
+        static unsigned long long diag_at = 0;   // g13: the panel saw no hits; one line every 20 s to see what it is fed
+        if (now - diag_at >= 20000) { diag_at = now;
+            std::printf("[ghostgt] panel feed: fight %d paused %d have %d | ghost hp %d/%d player hp %d/%d | runs %u damage %u\n", fight ? 1 : 0, paused ? 1 : 0,
+                        g_end_me.ok && g_end_op.ok ? 1 : 0, (int)g_end_me.hp, (int)g_end_me.hp_max, (int)g_end_op.hp, (int)g_end_op.hp_max, g_log.report().runs, g_log.report().damage); std::fflush(stdout); }
     }
     // FIX (run g9b): the end of a ghost match is the round's decision (the result word, or our time rule run out), or the fight HUD going
     // away, or the driver letting go: whichever comes first, counted once
