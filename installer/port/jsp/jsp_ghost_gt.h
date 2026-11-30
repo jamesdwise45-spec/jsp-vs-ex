@@ -596,14 +596,6 @@ struct Progress {
         else { r->losses++; r->streak = 0; }
     }
 };
-// NEVER SHOWN (the owner 2026-11-30: no win / loss data on screen; G_VS is in no row list). Kept only so the glue's old G_VS case still
-// builds until lane 4 drops it; delete with that case.
-inline std::string vs_value(const Progress::Row* r)
-{
-    if (!r) return "No matches yet";
-    char b[64]; std::snprintf(b, sizeof b, "%u - %u, best run %u", r->wins, r->losses, r->best);
-    return b;
-}
 
 // ---- GT1: style tags, worked out from the ghost's own tables when it loads (GHOST_SMART_PLAN.md 4.3; no file format change) -------------
 // Counts every choice of the most exact table (L0, else L1; distance band = nibble 0 of the key) by its chunk's class, direction and presses. Up to two
