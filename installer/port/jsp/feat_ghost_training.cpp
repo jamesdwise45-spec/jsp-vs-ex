@@ -845,7 +845,9 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
     case jgt::G_BACK: {
         if (dir != 2) return;
         if (g_flow.drill()) {   // GT1: End drill: no restart (the rules are practice already); the ghost lets go, the settings come back
-            if (g_flow.end_drill()) { g_place_kind = 0; jsp_ghost_gt_disarm("End drill"); say("the drill ended: practice as before"); g_gen++; }
+            if (g_flow.end_drill()) { g_place_kind = 0; jsp_ghost_gt_disarm("End drill"); say("the drill ended: practice as before"); g_gen++;
+                if (g_rules.active()) { state_set(g_rules.leave()); const int k = jsp_tr_redummy(); char b[16]; std::snprintf(b, sizeof b, "%d", k);
+                                        say("practice settings put back (dummy pads back on their driver: %s)", b); } }   // g17: at once, not on a later tick
             return;
         }
         int was = -1;
