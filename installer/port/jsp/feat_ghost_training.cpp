@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <map>
 #include <vector>
 #include "jsp_ghost_gt.h"
 #include "jsp_settings.h"
@@ -206,6 +207,75 @@ jgh::Obs g_end_me, g_end_op;        // the last situation of the match in play
 int g_wins = 0, g_losses = 0;
 std::string g_val;                  // the returned value text
 
+// ---- GT1: your record against each ghost (jgt::Progress, ghost_progress.txt beside play_settings.txt), the level each ghost was last
+// played at this session, "Delete my recordings" ----
+jgt::Progress g_prog; bool g_prog_read = false;
+std::map<std::string, int> g_lv_mem;   // ghost file -> the level chosen for it (this session)
+jgt::Confirm g_del;
+int g_rec_files = -1;                  // recordings on this PC (counted when the menu opens; -1 not yet)
+std::string progress_path()
+{
+    const std::string p = jps::io_path();
+    const size_t sl = p.find_last_of("\\/");
+    return (sl == std::string::npos ? std::string(".") : p.substr(0, sl)) + "\\ghost_progress.txt";
+}
+void read_progress()
+{
+    if (g_prog_read) return;
+    g_prog_read = true;
+    std::string t;
+    if (FILE* f = std::fopen(progress_path().c_str(), "rb")) { char b[4096]; size_t n; while ((n = std::fread(b, 1, sizeof b, f)) > 0 && t.size() < 262144) t.append(b, n); std::fclose(f); }
+    g_prog = jgt::Progress::parse(t);
+}
+void save_progress()
+{
+    const std::string p = progress_path(), tmp = p + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) { say("ghost record not saved: %s cannot be written", tmp.c_str()); return; }
+    const std::string t = g_prog.text();
+    const bool ok = std::fwrite(t.data(), 1, t.size(), f) == t.size();
+    std::fclose(f);
+#ifdef _WIN32
+    if (!ok || !MoveFileExA(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) { std::remove(tmp.c_str()); say("ghost record not saved: %s", p.c_str()); }
+#else
+    if (!ok || std::rename(tmp.c_str(), p.c_str())) { std::remove(tmp.c_str()); say("ghost record not saved: %s", p.c_str()); }
+#endif
+}
+std::string rec_dir()
+{
+#ifdef _WIN32
+    char p[MAX_PATH * 2];
+    const DWORD n = GetModuleFileNameA(NULL, p, sizeof p);
+    if (!n || n >= sizeof p) return "";
+    std::string s(p, n);
+    const size_t sl = s.find_last_of("\\/");
+    return (sl == std::string::npos ? std::string(".") : s.substr(0, sl)) + "\\run\\ghost_rec";
+#else
+    return "";
+#endif
+}
+// counts (del false) or deletes (del true) the recordings (*.csv in run\ghost_rec); returns how many; a file being written is skipped
+int recordings(bool del)
+{
+    int n = 0;
+#ifdef _WIN32
+    const std::string d = rec_dir();
+    if (d.empty()) return 0;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((d + "\\*.csv").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (!del) { n++; continue; }
+        if (DeleteFileA((d + "\\" + fd.cFileName).c_str())) n++;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    (void)del;
+#endif
+    return n;
+}
+
 void ensure_list()
 {
     const int ch = opp_char();
@@ -353,6 +423,7 @@ extern "C" void jsp_gt_tick(void)
     if (g_was_live && !live) {
         const int w = jgt::winner_of(g_end_me, g_end_op);
         if (w == 1) g_wins++; else if (w == 2) g_losses++;
+        if (w && picked() && picked()->ok) { read_progress(); g_prog.add(picked()->e.alias, picked()->e.character, g_flow.level(), w); save_progress(); }
         jgh::Stats st; think_now(&st);
         char b[32]; std::snprintf(b, sizeof b, "%d - %d", g_wins, g_losses);
         say("a ghost match ended: %s (wins - losses this session %s)", w == 1 ? "the player won" : w == 2 ? "the ghost won" : "no KO seen", b);
@@ -369,13 +440,14 @@ extern "C" int jsp_ghost_menu_match(void) { return g_flow.live() ? 1 : 0; }
 extern "C" int jsp_ghost_menu_rows(void) { read_consent(); return jsp_tr_active() ? (int)rows_now().size() : 0; }
 extern "C" int jsp_ghost_menu_cats(void) { return jgt::cats_for(g_flow.live()); }
 extern "C" const char* jsp_ghost_menu_cat_name(int c) { return jgt::cat_name(c); }
-extern "C" int jsp_ghost_menu_cat(int row) { return jgt::cat_of(id_of(row)); }
+extern "C" int jsp_ghost_menu_cat(int row) { return jgt::cat_of(id_of(row), g_flow.live()); }
 extern "C" const char* jsp_ghost_menu_label(int row) { return jgt::row_label(id_of(row)); }
 extern "C" int jsp_ghost_menu_kind(int row)
 {
     std::string w;
     const int id = id_of(row);
     if (id == jgt::G_RECORD) return jgt::kValue;   // the recorder has its own offline gate; the row works in 2 Players too
+    if (id == jgt::G_DELETE) return jgt::kAction;  // files on this PC only
     if (!usable(&w)) return jgt::kLocked;
     ensure_list();
     switch (id) {
@@ -390,7 +462,8 @@ extern "C" const char* jsp_ghost_menu_help(int row)
 {
     const int id = id_of(row);
     std::string w;
-    if (id != jgt::G_RECORD && !usable(&w)) { g_val = w == "Offline only" ? "Ghost matches are offline only: an online or rollback session is on." : "Ghost matches are for 1 Player Training."; return g_val.c_str(); }
+    if (id == jgt::G_DELETE && g_del.asked()) return "Cross again deletes every fight recording on this PC. Any other button: no.";
+    if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = w == "Offline only" ? "Ghost matches are offline only: an online or rollback session is on." : "Ghost matches are for 1 Player Training."; return g_val.c_str(); }
     if (id == jgt::G_RECORD) { read_consent(); return g_consent.help(); }
     if (id == jgt::G_LEVEL) {
         if (g_flow.live() && g_flow.next_level() != g_flow.level()) { g_val = std::string("Cross: Restart the match at ") + jgt::level_name(g_flow.next_level()) + "? (the game asks Yes / No)"; return g_val.c_str(); }
@@ -416,7 +489,7 @@ extern "C" const char* jsp_ghost_menu_value(int row)
 {
     const int id = id_of(row);
     std::string w;
-    if (id != jgt::G_RECORD && !usable(&w)) { g_val = w; return g_val.c_str(); }
+    if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = w; return g_val.c_str(); }
     ensure_list();
     jgh::Stats st; jgt::Think t;
     if (id >= jgt::G_THINK1) t = think_now(&st);
@@ -433,6 +506,9 @@ extern "C" const char* jsp_ghost_menu_value(int row)
     case jgt::G_CPU: g_val = jgt::summary_cpu(st); break;
     case jgt::G_PUNISH: g_val = jgt::summary_punished(st); break;
     case jgt::G_WINS: { char b[32]; std::snprintf(b, sizeof b, "%d - %d", g_wins, g_losses); g_val = b; break; }
+    case jgt::G_VS: { read_progress(); const Item* it = picked();
+        g_val = it && it->ok ? jgt::vs_value(g_prog.find(it->e.alias, it->e.character, g_flow.live() ? g_flow.level() : g_flow.next_level())) : std::string("-"); break; }
+    case jgt::G_DELETE: if (g_rec_files < 0) g_rec_files = recordings(false); g_val = jgt::delete_value(g_rec_files, g_del.asked()); break;
     default: g_val = ""; break;
     }
     return g_val.c_str();
@@ -443,12 +519,19 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
     const int id = id_of(row);
     g_go = 0;
     if (id == jgt::G_RECORD) { read_consent(); if (g_consent.press(dir)) save_record(g_consent.on()); return; }
+    if (id == jgt::G_DELETE) {   // GT1: Cross asks, a second Cross deletes every recording on this PC
+        if (g_del.press(dir)) { const int n = recordings(true); char b[16]; std::snprintf(b, sizeof b, "%d", n); say("Delete my recordings: %s files deleted", b); g_rec_files = -1; }
+        return;
+    }
+    g_del.forget();
     std::string w; if (!usable(&w)) return;
     ensure_list();
     switch (id) {
     case jgt::G_GHOST:
         if (g_flow.live() || g_list.size() < 2 || dir == 2) return;
+        if (picked()) g_lv_mem[picked()->e.path] = g_flow.next_level();   // GT1: each ghost keeps its own level this session
         g_pick = (g_pick + (dir < 0 ? (int)g_list.size() - 1 : 1)) % (int)g_list.size();
+        if (picked()) { const auto it = g_lv_mem.find(picked()->e.path); g_flow.set_next(it != g_lv_mem.end() ? it->second : jgt::kDefaultLevel); }
         break;
     case jgt::G_LEVEL:
         if (dir == 2) {   // Cross: in a match with another level chosen, ask the game to restart at it
@@ -484,5 +567,20 @@ extern "C" void jsp_ghost_menu_opened(int game_row)
     g_time_was = -1;
     g_flow.revert();
 }
-extern "C" void jsp_ghost_menu_closed(void) { g_consent.forget_ask(); }
+extern "C" void jsp_ghost_menu_closed(void) { g_consent.forget_ask(); g_del.forget(); g_rec_files = -1; }
+
+/* GT1: the ghost screens' data for the menu painter (lane menu-a styles them; this file keeps the meaning). Pure reads on the pad-read
+ * thread. think: "What would they do?" now; st: this match's numbers; vs: your record against this ghost at this level (null when none). */
+extern "C++" bool jsp_ghost_gt_panel(jgt::Think* think, jgh::Stats* st, const jgt::Progress::Row** vs, std::string* alias, int* level)
+{
+    jgh::Stats s; const jgt::Think t = think_now(&s);
+    if (think) *think = t;
+    if (st) *st = s;
+    read_progress();
+    const Item* it = picked();
+    if (vs) *vs = it && it->ok ? g_prog.find(it->e.alias, it->e.character, g_flow.level()) : nullptr;
+    if (alias) *alias = it ? it->e.alias : std::string();
+    if (level) *level = g_flow.level();
+    return g_flow.live();
+}
 #endif  // JSP_US_CODE

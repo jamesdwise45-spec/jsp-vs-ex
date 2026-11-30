@@ -86,7 +86,7 @@ int main(int argc, char** argv)
                 const std::string l = row_label(id), h = row_help(id);
                 CHECK(ascii(l) && ascii(h) && !l.empty() && l.size() <= 24);
                 CHECK(l.find("L0") == std::string::npos && h.find("L0") == std::string::npos && h.find("Lab") == std::string::npos);
-                CHECK(cat_of(id) < cats_for(m != 0));
+                CHECK(cat_of(id, m != 0) < cats_for(m != 0));
                 rec |= id == G_RECORD; start |= id == G_START; back |= id == G_BACK; think |= id == G_THINK1;
             }
             CHECK(rec);
@@ -163,6 +163,28 @@ int main(int argc, char** argv)
         CHECK(summary_line(s, 2).find("Normal") != std::string::npos);
         jgh::Stats z; CHECK(summary_played(z) == "-");
         jgh::Obs a, b; a.ok = b.ok = true; a.hp = 0; b.hp = 500; CHECK(winner_of(a, b) == 1); CHECK(winner_of(b, a) == 2); a.hp = 10; CHECK(winner_of(a, b) == 0);
+    }
+    // ---- GT1: your record against each ghost (ghost_progress.txt) and the two-press delete
+    {
+        Progress p;
+        p.add("synth test", 39, 2, 1); p.add("synth test", 39, 2, 1); p.add("synth test", 39, 2, 2); p.add("synth test", 39, 2, 1);
+        p.add("synth test", 39, 3, 2); p.add("synth test", 39, 2, 0);   // 0 (no KO seen) is not counted
+        const Progress::Row* r = p.find("synth test", 39, 2);
+        CHECK(r && r->wins == 3 && r->losses == 1 && r->streak == 1 && r->best == 2);
+        CHECK(p.find("synth test", 39, 3) && p.find("synth test", 39, 3)->losses == 1 && !p.find("synth test", 17, 2));
+        const std::string t = p.text();
+        Progress q = Progress::parse(t + "garbage line\r\nbad\t1\t9\t0\t0\t0\t0\r\n# a comment\r\n");
+        CHECK(q.rows.size() == 2 && q.find("synth test", 39, 2) && q.find("synth test", 39, 2)->best == 2);
+        CHECK(q.other.size() >= 2 && q.text().find("garbage line") != std::string::npos);   // unknown lines are kept
+        CHECK(Progress::parse(q.text()).rows.size() == 2);
+        CHECK(vs_value(nullptr) == "No matches yet" && vs_value(r).find("3 - 1") == 0);
+        Progress big; for (int i = 0; i < 600; i++) big.add("a" + std::to_string(i), 1, 1, 1);
+        CHECK(big.rows.size() == kMaxProgress);
+        Confirm c;
+        CHECK(!c.press(2) && c.asked() && c.press(2) && !c.asked());   // Cross, Cross: do it
+        CHECK(!c.press(2) && !c.press(1) && !c.asked());               // anything else: the ask is gone
+        c.press(2); c.forget(); CHECK(!c.asked());
+        CHECK(delete_value(0, false) == "None on this PC" && delete_value(1, false) == "1 recording" && delete_value(14, true) == "Delete 14? Cross");
     }
     std::printf("ghost_gt_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

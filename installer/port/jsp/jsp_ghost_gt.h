@@ -325,14 +325,20 @@ private:
 
 // ---- the menu rows ----------------------------------------------------------------------------------------------------------------------
 // Practice (a Training fight): one "Ghost" category. A ghost match: "Ghost", "What would they do?" (entered on purpose), "This Match".
-enum RowId { G_GHOST = 0, G_LEVEL, G_START, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, kRowIds };
+enum RowId { G_GHOST = 0, G_LEVEL, G_START, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS,
+             G_VS, G_DELETE, kRowIds };   // GT1: G_VS your record against this ghost (ghost_progress.txt), G_DELETE "Delete my recordings"
 enum Kind { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
 inline std::vector<int> rows_for(bool match)
 {
-    if (match) return { G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS };
-    return { G_GHOST, G_LEVEL, G_START, G_RECORD };
+    if (match) return { G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, G_VS };
+    return { G_GHOST, G_LEVEL, G_VS, G_START, G_RECORD, G_DELETE };
 }
-inline int cat_of(int id) { return id >= G_PLAYED ? 2 : id >= G_THINK1 ? 1 : 0; }
+inline int cat_of(int id, bool match = true)
+{
+    if (id == G_VS) return match ? 2 : 0;
+    if (id == G_DELETE) return 0;
+    return id >= G_PLAYED ? 2 : id >= G_THINK1 ? 1 : 0;
+}
 inline int cats_for(bool match) { return match ? 3 : 1; }
 inline const char* cat_name(int c) { return c == 1 ? "What would they do?" : c == 2 ? "This Match" : "Ghost"; }
 inline const char* row_label(int id)
@@ -352,6 +358,8 @@ inline const char* row_label(int id)
     case G_CPU: return "CPU filled in";
     case G_PUNISH: return "Learned to punish you";
     case G_WINS: return "Wins - losses";
+    case G_VS: return "Your record";
+    case G_DELETE: return "Delete my recordings";
     default: return "Ghost";
     }
 }
@@ -365,8 +373,95 @@ inline const char* row_help(int id)
     case G_BACK: return "Restarts this fight with the practice rules and your settings as they were.";
     case G_SURE: return "How much of the ghost's play this answer comes from.";
     case G_WINS: return "Your wins and losses against ghosts this session. No J-Points or records.";
+    case G_VS: return "Your wins and losses against this ghost at this level, kept on this PC (ghost_progress.txt).";
+    case G_DELETE: return "Deletes every fight recording on this PC. Cross, then Cross again to confirm.";
     default: return "This match so far. Testers: please report these numbers.";
     }
+}
+
+// ---- GT1: your record against each ghost (ghost_progress.txt beside play_settings.txt; this PC only) --------------------------------------
+// One line per ghost and level: alias<TAB>character<TAB>level<TAB>wins<TAB>losses<TAB>streak<TAB>best. Unknown or bad lines are kept as they
+// were (a newer game may add fields); at most kMaxProgress rows.
+inline constexpr size_t kMaxProgress = 512;
+struct Progress {
+    struct Row { std::string alias; int character = -1, level = 0; uint32_t wins = 0, losses = 0, streak = 0, best = 0; };
+    std::vector<Row> rows;
+    std::vector<std::string> other;   // lines that are not rows (kept)
+    static bool split_row(const std::string& l, Row* r)
+    {
+        std::vector<std::string> f; std::string cur;
+        for (char c : l) { if (c == '\t') { f.push_back(cur); cur.clear(); } else if (c != '\r') cur += c; }
+        f.push_back(cur);
+        if (f.size() < 7 || !jgh::alias_ok(f[0])) return false;
+        auto num = [](const std::string& x, uint32_t* v) { if (x.empty() || x.size() > 9) return false; uint32_t n = 0; for (char c : x) { if (c < '0' || c > '9') return false; n = n * 10 + uint32_t(c - '0'); } *v = n; return true; };
+        uint32_t ch, lv;
+        if (!num(f[1], &ch) || !num(f[2], &lv) || ch > 999 || lv < 1 || lv > 4) return false;
+        if (!num(f[3], &r->wins) || !num(f[4], &r->losses) || !num(f[5], &r->streak) || !num(f[6], &r->best)) return false;
+        r->alias = f[0]; r->character = int(ch); r->level = int(lv);
+        return true;
+    }
+    static Progress parse(const std::string& text)
+    {
+        Progress p; size_t a = 0;
+        while (a < text.size()) {
+            size_t b = text.find('\n', a); if (b == std::string::npos) b = text.size();
+            const std::string l = text.substr(a, b - a); a = b + 1;
+            if (l.empty() || l == "\r") continue;
+            Row r;
+            if (l[0] != '#' && p.rows.size() < kMaxProgress && split_row(l, &r)) p.rows.push_back(r); else p.other.push_back(l);
+        }
+        return p;
+    }
+    std::string text() const
+    {
+        std::string t = "# J-Stars ghost record (this PC only): alias, character, level, wins, losses, streak, best streak\r\n";
+        for (const std::string& l : other) if (l.rfind("# J-Stars ghost record", 0) != 0) t += l + "\r\n";
+        for (const Row& r : rows) {
+            char b[96]; std::snprintf(b, sizeof b, "\t%d\t%d\t%u\t%u\t%u\t%u\r\n", r.character, r.level, r.wins, r.losses, r.streak, r.best);
+            t += r.alias + b;
+        }
+        return t;
+    }
+    const Row* find(const std::string& alias, int ch, int level) const
+    {
+        for (const Row& r : rows) if (r.alias == alias && r.character == ch && r.level == level) return &r;
+        return nullptr;
+    }
+    // a match's result: winner 1 = the player won, 2 = the ghost won (winner_of); 0 is not counted
+    void add(const std::string& alias, int ch, int level, int winner)
+    {
+        if (winner != 1 && winner != 2) return;
+        Row* r = nullptr;
+        for (Row& x : rows) if (x.alias == alias && x.character == ch && x.level == level) { r = &x; break; }
+        if (!r) { if (rows.size() >= kMaxProgress) return; Row n; n.alias = alias; n.character = ch; n.level = level; rows.push_back(n); r = &rows.back(); }
+        if (winner == 1) { r->wins++; r->streak++; if (r->streak > r->best) r->best = r->streak; }
+        else { r->losses++; r->streak = 0; }
+    }
+};
+inline std::string vs_value(const Progress::Row* r)
+{
+    if (!r) return "No matches yet";
+    char b[64]; std::snprintf(b, sizeof b, "%u - %u, best run %u", r->wins, r->losses, r->best);
+    return b;
+}
+
+// ---- GT1: a two-press confirm (Delete my recordings): the first Cross asks, a second Cross does it; anything else forgets the ask -------
+class Confirm {
+public:
+    bool asked() const { return asked_; }
+    // true = do it now
+    bool press(int dir) { if (dir != 2) { asked_ = false; return false; } if (!asked_) { asked_ = true; return false; } asked_ = false; return true; }
+    void forget() { asked_ = false; }
+private:
+    bool asked_ = false;
+};
+inline std::string delete_value(int files, bool asked)
+{
+    if (files <= 0) return "None on this PC";
+    char b[48];
+    if (asked) std::snprintf(b, sizeof b, "Delete %d? Cross", files);
+    else std::snprintf(b, sizeof b, "%d recording%s", files, files == 1 ? "" : "s");
+    return b;
 }
 
 }  // namespace jgt
