@@ -101,6 +101,12 @@ struct Extra {
     std::vector<float> slot;  // the centres of star_row's five stars
     Image arrow_r, arrow_l, arrow_up, arrow_dn;   // window_yazirushi_000 and its mirror / turns
     Image btn_select, btn_triangle, btn_square, btn_r1;   // pad_texture.srd glyphs the in-fight key line needs (Cross / Circle are Art.pad)
+    // GHOST WORKSHOP (lane 5b): the Workshop guide strip's other glyphs (Start: pad_texture.srd; L1: the online title set's shougou.srd), the
+    // grey empty chevron (level_010 is not in the Options set we read: the lit one greyed stands in), and the Character Select card set's
+    // portraits when found (else the ghost card shows the name in the gold face in a chip of the pause panel)
+    Image btn_l1, btn_start;
+    std::map<int, Image> portrait;   // character id -> _rgb8_256_chara_ico_NNN (optional)
+    Image chip_frame;                // _rgb8_chip_waku_006 (optional)
     bool keys_ok() const { return btn_select.ok() && btn_triangle.ok() && btn_square.ok() && btn_r1.ok(); }
     bool stars_ok() const { return star_on.ok() && star_row.ok() && slot.size() == 5; }
     bool arrows_ok() const { return arrow_r.ok() && arrow_l.ok() && arrow_up.ok() && arrow_dn.ok(); }
@@ -138,7 +144,16 @@ inline Extra load_extra(jmods::Io& io, std::vector<std::string>& log)
         jpart::stpk_get(am, "pad_texture.srd", s) && jpart::stpk_get(av, "pad_texture.srdv", sv)) {
         e.btn_select = srd_image16(s, sv, "00_sys_select.png"); e.btn_triangle = srd_image16(s, sv, "04_sys_triangle.png");
         e.btn_square = srd_image16(s, sv, "03_sys_square.png"); e.btn_r1 = srd_image16(s, sv, "09_sys_r1.png");
+        e.btn_start = srd_image16(s, sv, "01_sys_start.png");
     } else log.push_back("pad_texture (key glyphs): not found");
+    {   // GHOST WORKSHOP: L1 (the online battle title set, as jsp_online_art.h reads it); optional (the guide then names L1 / R1 in words)
+        Bytes om, ov, im, iv, ss, ssv;
+        if (jpart::cpk_get(io, p, "progress/online/battle/progress_scene_online_battle_ALL_m.pak", om) &&
+            jpart::cpk_get(io, p, "progress/online/battle/progress_scene_online_battle_ALL_v.pak", ov) && jpart::stpk_get(om, "online_shougou_ALL_m.pak", im) &&
+            jpart::stpk_get(ov, "online_shougou_ALL_v.pak", iv) && jpart::stpk_get(im, "shougou.srd", ss) && jpart::stpk_get(iv, "shougou.srdv", ssv))
+            e.btn_l1 = srd_image16(ss, ssv, "06_sys_l1.png");
+        if (!e.btn_l1.ok()) log.push_back("shougou (L1 glyph): not found");
+    }
     return e;
 }
 // The game's strings the menu shows, beyond the ones jsp_pick_art.h reads (V_Pause and I_Button, US). Same message tables as load_art.
@@ -702,6 +717,80 @@ inline Pic paint_help_a(const Set& S, const std::string& help)
 // bar_plain / bar_edit), the dialog scales in (6, scale_pic) while its numbers count up (10, paint_ws_dialog count), the toast slides
 // (4) and stays 2 s, a finished setup flips the card (scale X 1 -> 0 -> 1, scale_pic_x).
 // ======================================================================================================================================
+// ---- shared private helpers (lane 5b; lane 5c's dialog / help / guide / toast painters use them too) -----------------------------------
+// Layout (1280 x 720 layout space). The ghost card left, the right panel beside it, both between the title slab (y 52..144) and the help
+// bar (kAHelpY 560); the dialog centred over them; the toast under the top strip.
+constexpr int kWsCardX = 36, kWsCardY = 150, kWsCardW = 400, kWsCardH = 402;
+constexpr int kWsPanX = 452, kWsPanY = 150, kWsPanW = 792, kWsPanH = 402;
+constexpr int kWsRowY = 66, kWsRowPitch = 42, kWsBandH = 38;          // the panel's rows (panel coordinates)
+constexpr int kWsRowsAll = 7, kWsRowsBars = 5;                        // visible rows without / with the "Your ghost here" block
+constexpr int kWsSlotW = 30, kWsSlotPitch = 34, kWsStripX = 232;      // the 7 chevron slots (-3..+3) of a slider row
+constexpr int kWsLabelX = 36, kWsLabelW = 176;                        // a row's words
+constexpr int kWsValX = 506;                                          // a slider's value words (left aligned, after the strip and its arrow)
+constexpr int kWsValCX = kWsPanW - 170, kWsValW = 270;                // other rows: the value column's centre and width
+constexpr int kWsBarX = 270, kWsBarW = 300, kWsBarH = 14;             // the reply bars' tracks (panel coordinates)
+constexpr int kWsMeterX = 24, kWsMeterY = 182, kWsMeterW = 352, kWsMeterH = 16;   // the Still you meter (card coordinates)
+constexpr int kWsDlgW = 820, kWsDlgH = 420, kWsDlgY = 150;            // the Why? card / setup dialog
+constexpr int kWsToastY = 104, kWsToastH = 64;
+constexpr float kWsRowSc = 0.80f, kWsValSc = 0.76f, kWsSmallSc = 0.62f, kWsHelpSc = 0.72f;
+constexpr float kWsDimAlpha = 0.55f;                                  // the window not in use, a dimmed arrow (Style A, design 10A.5)
+constexpr double kWsFloor = 0.60;                                     // Still you's floor (design 9.2; jgw::kFloor)
+// Palette (the tones Style A already uses; never colour alone: every value is also in words or digits)
+struct WsTone { uint8_t r, g, b; };
+constexpr WsTone kWsWhite{ 255, 255, 255 }, kWsGrey{ 190, 190, 190 }, kWsAmber{ 255, 204, 40 }, kWsGold{ 255, 214, 90 }, kWsDim{ 150, 150, 150 },
+                 kWsInk{ 24, 24, 24 };                                // kWsInk: words on the light guide strip / the gold sweep
+// Motion: pure functions of a 0..1 time (frame / frames), so a frame at a fixed time is always the same picture (deterministic)
+inline float ws_clamp01(float t) { return t < 0 ? 0.0f : t > 1 ? 1.0f : t; }
+inline float ws_lerp(float a, float b, float t) { return a + (b - a) * t; }
+inline float ws_t(int frame, int frames) { return frames <= 0 ? 1.0f : ws_clamp01(float(frame) / float(frames)); }
+inline float ws_ease_out(float t) { t = ws_clamp01(t); const float u = 1 - t; return 1 - u * u * u; }                 // cubic: fast, then settles
+inline float ws_ease_in(float t) { t = ws_clamp01(t); return t * t * t; }
+inline float ws_ease_in_out(float t) { t = ws_clamp01(t); return t < 0.5f ? 4 * t * t * t : 1 - std::pow(-2 * t + 2, 3.0f) / 2; }
+inline float ws_ease_out_back(float t, float k = 1.70158f) { t = ws_clamp01(t); const float u = t - 1; return 1 + (k + 1) * u * u * u + k * u * u; }   // overshoots, then settles (scale-ins)
+// "one row after another": row i starts `gap` frames after row i - 1 and takes `frames`
+inline float ws_stagger(int frame, int i, int gap, int frames) { return ws_ease_out(ws_t(frame - i * gap, frames)); }
+// the card flip: scale X 1 -> 0 (old face) then 0 -> 1 (new face) over `frames`; back = the new face shows
+inline float ws_flip_scale(int frame, int frames, bool* back)
+{
+    const float t = ws_t(frame, frames);
+    if (back) *back = t >= 0.5f;
+    return t < 0.5f ? 1 - ws_ease_in(t * 2) : ws_ease_out(t * 2 - 1);
+}
+// a value easing from a to b (the meter, a reply bar)
+inline float ws_ease_value(float a, float b, int frame, int frames) { return ws_lerp(a, b, ws_ease_out(ws_t(frame, frames))); }
+// Text: SpFt at (x, base line) with a tone and alpha; a soft dark drop under light words (as the help bar's)
+inline float ws_tw(const Set& S, const std::string& s, float sc) { const jpskin::Painter P(S.art, nullptr); return P.tw(s, sc); }
+inline std::string ws_fit(const Set& S, const std::string& s, float w, float sc) { const jpskin::Painter P(S.art, nullptr); return P.fit(s, w, sc); }
+inline std::vector<std::string> ws_wrap(const Set& S, const std::string& s, float w, float sc, int maxl) { const jpskin::Painter P(S.art, nullptr); return wrap(P, s, w, sc, maxl); }
+inline void ws_text(Canvas& c, const Set& S, float x, float base, const std::string& s, float sc, WsTone t, float al = 1.0f, bool drop = false)
+{
+    if (drop) for (int dy = 1; dy <= 2; dy++) c.text(S.art->font, x + 1, base + float(dy), s, sc, 0, 0, 0, 0.35f * al);
+    c.text(S.art->font, x, base, s, sc, t.r, t.g, t.b, al);
+}
+inline void ws_text_c(Canvas& c, const Set& S, float cx, float base, const std::string& s, float sc, WsTone t, float al = 1.0f, bool drop = false)
+{ ws_text(c, S, cx - ws_tw(S, s, sc) * 0.5f, base, s, sc, t, al, drop); }
+inline void ws_text_r(Canvas& c, const Set& S, float rx, float base, const std::string& s, float sc, WsTone t, float al = 1.0f, bool drop = false)
+{ ws_text(c, S, rx - ws_tw(S, s, sc), base, s, sc, t, al, drop); }
+// A number counting up (the Why? card's big numbers): every digit run in `s` shown at ease_out(count) of its value ("31%" at 0.5 -> "27%")
+inline std::string ws_count_word(const std::string& s, float count)
+{
+    const float k = ws_ease_out(count);
+    std::string o;
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] < '0' || s[i] > '9') { o += s[i++]; continue; }
+        long v = 0; size_t j = i; while (j < s.size() && s[j] >= '0' && s[j] <= '9' && j - i < 9) v = v * 10 + (s[j++] - '0');
+        o += std::to_string(long(std::lround(double(v) * k)));
+        i = j;
+    }
+    return o;
+}
+// Pictures: a canvas as a Pic at (x, y); a copy with its alpha multiplied (the overlay has no alpha: fades are pre-made copies)
+inline Pic ws_alpha(const Pic& p, float a)
+{
+    Pic o = p; a = ws_clamp01(a);
+    for (size_t i = 3; i < o.px.size(); i += 4) o.px[i] = uint8_t(o.px[i] * a + 0.5f);
+    return o;
+}
 struct WsRow {
     std::string label, value;                  // SpFt words (Model::label / value), ASCII
     int kind = 0;                              // jgw::RowKind: 0 value (arrows on the selected row), 1 action (Cross + value), 2 read-only, 3 locked
@@ -764,7 +853,36 @@ struct WsSprites {
     bool ok() const { return cursor.w > 0 && meter_fill.w > 0; }
 };
 inline bool ws_ok(const Set& S) { return S.style_a(); }   // the Workshop draws only in Style A (else the menu keeps the Ghost category's rows)
-inline WsGeom ws_geom(const Set& S, const WsView& v) { (void)S; (void)v; return WsGeom(); }
+// visible rows of the panel: fewer when the "Your ghost here" block sits under them
+inline int ws_visible_rows(const WsView& v) { return v.show_bars ? kWsRowsBars : kWsRowsAll; }
+// the "Your ghost here" block's top (panel coordinates)
+inline int ws_bars_top() { return kWsRowY + kWsRowsBars * kWsRowPitch + 6; }
+inline WsGeom ws_geom(const Set& S, const WsView& v)
+{
+    WsGeom g;
+    g.card = { kWsCardX, kWsCardY, kWsCardW, kWsCardH };
+    g.panel = { kWsPanX, kWsPanY, kWsPanW, kWsPanH };
+    g.meter = { kWsCardX + kWsMeterX, kWsCardY + kWsMeterY, kWsMeterW, kWsMeterH };
+    g.visible_rows = ws_visible_rows(v);
+    const int n = int(v.rows.size());
+    for (int k = 0; k < g.visible_rows && v.scroll + k < n; k++) {
+        const WsRow& r = v.rows[size_t(v.scroll + k)];
+        const int y = kWsPanY + kWsRowY + k * kWsRowPitch;
+        g.row.push_back({ kWsPanX + 18, y, kWsPanW - 36, kWsBandH });
+        std::vector<WsRect> sl;
+        if (r.type == 1 /* jgw::R_SLIDER */)
+            for (int i = 0; i < 7; i++) sl.push_back({ kWsPanX + kWsStripX + i * kWsSlotPitch, y + (kWsBandH - kWsSlotW) / 2, kWsSlotW, kWsSlotW });
+        g.slot.push_back(sl);
+    }
+    const int by = kWsPanY + ws_bars_top();
+    for (int i = 0; i < 3; i++) g.bar[i] = { kWsPanX + kWsBarX, by + 40 + i * 32, kWsBarW, kWsBarH };
+    g.dialog = { (1280 - kWsDlgW) / 2, kWsDlgY, kWsDlgW, kWsDlgH };
+    int tw = 0;
+    if (!v.toast.empty() && S.art && S.art->font.ok()) tw = int(ws_tw(S, v.toast, 0.8f));
+    const int TW = std::min(1220, std::max(320, tw + 64));
+    g.toast = { (1280 - TW) / 2, kWsToastY, TW, kWsToastH };
+    return g;
+}
 inline WsSprites ws_sprites(const Set& S) { (void)S; return WsSprites(); }
 inline std::vector<Pic> paint_ws_back(const Set& S, const WsView& v) { (void)S; (void)v; return {}; }   // comic strips (purple), the title slab "Ghost Workshop"
 inline Pic paint_ws_card(const Set& S, const WsView& v) { (void)S; (void)v; return Pic(); }             // portrait in its chip frame, name, tags, level, "STILL YOU 86%", the pages
