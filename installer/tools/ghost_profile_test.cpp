@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -140,10 +141,22 @@ int main(int argc, char** argv)
         r.best_ok = false; f = jgp::compile(r, 4);
         bool zero = true; for (int8_t v : f.step) zero &= v == 0;
         check(zero && !f.on, "Full with no My best data yet: Like me (off), never the style edits"); }
+    {   // 13.R.3: Full also ignores family rules and level overrides; it equals the plain My best tune exactly
+        jgp::Profile r; r.best_ok = true; r.best[kAggr] = 2; r.best[kDef] = -1;
+        FamilyRule a; a.family = 0x11; a.use = kUseNever; r.fam.push_back(a); FamilyRule b; b.family = 0x22; b.use = kUseFav3; b.opener = 200; r.fam.push_back(b);
+        r.lvl[3].react = 5; r.lvl[3].punish = 0; r.lvl[3].temp_x100 = 300; r.lvl[0].react = -2;
+        jgp::Profile clean; clean.best_ok = true; std::memcpy(clean.best, r.best, sizeof r.best);
+        const Tune f = jgp::compile(r, 4), ref = jgp::compile(clean, 4), e = jgp::compile(r, 1);
+        bool eq = f.on == ref.on && f.fam.empty() && std::memcmp(f.step, ref.step, sizeof f.step) == 0 && std::memcmp(f.cls_band, ref.cls_band, sizeof f.cls_band) == 0 &&
+                  std::memcmp(f.dir_band, ref.dir_band, sizeof f.dir_band) == 0 && f.guard_when_attacked == ref.guard_when_attacked && f.temp_mul == ref.temp_mul &&
+                  f.ngram_beta == ref.ngram_beta && f.punish_shift == ref.punish_shift;
+        for (int i = 0; i < 4; i++) eq &= jgp::level_default(f.lvl[i]);
+        check(eq && f.on && f.step[kAggr] == 2, "Full with bans, favours and level overrides set: exactly the My best tune, no family rules, no overrides");
+        check(e.fam.size() == 2 && e.lvl[0].react == -2 && e.lvl[3].react == 5, "Easy keeps the family rules and level overrides"); }
     {   jgp::Profile r; r.lvl[2].react = 3; r.lvl[2].punish = 50; Tune t = jgp::compile(r, 3);
         check(t.on && t.lvl[2].react == 3 && t.lvl[2].punish == 50 && t.lvl[0].punish == 0xFF, "level overrides reach the tune (and turn it on)"); }
     {   jgp::Profile r; FamilyRule a; a.family = 7; a.use = kUseNever; r.fam.push_back(a); FamilyRule b; b.family = 9; r.fam.push_back(b);
-        Tune t = jgp::compile(r, 4); check(t.on && t.fam.size() == 1 && t.fam[0].family == 7 && t.fam[0].use == kUseNever, "family rules copied, default ones left out"); }
+        Tune t = jgp::compile(r, 3); check(t.on && t.fam.size() == 1 && t.fam[0].family == 7 && t.fam[0].use == kUseNever, "family rules copied, default ones left out"); }
     {   bool all = true;
         for (int i = 0; i < jgp::kPresetCount; i++) for (int lv = 1; lv <= 4; lv++) {
             jgp::Profile r; jgp::apply_preset(&r, jgp::kPresets[i].id, mb); Tune t = jgp::compile(r, lv);
@@ -166,7 +179,7 @@ int main(int argc, char** argv)
             for (const Action& a : g1.act) { FamilyRule fr; fr.family = family_id(a); fr.use = kUseNever; r.fam.push_back(fr); }
             std::sort(r.fam.begin(), r.fam.end(), [](const FamilyRule& x, const FamilyRule& y) { return x.family < y.family; });
             r.fam.erase(std::unique(r.fam.begin(), r.fam.end(), [](const FamilyRule& x, const FamilyRule& y) { return x.family == y.family; }), r.fam.end());
-            const Tune all = jgp::compile(r, 4), capped = jgp::compile(r, 4, &g1);
+            const Tune all = jgp::compile(r, 3), capped = jgp::compile(r, 3, &g1);
             check(ban_share(g1, all) > 0.30 && ban_share(g1, capped) <= 0.30 + 1e-9 && !capped.fam.empty(),
                   "ban cap: all " + std::to_string(r.fam.size()) + " families banned -> " + std::to_string(ban_share(g1, capped)) + " of decisions with the ghost given");
         }

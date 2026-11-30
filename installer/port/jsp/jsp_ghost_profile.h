@@ -331,12 +331,13 @@ inline jgh::Tune compile(const Profile& p, int level, const jgh::Ghost* g)
 {
     jgh::Tune t;
     level_steps(p, level, t.step);
-    for (int i = 0; i < 4; i++) t.lvl[i] = p.lvl[i];
-    for (const jgh::FamilyRule& r : p.fam) if (r.family && !detail::rule_default(r)) t.fam.push_back(r);
+    const bool full = level == kLevelFull;   // 13.R.3: Full = the player at their best, nothing else (no rules, no overrides)
+    if (!full) for (int i = 0; i < 4; i++) t.lvl[i] = p.lvl[i];
+    if (!full) for (const jgh::FamilyRule& r : p.fam) if (r.family && !detail::rule_default(r)) t.fam.push_back(r);
     jgh::tune_from_steps(&t);   // keeps fam and lvl, sets on
     bool any = !t.fam.empty();
     for (int i = 0; i < jgh::kSliders; i++) any |= t.step[i] != 0;
-    for (int i = 0; i < 4; i++) any |= !level_default(p.lvl[i]);
+    for (int i = 0; i < 4; i++) any |= !level_default(t.lvl[i]);
     t.on = any;
     if (g) jgh::tune_clamp(&t, *g);   // + the 30 % ban cap on this ghost (drops the rarest bans first)
     else jgh::tune_clamp(&t);
