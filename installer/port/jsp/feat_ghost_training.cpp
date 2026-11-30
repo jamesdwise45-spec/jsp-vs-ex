@@ -400,6 +400,7 @@ jgt::Report panel_report();
 bool have_panel();
 jgt::Report g_drill_report;
 unsigned long long g_commit_at = 0;   // a Restart request's Yes, until the reload is seen
+jgt::RestartWatch g_rwatch;           // the reload that confirms it (from the pause going away; ticks, not a wall-clock window)
 int g_commit_req = 0, g_commit_level = 2, g_prev_level = 2;
 bool g_run_match = false;           // the driver's current run is a ghost match (not a drill)
 bool g_counted = false;             // this ghost match's end is counted (g9b: the driver stays on through the game's Results screen)
@@ -1035,12 +1036,14 @@ extern "C" void jsp_gt_tick(void)
     // comes up, which counted as a Yes; now the pause must stay away kYesMs (a No brings the pause list back: jsp_ghost_menu_opened).
     constexpr unsigned long long kYesMs = 400;
     const unsigned long long now = GetTickCount64();
-    if (!pend || paused) gone_at = 0; else if (!gone_at) gone_at = now;
+    if (!pend || paused) { gone_at = 0; if (!g_commit_at) g_rwatch.stop(); }
+    else if (!gone_at) { gone_at = now; if (!g_commit_at) g_rwatch.begin(now); }   // the reload watch starts when the pause goes
+    g_rwatch.see(now, fight, paused);
 #if JSP_GT_CC
     if (g_cc_req && !g_flow.pending() && gone_at && now - gone_at >= kYesMs) {   // our restart for the edits happened: a fresh match with them
         g_cc_req = false; g_time_was = -1;
         g_run_match = false; g_counted = false; log_reset();
-        g_commit_at = now; g_commit_req = 0; g_commit_level = g_flow.level();
+        g_commit_at = now; g_commit_req = 0; g_commit_level = g_flow.level(); if (!g_rwatch.on) g_rwatch.begin(now);
         push_tune("the match restarted with your edits"); push_tune_now();
         jsp_ghost_gt_begin();
         say("the match restarts with your ghost edits");
@@ -1051,6 +1054,7 @@ extern "C" void jsp_gt_tick(void)
         g_flow.commit(); g_time_was = -1;
         g_run_match = false; g_counted = false; log_reset();   // GT1: a restart is not a match end (no win / loss, no panel); the new fight logs afresh
         g_commit_at = now; g_commit_req = req; g_commit_level = g_prev_level;   // review S6: confirmed by the fight reload (checked below)
+        if (!g_rwatch.on) g_rwatch.begin(now);
         if (req == jgt::kReqStart) { if (arm_driver("Start Ghost Match")) jsp_ghost_gt_begin(); else all_off("the ghost could not be loaded"); }
         else if (req == jgt::kReqLevel) {
             jsp_ghost_gt_level(g_flow.level());
@@ -1119,10 +1123,10 @@ extern "C" void jsp_gt_tick(void)
     static unsigned long long up_since = 0, down_since = 0;
     if (fight) { if (!up_since) up_since = now; down_since = 0; } else { if (!down_since) down_since = now; if (now - down_since > 1500) up_since = 0; }
     const bool fight_steady = fight && up_since && now - up_since >= 5000;
-    if (g_commit_at && !fight) { g_commit_at = 0; say("the game's Restart confirmed (the fight reloads)"); }
-    else if (g_commit_at && now - g_commit_at > 8000) {   // review S6: no reload, so the guessed Yes was wrong (the pause closed another way): undone
-        g_commit_at = 0;
-        say("no fight reload 8 s after the guessed Yes: the request is undone (the fight goes on as it was)");
+    if (g_commit_at && (g_rwatch.reloaded || !fight)) { g_commit_at = 0; g_rwatch.stop(); say("the game's Restart confirmed (the fight reloads)"); }
+    else if (g_commit_at && g_rwatch.undo_due(now)) {   // review S6: no reload, so the guessed Yes was wrong (the pause closed another way): undone
+        g_commit_at = 0; g_rwatch.stop();
+        say("no fight reload after the guessed Yes (the fight ran on 15 s): the request is undone (the fight goes on as it was)");
         if (g_commit_req == jgt::kReqStart || g_commit_req == jgt::kReqDrill) all_off("no restart seen");
         else if (g_commit_req == jgt::kReqLevel) { jsp_ghost_gt_level(g_commit_level); g_flow.set_next(g_commit_level);
 #if JSP_GT_CC

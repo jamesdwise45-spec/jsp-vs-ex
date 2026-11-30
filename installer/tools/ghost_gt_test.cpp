@@ -278,6 +278,27 @@ int main(int argc, char** argv)
             BoxNudge m; m.poll(0, true, 1); CHECK(m.poll(1400, true, 1) == 0x0010 && !m.poll(1600, true, 1) && m.done);   // gives up
             m.reset(); CHECK(!m.done && !m.seen);
         }
+        {   // the reload watch (walkthrough 11-30): a Start Ghost Match whose reload came early or inside a load is never undone
+            RestartWatch w;   // the HUD blink before the commit (inside the 400 ms) still counts
+            w.begin(1000); w.see(1016, true, false); w.see(1033, false, false); w.see(1050, true, false);
+            CHECK(w.reloaded && !w.undo_due(60000));
+            RestartWatch s;   // a load that stops the ticks for 6 s, the HUD back after it: a stall is the reload
+            s.begin(1000); s.see(1016, true, false); s.see(7016, true, false);
+            CHECK(s.reloaded && !s.undo_due(60000));
+            RestartWatch n;   // no reload at all (the pause closed another way): undone only after 600 running ticks and 15 s
+            n.begin(0); unsigned long long t = 0;
+            for (int i = 0; i < 599; i++) { t += 16; n.see(t, true, false); }
+            CHECK(!n.reloaded && !n.undo_due(t) && !n.undo_due(14999));
+            for (int i = 0; i < 400; i++) { t += 16; n.see(t, true, false); }
+            CHECK(!n.undo_due(14000) && n.undo_due(15000) && n.undo_due(t));
+            RestartWatch p;   // paused ticks do not count toward the undo; a slow PC (34 ms ticks) waits its 600 ticks
+            p.begin(0); t = 0;
+            for (int i = 0; i < 1000; i++) { t += 34; p.see(t, true, true); }
+            CHECK(p.steady == 0 && !p.undo_due(t));
+            for (int i = 0; i < 600; i++) { t += 34; p.see(t, true, false); }
+            CHECK(p.undo_due(t));
+            p.stop(); CHECK(!p.on && !p.undo_due(t));
+        }
         CHECK(fight_label("synth test", 2) == std::string("Fight synth test (") + level_name(2) + ")");
         CHECK(fight_label("a very long alias name", 1).find("a very long ") != std::string::npos && fight_label("a very long alias name", 1).find("alias") == std::string::npos);
         CHECK(record_name_help("").find("JSP_GHOST_NAME_P1") != std::string::npos && record_name_help("ace").find("saved as ace.") != std::string::npos);

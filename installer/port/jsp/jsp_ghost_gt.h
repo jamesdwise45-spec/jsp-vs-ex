@@ -689,6 +689,27 @@ struct BoxNudge {
     }
 };
 
+// A Restart request's guessed Yes is confirmed by the fight's reload. FIX (walkthrough 11-30, "no fight reload 8 s after Yes" on a good
+// Start Ghost Match): the reload's HUD blink can come before the guess is committed (the pause must stay away 400 ms first) or fall inside
+// a load that stops the ticks, and an 8 s wall-clock window then undid a match that had started. The watch starts when the pause goes;
+// the HUD away on any tick, or a tick gap of kStallMs (the game was loading), is the reload. Undo only after the fight ran on, unpaused,
+// for kUndoTicks ticks AND kUndoMs since the pause went (a slow PC or disc load never undoes a real restart).
+struct RestartWatch {
+    static constexpr unsigned long long kStallMs = 1000, kUndoMs = 15000;
+    static constexpr unsigned kUndoTicks = 600;
+    bool on = false, reloaded = false; unsigned long long since = 0, last = 0; unsigned steady = 0;
+    void begin(unsigned long long now) { on = true; reloaded = false; since = last = now; steady = 0; }
+    void stop() { *this = RestartWatch(); }
+    void see(unsigned long long now, bool fight, bool paused)   // every tick while on
+    {
+        if (!on) return;
+        if (!fight || now - last >= kStallMs) reloaded = true;
+        else if (!paused) steady++;
+        last = now;
+    }
+    bool undo_due(unsigned long long now) const { return on && !reloaded && steady >= kUndoTicks && now - since >= kUndoMs; }
+};
+
 // ---- GT1: the after-match panel: where you lost, their go-to punishes, and the spot "Practice this" puts you in ------------------------
 // Fed every tick of a ghost match. A hit run starts when the player's health drops after kQuiet ticks without a drop and lasts until
 // kQuiet quiet ticks again. Its spot is the situation kBack ticks before it began (range band, what the player was doing); it is a
