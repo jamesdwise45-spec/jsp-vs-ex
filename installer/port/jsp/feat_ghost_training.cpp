@@ -93,14 +93,26 @@ uint32_t time_ea()
     const uint32_t idx = vm_read32(m + 0xCu); if (idx > 31) return 0;
     return s + idx * 32u + 4u + 0x18u;
 }
+// FIX (pre-push review G-T1): the practice time limit (and where it was) from before the first ghost-match write, put back on EVERY way out
+// of ghost mode (Back to Training, Return to main menu, Re-select, the offline gate, Training left), not only on a declined request.
+uint32_t g_rest_ea = 0, g_rest_val = 0;
 bool set_time(int secs, int* was)
 {
     const uint32_t ea = time_ea();
     if (!ea) { say("the battle settings were not found: the time limit is unchanged"); return false; }
+    if (secs > 0 && !g_rest_ea) { g_rest_ea = ea; g_rest_val = vm_read32(ea); }
     if (was) *was = (int)vm_read32(ea);
     vm_write32(ea, (uint32_t)secs);
     char b[48]; std::snprintf(b, sizeof b, "%d s", secs); say("battle settings time limit -> %s", b);
     return true;
+}
+
+void restore_time(const char* why)
+{
+    if (!g_rest_ea) return;
+    vm_write32(g_rest_ea, g_rest_val);
+    char b[48]; std::snprintf(b, sizeof b, "%u s", g_rest_val); say("battle settings time limit put back to %s (%s)", b, why);
+    g_rest_ea = 0;
 }
 
 // ---- Training's settings ----
@@ -223,6 +235,7 @@ void all_off(const char* why)
     if (g_flow.armed() || g_flow.live() || g_flow.pending()) { say("ghost mode off: %s", why); }
     if (g_flow.pending() && g_time_was >= 0) set_time(g_time_was, nullptr);
     g_flow.off(); g_time_was = -1; g_go = 0;
+    restore_time(why);
     jsp_ghost_gt_disarm(why);
 }
 bool usable(std::string* why)
@@ -300,6 +313,7 @@ extern "C" void jsp_gt_tick(void)
     if (!jsp_training_active()) {   // Training left: everything back
         if (g_flow.armed() || g_flow.live() || g_flow.pending()) all_off("Training was left");
         if (g_rules.active()) state_set(g_rules.leave());
+        restore_time("Training was left");
         g_list_char = -2; fight_prev = false;
         return;
     }
@@ -329,6 +343,7 @@ extern "C" void jsp_gt_tick(void)
         const jgt::TrainState want = g_rules.enter(state_now(), g_flow.level());
         if (!(state_now() == want)) state_set(want);
     } else if (g_rules.active()) { state_set(g_rules.leave()); say("practice settings put back"); }
+    if (!g_flow.live() && !g_flow.armed() && !g_flow.pending()) restore_time("ghost mode is off");
     // the match's end: the local win / loss count (no J-Points or records)
     const bool live = jsp_ghost_gt_live() != 0;
     if (live) { const jgh::Ghost* a; const jgh::Ghost* b; int32_t vg; int pv; jgh::Stats st; jsp_ghost_gt_now(&a, &b, &g_end_me, &g_end_op, &vg, &pv, &st); }
