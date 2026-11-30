@@ -27,6 +27,7 @@
  * US 1.00 only (jsp_region.h), like the Training menu. */
 #include "jsp_region.h"
 #if JSP_US_CODE
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -60,12 +61,15 @@ extern "C" int jsp_setting_get(const char* key, char* out, int n);
 extern "C" void jsp_setting_set_live(const char* key, const char* value);
 extern "C" __attribute__((weak)) int jsp_net_lobby_phase(void);
 extern "C" __attribute__((weak)) int jsp_native_fight_online(void);
+extern "C" __attribute__((weak)) int jsp_fight_end_state(void);   // jsp_fight_hash.cpp: the round result (1 red won, 2 blue, 3 time up)
 extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int level, std::string* why);   // jsp_ghost.cpp
 extern "C" void jsp_ghost_gt_disarm(const char* why);
 extern "C" void jsp_ghost_gt_level(int level);
 extern "C" int jsp_ghost_gt_live(void);
 extern "C" int jsp_ghost_gt_begin(void);
 extern "C++" bool jsp_ghost_gt_now(const jgh::Ghost** gh, const jgh::Ghost** house, jgh::Obs* me, jgh::Obs* opp, int32_t* vg, int* prev, jgh::Stats* st);
+extern "C++" bool jsp_ghost_gt_act(jgh::Action* out);   // jsp_ghost.cpp (GT1): the action the ghost plays now
+extern "C" void train_opt_reset(int kind);             // feat_training_opts.cpp: 1 the start positions, 3 the CPU comes to Player 1
 namespace jps { std::string io_path(); bool io_load(std::string& text, std::string& note); bool io_save(const std::string& text, std::string& err); }
 
 namespace {
@@ -96,6 +100,30 @@ uint32_t time_ea()
     const uint32_t m = vm_read32(q); if (!plausible(m)) return 0;
     const uint32_t idx = vm_read32(m + 0xCu); if (idx > 31) return 0;
     return s + idx * 32u + 4u + 0x18u;
+}
+// ---- GT1: the live fight timer (jsp_ghost_gt.h TimerFix; run g8 showed the battle settings alone never reach the restarted fight) ----
+std::atomic<uint32_t> g_rule{0};   // the fight's time rule object (class 0x00879730), seen through its update's indirect call (jsp_gt_icall)
+jgt::TimerFix g_tfix;
+int g_end_state = -1;              // the round result seen last in this ghost match (jsp_fight_end_state)
+void timer_step(bool fight, int want)
+{
+    const uint32_t r = g_rule.load();
+    if (!r) return;
+    if (!plausible(r) || vm_read32(r) != jgt::kRuleVt) { g_rule = 0; g_tfix.forget(); return; }
+    if (!fight) return;
+    jgt::RuleTime t;
+    t.t0 = vm_read32(r + 0x14); t.t1 = vm_read32(r + 0x18); t.secs = vm_read32(r + 0x1C); t.unlimited = vm_read32(r + 0x28);
+    t.c0 = vm_read32(r + 0x2C); t.c1 = vm_read32(r + 0x30);
+    const uint32_t q = vm_read32(0x008DE024u);   // func_00717C9C: *(*(TOC2 - 0x5834) + 4), the ticks a game second
+    const uint32_t rate = plausible(q) ? vm_read32(q + 4u) : 0u;
+    const jgt::TimerWrite w = g_tfix.step(want, rate, r, t);
+    if (!w.write) return;
+    vm_write32(r + 0x14, w.v.t0); vm_write32(r + 0x18, w.v.t1); vm_write32(r + 0x1C, w.v.secs); vm_write32(r + 0x28, w.v.unlimited);
+    const uint32_t wp = vm_read32(0x008CBDF8u);   // func_00030A14: the battle world, +8 its time limit (read for the log only)
+    const uint32_t world = plausible(wp) ? vm_read32(wp) : 0u;
+    std::printf("[ghostgt] fight timer %08X: %s (rate %u, counter %u, limit %u ticks, %u s, unlimited %u; world time %d)\n", r, w.why, rate, t.c1,
+                w.v.t1, w.v.secs, w.v.unlimited, plausible(world) ? (int)vm_read32(world + 8) : -1);
+    std::fflush(stdout);
 }
 // FIX (pre-push review G-T1): the practice time limit (and where it was) from before the first ghost-match write, put back on EVERY way out
 // of ghost mode (Back to Training, Return to main menu, Re-select, the offline gate, Training left), not only on a declined request.
@@ -208,6 +236,12 @@ bool g_was_live = false;            // the driver played last tick (the match's 
 jgh::Obs g_end_me, g_end_op;        // the last situation of the match in play
 int g_wins = 0, g_losses = 0;
 std::string g_val;                  // the returned value text
+// GT1: the after-match panel and "Practice this"
+jgt::MatchLog g_log;                // this ghost match so far
+jgt::Report g_report; bool g_have_report = false;   // the last finished ghost match's panel
+bool g_run_match = false;           // the driver's current run is a ghost match (not a drill)
+int g_last_result = 0, g_last_end = -1;
+int g_place_kind = 0; unsigned long long g_place_at = 0;   // a drill's placement still to do (train_opt_reset kind) and from when
 
 // ---- GT1: your record against each ghost (jgt::Progress, ghost_progress.txt beside play_settings.txt), the level each ghost was last
 // played at this session, "Delete my recordings" ----
@@ -341,7 +375,7 @@ void save_record(bool on)
     say("Record my fights %s", on ? "on (the player agreed in the Training menu)" : "off");
 }
 
-std::vector<int> rows_now() { return jgt::rows_for(g_flow.live()); }
+std::vector<int> rows_now() { return jgt::rows_for(g_flow.live(), g_flow.drill(), g_have_report); }
 int id_of(int row) { const std::vector<int> r = rows_now(); return row >= 0 && row < (int)r.size() ? r[(size_t)row] : -1; }
 
 jgt::Think think_now(jgh::Stats* st)
@@ -357,6 +391,13 @@ jgt::Think think_now(jgh::Stats* st)
 }  // namespace
 
 /* ---- jsp_game.cpp ---- */
+// GT1: every indirect call of the game in Training (jsp_game.cpp training_icall): the fight's time rule object is its update's r3
+extern "C" void jsp_gt_icall(uint32_t target, const uint64_t* gpr)
+{
+    if (target != jgt::kRuleUpdate) return;
+    const uint32_t o = (uint32_t)gpr[3];
+    if (o != g_rule.load(std::memory_order_relaxed) && plausible(o) && vm_read32(o) == jgt::kRuleVt) g_rule.store(o);
+}
 // 1: this fight is a ghost match: Training's practice rules are off (jsp_game.cpp training_practice_rules, feat_training_opts.cpp)
 extern "C" int jsp_gt_match(void) { return g_flow.live() ? 1 : 0; }
 // the time limit Stage Select is to lock (0 Training's Unlimited, 300 a ghost match)
@@ -408,10 +449,17 @@ extern "C" void jsp_gt_tick(void)
     if (g_flow.pending() && gone_at && now - gone_at >= kYesMs) {   // the Restart happens
         const int req = g_flow.pending();
         g_flow.commit(); g_time_was = -1;
+        g_run_match = false; g_log.reset();   // GT1: a restart is not a match end (no win / loss, no panel); the new fight logs afresh
         if (req == jgt::kReqStart) { if (arm_driver("Start Ghost Match")) jsp_ghost_gt_begin(); else all_off("the ghost could not be loaded"); }
         else if (req == jgt::kReqLevel) { jsp_ghost_gt_level(g_flow.level()); jsp_ghost_gt_begin(); }
         else if (req == jgt::kReqBack) jsp_ghost_gt_disarm("Back to Training");
-        say(req == jgt::kReqBack ? "the match restarts with the practice rules" : "the match restarts as a ghost match");
+        else if (req == jgt::kReqDrill) {   // GT1: "Practice this": practice rules, the ghost plays on, the fighters put at the spot
+            const jgt::Drill d = jgt::drill_of(g_report);
+            if (arm_driver("Practice this")) { jsp_ghost_gt_begin(); g_place_kind = d.place; g_place_at = now + 1500; say("drill: %s", d.text.c_str()); }
+            else all_off("the ghost could not be loaded");
+        }
+        say(req == jgt::kReqBack ? "the match restarts with the practice rules" : req == jgt::kReqDrill ? "the fight restarts as a drill (practice rules)"
+                                 : "the match restarts as a ghost match");
     }
     // the rules: saved and turned off for a ghost match, put back as they were after it
     if (g_flow.live()) {
@@ -419,23 +467,54 @@ extern "C" void jsp_gt_tick(void)
         if (!(state_now() == want)) state_set(want);
         // CPU: Fight, never the dummy (ghost-p2: the ghost rides the CPU slot's AI driver, which a Stand dummy's pad on driver 1 never calls)
         if (const int k = jsp_tr_undummy()) { char b[16]; std::snprintf(b, sizeof b, "%d", k); say("the dummy's pad back on the CPU driver (%s)", b); }
+    } else if (g_flow.drill()) {   // GT1: a drill keeps the player's practice settings, but the CPU slot fights so the ghost can play it
+        const jgt::TrainState want = g_rules.enter_drill(state_now(), g_flow.level());
+        if (!(state_now() == want)) state_set(want);
+        if (const int k = jsp_tr_undummy()) { char b[16]; std::snprintf(b, sizeof b, "%d", k); say("the dummy's pad back on the CPU driver (%s)", b); }
+        if (g_place_kind && fight && !paused && now >= g_place_at && jsp_ghost_gt_live()) {
+            char b[16]; std::snprintf(b, sizeof b, "%d", g_place_kind); say("drill: the fighters are placed (kind %s)", b);
+            train_opt_reset(g_place_kind); g_place_kind = 0;
+        }
     } else if (g_rules.active()) { state_set(g_rules.leave()); say("practice settings put back"); }
     if (!g_flow.live() && !g_flow.armed() && !g_flow.pending()) restore_time("ghost mode is off");
+    // GT1: the fight's own timer: 300 s in a ghost match, Unlimited again in practice (only a timer this file changed is put back)
+    timer_step(fight, g_flow.live() ? jgt::kStandardTime : 0);
     // the match's end: the local win / loss count (no J-Points or records)
     const bool live = jsp_ghost_gt_live() != 0;
-    if (live) { const jgh::Ghost* a; const jgh::Ghost* b; int32_t vg; int pv; jgh::Stats st; jsp_ghost_gt_now(&a, &b, &g_end_me, &g_end_op, &vg, &pv, &st); }
-    if (g_was_live && !live) {
-        const int w = jgt::winner_of(g_end_me, g_end_op);
+    if (!g_was_live && live) { g_end_state = -1; g_log.reset(); }
+    if (live && g_flow.live()) {
+        const jgh::Ghost* a = nullptr; const jgh::Ghost* b = nullptr; int32_t vg = -1; int pv = jgh::kU; jgh::Stats st;
+        if (jsp_ghost_gt_now(&a, &b, &g_end_me, &g_end_op, &vg, &pv, &st) && a) {
+            const int es = jsp_fight_end_state ? jsp_fight_end_state() : -1; if (es > 0) g_end_state = es;
+            if (!paused) {   // GT1: the after-match panel's log (where the player took damage, and with what)
+                uint8_t f[jgh::kFeats]; jgh::features(*a, g_end_me, g_end_op, g_end_op, vg, pv < 0 ? jgh::kU : pv, f);
+                jgh::Action act; const bool have = jsp_ghost_gt_act(&act);
+                g_log.tick(f, have ? &act : nullptr, g_end_op.hp);
+            }
+        }
+        g_run_match = true;
+    }
+    if (g_was_live && !live && !g_run_match) say("the ghost let go of slot 2 (a drill or practice: not counted)");
+    if (g_was_live && !live && g_run_match) {
+        g_run_match = false;
+        g_report = g_log.report(); g_have_report = g_report.have || g_have_report; if (g_report.have) g_gen++;
+        say("after-match panel: where you lost: %s", jgt::lost_help(g_report).c_str());
+        say("after-match panel: their go-to punish: %s", jgt::goto_help(g_report).c_str());
+        const int es = g_end_state > 0 ? g_end_state : (jsp_fight_end_state ? jsp_fight_end_state() : -1);
+        { char b[16]; std::snprintf(b, sizeof b, "%d", es); say("the round result word: %s (1 red won, 2 blue won, 3 time up)", b); }
+        const int w = jgt::winner_of(g_end_me, g_end_op, es);
+        g_last_result = w; g_last_end = es;
         if (w == 1) g_wins++; else if (w == 2) g_losses++;
         if (w && picked() && picked()->ok) { read_progress(); g_prog.add(picked()->e.alias, picked()->e.character, g_flow.level(), w); save_progress(); }
         jgh::Stats st; think_now(&st);
         char b[32]; std::snprintf(b, sizeof b, "%d - %d", g_wins, g_losses);
-        say("a ghost match ended: %s (wins - losses this session %s)", w == 1 ? "the player won" : w == 2 ? "the ghost won" : "no KO seen", b);
+        say("a ghost match ended: %s (wins - losses this session %s)", w == 1 ? "the player won" : w == 2 ? "the ghost won" : "no winner seen", b);
         say("summary: %s", jgt::summary_line(st, g_flow.level()).c_str());
     }
     g_was_live = live;
     const bool two = jsp_tr_two_players() != 0;
-    if (g_flow.live() != g_last_match || two != g_last_two) { g_last_match = g_flow.live(); g_last_two = two; g_gen++; }
+    static bool last_drill = false;
+    if (g_flow.live() != g_last_match || two != g_last_two || g_flow.drill() != last_drill) { g_last_match = g_flow.live(); g_last_two = two; last_drill = g_flow.drill(); g_gen++; }
 }
 
 /* ---- the Training menu's GHOST EXTENSION POINT (feat_training_menu.cpp) ---- */
@@ -453,6 +532,7 @@ extern "C" const char* jsp_ghost_menu_label(int row)
         static std::string l;
         if (picked() && picked()->ok) { l = jgt::fight_label(picked()->e.alias, g_flow.next_level()); return l.c_str(); }
     }
+    if (id == jgt::G_BACK && g_flow.drill()) return "End drill";
     return jgt::row_label(id);
 }
 extern "C" int jsp_ghost_menu_kind(int row)
@@ -468,6 +548,7 @@ extern "C" int jsp_ghost_menu_kind(int row)
     case jgt::G_LEVEL: return jgt::kValue;
     case jgt::G_START: return picked() && picked()->ok ? jgt::kAction : jgt::kLocked;
     case jgt::G_BACK: return jgt::kAction;
+    case jgt::G_DRILL: return !g_flow.drill() && jgt::drill_of(g_report).ok && picked() && picked()->ok ? jgt::kAction : jgt::kInfo;
     default: return jgt::kInfo;
     }
 }
@@ -476,6 +557,10 @@ extern "C" const char* jsp_ghost_menu_help(int row)
     const int id = id_of(row);
     std::string w;
     if (id == jgt::G_DELETE && g_del.asked()) return "Cross again deletes every fight recording on this PC. Any other button: no.";
+    if (id == jgt::G_LOST) { g_val = jgt::lost_help(g_report); return g_val.c_str(); }
+    if (id == jgt::G_GOTO) { g_val = jgt::goto_help(g_report); return g_val.c_str(); }
+    if (id == jgt::G_DRILL) { g_val = jgt::drill_help(g_report, g_flow.drill()); return g_val.c_str(); }
+    if (id == jgt::G_BACK && g_flow.drill()) return "Ends the drill: practice with your own settings, no ghost.";
     if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = w == "Offline only" ? "Ghost matches are offline only: an online or rollback session is on." : "Ghost matches are for 1 Player Training."; return g_val.c_str(); }
     if (id == jgt::G_RECORD) {
         read_consent();
@@ -520,7 +605,10 @@ extern "C" const char* jsp_ghost_menu_value(int row)
     case jgt::G_GHOST: { const Item* it = picked(); if (!it) g_val = "No ghost yet"; else { g_val = it->e.alias.substr(0, 16); if (!it->ok) g_val += ": " + it->why; } break; }
     case jgt::G_LEVEL: g_val = jgt::level_name(g_flow.next_level()); if (g_flow.live() && g_flow.next_level() != g_flow.level()) g_val += "?"; break;
     case jgt::G_START: g_val = "Start"; break;
-    case jgt::G_BACK: g_val = "Restart"; break;
+    case jgt::G_BACK: g_val = g_flow.drill() ? "End" : "Restart"; break;
+    case jgt::G_LOST: g_val = jgt::lost_value(g_report); break;
+    case jgt::G_GOTO: g_val = jgt::goto_value(g_report); break;
+    case jgt::G_DRILL: g_val = jgt::drill_value(g_report, g_flow.drill()); break;
     case jgt::G_RECORD: read_consent(); g_val = g_consent.value(); break;
     case jgt::G_THINK1: case jgt::G_THINK2: case jgt::G_THINK3: g_val = jgt::reply_value(t, id - jgt::G_THINK1); break;
     case jgt::G_SURE: g_val = jgt::confidence_value(t); break;
@@ -572,8 +660,17 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
         int was = -1;
         if (set_time(jgt::kStandardTime, &was)) { g_time_was = was; g_go = g_flow.start(); say("Start Ghost Match: the game's Restart is asked"); }
         break; }
+    case jgt::G_DRILL: {   // GT1: "Practice this": the game's Restart, then practice rules with the ghost at the spot where you lost
+        if (dir != 2 || g_flow.drill() || !jgt::drill_of(g_report).ok || !picked() || !picked()->ok) return;
+        int was = -1;
+        if (set_time(0, &was)) { g_time_was = was; g_go = g_flow.drill_req(); say("Practice this: the game's Restart is asked"); }
+        break; }
     case jgt::G_BACK: {
         if (dir != 2) return;
+        if (g_flow.drill()) {   // GT1: End drill: no restart (the rules are practice already); the ghost lets go, the settings come back
+            if (g_flow.end_drill()) { g_place_kind = 0; jsp_ghost_gt_disarm("End drill"); say("the drill ended: practice as before"); g_gen++; }
+            return;
+        }
         int was = -1;
         if (set_time(0, &was)) { g_time_was = was; g_go = g_flow.back(); say("Back to Training: the game's Restart is asked"); }
         break; }
@@ -627,6 +724,12 @@ extern "C++" bool jsp_ghost_gt_panel2(jgt::Panel* p)
     if (it && it->ok) { if (const jgt::Progress::Row* r = g_prog.find(it->e.alias, it->e.character, p->level)) { p->have_vs = true; p->vs = *r; }
                         p->fight_label = jgt::fight_label(it->e.alias, p->level); }
     p->explainer_due = !jgt::explainer_seen(g_prog);
+    // GT1: the after-match panel (the last finished ghost match) and the drill
+    p->have_report = g_have_report; p->report = g_report;
+    p->lost = jgt::lost_value(g_report); p->lost_help = jgt::lost_help(g_report);
+    p->go_to = jgt::goto_value(g_report); p->go_to_help = jgt::goto_help(g_report);
+    p->drill = g_flow.drill(); p->drill_spot = jgt::drill_of(g_report);
+    p->result = g_last_result; p->end_state = g_last_end;
     return p->match;
 }
 

@@ -131,6 +131,7 @@ extern "C" __attribute__((weak)) int jsp_gt_cs_can(void);       /* the opponent 
 extern "C" __attribute__((weak)) int jsp_gt_cs_on(void);
 extern "C" __attribute__((weak)) void jsp_gt_cs_set(int on);
 extern "C" __attribute__((weak)) void jsp_gt_tick(void);
+extern "C" __attribute__((weak)) void jsp_gt_icall(uint32_t target, const uint64_t* gpr);   /* GT1: finds the fight's time rule object */
 extern "C" __attribute__((weak)) void jsp_gt_pad(uint32_t port, uint16_t* b);   /* GT1: moves the game's Restart box to Yes once for a ghost request */
 /* feat_3v3.cpp (3v3 Free Battle; weak: absent = no 3v3) */
 __attribute__((weak)) void six_pad_lock(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
@@ -2791,6 +2792,7 @@ void impossible_icall(uint32_t target, uint64_t* gpr)
 int training_icall(uint32_t target, uint64_t* gpr)
 {
     if (g_ghost_rec_on && jsp_ghost_rec_icall) jsp_ghost_rec_icall(target, gpr);   /* the ghost recorder's notes (read only); 0 = off, the default */
+    if (jsp_gt_icall) jsp_gt_icall(target, gpr);   /* GT1: the fight's time rule object, for the ghost match's 300 s (feat_ghost_training.cpp; one compare) */
     if (six_icall) six_icall(target, gpr);   /* feat_3v3.cpp */
     if (train_opt_icall) train_opt_icall(target, gpr);   /* feat_training_opts.cpp */
     if (arc_coop_icall) arc_coop_icall(target, gpr);   /* feat_arcade_coop.cpp */
