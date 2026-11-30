@@ -10,15 +10,15 @@ What (all only with STUTTER_CSV set; unset, nothing changes):
   (texture uploads with their count and new texture resources, descriptors, fragment pipelines and misses), the pipeline
   warm / cold counts of 2922, and the guest's own "game" time of its newest flip (FRAME_TL=1, cellGcmSys exports it).
 - Builds on the background threads are counted apart (bg_sh / bg_pso), so a row only blames what held the frame.
-- Every CreateCommittedResource of the device is timed, split into buffers and textures (a copy of the device's method table gets a
-  timing wrapper; only with STUTTER_CSV).
+- Every CreateCommittedResource of the device is timed, split into buffers and textures: that one slot of the device's method
+  table is swapped for a timing wrapper (only with STUTTER_CSV; a copied base table broke the ID3D12Device1+ calls at start-up).
 - With STUTTER_CSV alone the HITCH threshold is out of reach and PERF prints nothing; both keep their lines when set as well.
 - Log: "[STUTTER] <file>: t_ms 0 = unix ms <n>" at the first row, "[STUTTER] N batches: x over 40 ms, y over 100 ms, worst z ms"
   every 300 batches. Rows are flushed about once a second.
 Presentation only: timers and a log file; nothing the guest reads changes.
 
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index efdca98..561d05a 100644
+index efdca98..849562b 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
 @@ -907,10 +907,12 @@ static double perf_now(void)
@@ -125,15 +125,16 @@ index efdca98..561d05a 100644
          static double s_t_prev = 0.0; static int s_n = 0;
          double now = perf_now();
          if (s_t_prev > 0.0) s_perf_frame += now - s_t_prev;
-@@ -14370,6 +14392,79 @@ static void rsx_d3d12_backend_present_hz_impl(void)
+@@ -14370,6 +14392,85 @@ static void rsx_d3d12_backend_present_hz_impl(void)
          s_present_this_frame = 1;
      }
  }
 +/* 8041 (STUTTER_CSV): every committed resource the device makes, timed and split into buffers and textures (any thread).
-+ * The device's method table is copied once and the copy gets the timing wrapper; without STUTTER_CSV nothing is touched. */
++ * Only the CreateCommittedResource slot of the device's own method table is swapped (VirtualProtect), so the later-version
++ * methods (ID3D12Device1+) the port calls through the same table stay as they are: a copy of the base table alone ended the game
++ * at start-up (a call through a slot past its end, fault at address 0). Without STUTTER_CSV nothing is touched. */
 +static HRESULT (STDMETHODCALLTYPE* s_stu_ccr)(ID3D12Device*, const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS,
 +    const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
-+static ID3D12DeviceVtbl s_stu_vt;
 +static volatile LONG64 s_stu_res_us[2]; static volatile LONG s_stu_res_n[2];   /* 0 buffers, 1 textures */
 +static HRESULT STDMETHODCALLTYPE stu_ccr(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS hf,
 +    const D3D12_RESOURCE_DESC* rd, D3D12_RESOURCE_STATES st, const D3D12_CLEAR_VALUE* cv, REFIID riid, void** out)
@@ -147,10 +148,15 @@ index efdca98..561d05a 100644
 +void rsx_d3d12_stu_hook_device(ID3D12Device* d)
 +{
 +    if (!d || !stu_on() || s_stu_ccr) return;
-+    s_stu_vt = *d->lpVtbl;
-+    s_stu_ccr = s_stu_vt.CreateCommittedResource;
-+    s_stu_vt.CreateCommittedResource = stu_ccr;
-+    d->lpVtbl = &s_stu_vt;
++    void** slot = (void**)&d->lpVtbl->CreateCommittedResource;
++    DWORD old = 0;
++    if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
++        fprintf(stderr, "[STUTTER] resource creation not timed (VirtualProtect error %lu)%c", (unsigned long)GetLastError(), 10);
++        return;
++    }
++    s_stu_ccr = d->lpVtbl->CreateCommittedResource;
++    *slot = (void*)stu_ccr;
++    VirtualProtect(slot, sizeof *slot, old, &old);
 +    fprintf(stderr, "[STUTTER] resource creation timed%c", 10);
 +}
 +/* One row per presented batch (frame clock thread, from the HITCH probe's sums before they are cleared). */
@@ -205,7 +211,7 @@ index efdca98..561d05a 100644
  void rsx_d3d12_backend_present(void)
  {
      const double hz_t0 = hz_ms() ? hz_now() : 0;
-@@ -14377,6 +14472,7 @@ void rsx_d3d12_backend_present(void)
+@@ -14377,6 +14478,7 @@ void rsx_d3d12_backend_present(void)
      if (hz_t0) {
          static double last_end = 0; static u32 n_hitch = 0;
          const double t1 = hz_now(), dt = t1 - hz_t0, gap = last_end ? hz_t0 - last_end : 0;
