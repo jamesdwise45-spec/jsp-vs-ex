@@ -79,10 +79,10 @@ index d145e33..f19723b 100644
                   * claims, and every blank-output investigation conflates them. */
 diff --git a/libs/video/rsx_d3d12_atmos.inc b/libs/video/rsx_d3d12_atmos.inc
 new file mode 100644
-index 0000000..9505bd3
+index 0000000..a84e6e0
 --- /dev/null
 +++ b/libs/video/rsx_d3d12_atmos.inc
-@@ -0,0 +1,671 @@
+@@ -0,0 +1,685 @@
 +/* rsx_d3d12_atmos.inc: atmosphere passes (toolkit 8061 scene hook, 8062 haze / god rays / ambient dust / sky hook).
 + * Included once by rsx_d3d12_backend.c, after aa_pass(). Every option is off by default.
 + *
@@ -575,15 +575,29 @@ index 0000000..9505bd3
 +    return px;
 +}
 +
++/* A failed create turns the atmosphere off for the session (s_at_state = -1, never retried) and releases whatever was made. */
++static void atmos_fail(const char* what, int in_flight)
++{
++    fprintf(stderr, "[ATMOS] %s failed: off for this session%c", what, 10);
++    if (in_flight) wait_for_gpu();
++    for (int k = 0; k < 4; k++) if (s_at_pso[k]) { s_at_pso[k]->lpVtbl->Release(s_at_pso[k]); s_at_pso[k] = NULL; }
++    ID3D12Resource** rs[] = { &s_at_ray, &s_at_avg, &s_at_sky, &s_at_sky_up };
++    for (unsigned k = 0; k < sizeof rs / sizeof rs[0]; k++) if (*rs[k]) { (*rs[k])->lpVtbl->Release(*rs[k]); *rs[k] = NULL; }
++    if (s_at_rtv) { s_at_rtv->lpVtbl->Release(s_at_rtv); s_at_rtv = NULL; }
++    if (s_at_rs) { s_at_rs->lpVtbl->Release(s_at_rs); s_at_rs = NULL; }
++    s_at_srv_rt = NULL; s_at_srv_ds = NULL; s_at_sky_pending = 0;
++    s_at_state = -1;
++}
++
 +static int atmos_ready(u32 w, u32 h, DXGI_FORMAT fmt)
 +{
 +    if (s_at_state < 0) return 0;
 +    if (s_at_state == 0) {
 +        s_at_state = -1;
-+        if (!atmos_rs()) { fprintf(stderr, "[ATMOS] root signature failed: off%c", 10); return 0; }
++        if (!atmos_rs()) { atmos_fail("root signature", 0); return 0; }
 +        D3D12_DESCRIPTOR_HEAP_DESC hd; memset(&hd, 0, sizeof hd);
 +        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 2;
-+        if (FAILED(s_d3d.device->lpVtbl->CreateDescriptorHeap(s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_at_rtv))) return 0;
++        if (FAILED(s_d3d.device->lpVtbl->CreateDescriptorHeap(s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_at_rtv))) { atmos_fail("RTV heap", 0); return 0; }
 +        D3D12_HEAP_PROPERTIES hp; memset(&hp, 0, sizeof hp); hp.Type = D3D12_HEAP_TYPE_DEFAULT;
 +        D3D12_RESOURCE_DESC td; memset(&td, 0, sizeof td);
 +        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; td.DepthOrArraySize = 1; td.MipLevels = 1; td.SampleDesc.Count = 1;
@@ -592,12 +606,12 @@ index 0000000..9505bd3
 +        cv.Color[0] = s_at.haze_rgb[0]; cv.Color[1] = s_at.haze_rgb[1]; cv.Color[2] = s_at.haze_rgb[2]; cv.Color[3] = 1;
 +        td.Width = 1; td.Height = 1;
 +        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
-+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv, &IID_ID3D12Resource, (void**)&s_at_avg))) return 0;
++                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv, &IID_ID3D12Resource, (void**)&s_at_avg))) { atmos_fail("haze colour target", 0); return 0; }
 +        s_at_ray_w = w / 2 > ATMOS_RAY_MAXW ? ATMOS_RAY_MAXW : (w / 2 ? w / 2 : 1);
 +        s_at_ray_h = h / 2 > ATMOS_RAY_MAXH ? ATMOS_RAY_MAXH : (h / 2 ? h / 2 : 1);
 +        td.Width = s_at_ray_w; td.Height = s_at_ray_h;
 +        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
-+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL, &IID_ID3D12Resource, (void**)&s_at_ray))) return 0;
++                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL, &IID_ID3D12Resource, (void**)&s_at_ray))) { atmos_fail("ray buffer", 0); return 0; }
 +        D3D12_CPU_DESCRIPTOR_HANDLE rh; s_at_rtv->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_at_rtv, &rh);
 +        const SIZE_T rinc = s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 +        s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_at_avg, NULL, rh); rh.ptr += rinc;
@@ -605,7 +619,7 @@ index 0000000..9505bd3
 +        /* sky texture (placeholder when the pack has none) */
 +        u32 sw = 0, sh = 0; int ph = 1;
 +        u8* px = atmos_sky_load(&sw, &sh, &ph);
-+        if (!px) return 0;
++        if (!px) { atmos_fail("sky image", 0); return 0; }
 +        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.Flags = D3D12_RESOURCE_FLAG_NONE; td.Width = sw; td.Height = sh;
 +        HRESULT hr = s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
 +                D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&s_at_sky);
@@ -623,7 +637,7 @@ index 0000000..9505bd3
 +        if (SUCCEEDED(hr)) { for (u32 y = 0; y < sh; y++) memcpy(m + (u64)y * pitch, px + (u64)y * sw * 4u, (size_t)sw * 4u);
 +                             s_at_sky_up->lpVtbl->Unmap(s_at_sky_up, 0, NULL); }
 +        free(px);
-+        if (FAILED(hr)) return 0;
++        if (FAILED(hr)) { atmos_fail("sky texture", 0); return 0; }
 +        s_at_sky_w = sw; s_at_sky_h = sh; s_at_sky_pending = 1; s_at_avg_fresh = 1;
 +        const UINT map = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 +        srv_write(ATMOS_SRV_BASE + 2, s_at_ray, DXGI_FORMAT_R16G16B16A16_FLOAT, map);
@@ -636,7 +650,7 @@ index 0000000..9505bd3
 +        for (int k = 0; k < 4; k++) { if (s_at_pso[k]) { wait_for_gpu(); s_at_pso[k]->lpVtbl->Release(s_at_pso[k]); s_at_pso[k] = NULL; } }
 +        for (int k = 0; k < 4; k++) s_at_pso[k] = atmos_pso(k, fmt);
 +        s_at_pso_fmt = fmt;
-+        if (!s_at_pso[0] || !s_at_pso[1] || !s_at_pso[2] || !s_at_pso[3]) { fprintf(stderr, "[ATMOS] pipelines failed: off%c", 10); s_at_state = -1; return 0; }
++        if (!s_at_pso[0] || !s_at_pso[1] || !s_at_pso[2] || !s_at_pso[3]) { atmos_fail("pipelines", 1); return 0; }
 +    }
 +    return 1;
 +}
