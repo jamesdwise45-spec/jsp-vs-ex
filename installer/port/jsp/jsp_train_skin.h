@@ -687,6 +687,115 @@ inline Pic paint_help_a(const Set& S, const std::string& help)
     return finish(c, 0, kAHelpY - 8);
 }
 
+// ======================================================================================================================================
+// ---- GHOST WORKSHOP (ghost creative control, lane 5; GHOST_CREATIVE_CONTROL_DESIGN.md 10, 10A) ------------------------------------
+// OWNERSHIP: this block (down to "END GHOST WORKSHOP") is the painter helper lane's (feat/ghost-cc-L5b). The structs are the contract with
+// feat_training_menu.cpp (lane 5), which fills WsView from jgw::Model (jsp_ghost_ui.h) + jgt::Panel and runs the motion (the owner
+// 2026-11-30: "Keep full polish"): it blits the pictures these functions return each frame of an animation at moved positions or cut
+// widths. The overlay has no alpha or scale, so fades are pre-made alpha copies (WsSprites) and growth is a cut width. Every picture is the
+// game's own art (Set.art, Set.menu, Set.extra) and SpFt words: no drawn shapes, no Fira. A piece the disc did not give: an empty Pic (the
+// caller then draws nothing there). Layout: 1280 x 720 layout space, as the Training menu. Pic x / y = where it goes on the screen
+// (sprites: 0, 0; the caller places them with WsGeom).
+// The motion the caller does with these (design 10A.2): strips slide in (8 frames), the card slides from the left (6), the meter fills
+// (10, cut width of meter_fill), the cursor sweep grows (6, cut width of cursor), a slider step lights its chevron with flash[0..2] (3),
+// sliders ease one row after another (2 apart), reaching the suggested step blips fire[0..2] (6), the reply bars ease (8, cut widths of
+// bar_plain / bar_edit), the dialog scales in (6, scale_pic) while its numbers count up (10, paint_ws_dialog count), the toast slides
+// (4) and stays 2 s, a finished setup flips the card (scale X 1 -> 0 -> 1, scale_pic_x).
+// ======================================================================================================================================
+struct WsRow {
+    std::string label, value;                  // SpFt words (Model::label / value), ASCII
+    int kind = 0;                              // jgw::RowKind: 0 value (arrows on the selected row), 1 action (Cross + value), 2 read-only, 3 locked
+    int type = -1;                             // jgw::RowType (R_PRESET, R_SLIDER, R_STILL, R_PREVIEW, R_USE, ...)
+    bool sel = false, dim = false;             // the cursor is on it; shown dim (a waiting line, My best not ready)
+    int keys = 0;                              // extra buttons it takes: 1 Square, 2 Triangle, 4 Select (jgt::RowKeys)
+    // a slider (R_SLIDER), -3..+3: the chevrons are NOT painted into the panel (WsSprites, each frame); the panel keeps their place free
+    int step = 0, sugg_step = 0; bool sugg = false, floor_lo = false, floor_hi = false;   // floor_*: that value arrow is dimmed (55 %)
+    double meter = -1;                         // R_STILL: 0..1 (its words; the bar is the meter sprites)
+};
+struct WsCard {                                // the Why? card (kind 0) or the "Coming next" card (kind 1): jgw::Model::Card
+    int kind = 0;
+    std::string title, from, big_a, big_b, label_a, label_b, size_a, size_b, act1, act2;   // act1: the Cross capsule, act2: the Square one ("" none)
+    double pa = 0, pb = 0; bool bars = false; std::vector<std::string> lines;
+};
+struct WsSetup { int step = 0, steps = 4; std::string title, body, body2, take, change, back; };   // jgw::Model::Setup (Cross / Square / Circle)
+struct WsBars { bool ok = false; std::string situation; int n = 0; std::string words[3]; double plain[3] = {}, edited[3] = {}; };   // "Your ghost here"
+// the guide strip: glyph 0 Cross, 1 Circle, 2 Up / Down, 3 Left / Right, 4 Square, 5 Triangle, 6 Select, 7 L1 / R1, 8 Start
+struct WsKey { int glyph = 0; std::string word; };
+struct WsView {
+    // the ghost card (left): whose ghost it is and how much is still them
+    std::string name, tags, level_word;        // the ghost's name, its style tags (amber), "Normal"
+    int level = 2, portrait = -1, costume = 0; // portrait: the character id of its Character Select icon (-1 none)
+    bool practice = false;                     // not the player's own ghost: "Tuned for your practice"
+    double still = 1;                          // Still you 0..1 (the words; the meter's fill is per frame)
+    std::vector<std::string> cats; int cat = 0, focus = 1;   // the Workshop's pages (Simple, Suggested) on the card; focus 0 = that list
+    // the right panel
+    std::string rtitle; std::vector<WsRow> rows; int scroll = 0;
+    bool show_bars = false; WsBars bars;       // the "Your ghost here" block under the rows (Simple page)
+    std::string help;                          // the help bar (90 letters)
+    std::vector<WsKey> keys;                   // the guide strip
+    int screen = 0;                            // jgw::Screen: 0 rows, 4 card, 5 setup step (the dialog over the rows)
+    WsCard card; WsSetup setup;
+    std::string toast;                         // "" none
+    // the paint caches' keys (the caller repaints a picture only when its key moves)
+    std::string key_card() const;
+    std::string key_panel() const;
+    std::string key_dialog() const;
+};
+struct WsRect { int x = 0, y = 0, w = 0, h = 0; };
+// Where things are on the screen (the per-frame blits and cut widths)
+struct WsGeom {
+    WsRect card, panel, meter;                 // the ghost card, the right panel, the Still you meter's bar
+    std::vector<WsRect> row;                   // each visible row's band (row k = rows[scroll + k])
+    std::vector<std::vector<WsRect>> slot;     // per visible row: 7 chevron slots (-3..+3, left to right) when it is a slider, else empty
+    WsRect bar[3];                             // the reply bars' tracks ("Your ghost here")
+    WsRect dialog, toast;                      // the card / setup dialog; the toast
+    int visible_rows = 6;
+};
+// The small pictures the caller moves or cuts each frame (made once per Set)
+struct WsSprites {
+    Pic chev_on[7], chev_off[7];               // a lit / unlit chevron per slot (the right half the game's level_00x, yellow to red,
+                                               // pointing right; the left half mirrored; unlit = the grey one), sized to WsGeom.slot
+    Pic chev_sugg[7];                          // the hollow "suggested" chevron (the lit one faint, with a gold mark under it)
+    Pic flash[3];                              // pause_cursorline_000 glow over a chevron that just lit, 3 strengths (strong to faint)
+    Pic fire[3];                               // main_menu_fire_001 blip when a slider reaches its suggested step, 3 strengths
+    Pic cursor;                                // the selected row's sweep (pause_cursor_000 + its line), WsGeom.row's size
+    Pic meter_track, meter_fill;               // grade_ar_000 / grade_ar_001 at WsGeom.meter's size
+    Pic bar_track, bar_plain, bar_edit;        // the reply bars: track, the plain share (dim fill), the edited share (gold fill), WsGeom.bar's size
+    bool ok() const { return cursor.w > 0 && meter_fill.w > 0; }
+};
+inline bool ws_ok(const Set& S) { return S.style_a(); }   // the Workshop draws only in Style A (else the menu keeps the Ghost category's rows)
+inline WsGeom ws_geom(const Set& S, const WsView& v) { (void)S; (void)v; return WsGeom(); }
+inline WsSprites ws_sprites(const Set& S) { (void)S; return WsSprites(); }
+inline std::vector<Pic> paint_ws_back(const Set& S, const WsView& v) { (void)S; (void)v; return {}; }   // comic strips (purple), the title slab "Ghost Workshop"
+inline Pic paint_ws_card(const Set& S, const WsView& v) { (void)S; (void)v; return Pic(); }             // portrait in its chip frame, name, tags, level, "STILL YOU 86%", the pages
+inline Pic paint_ws_panel(const Set& S, const WsView& v) { (void)S; (void)v; return Pic(); }            // rows (words, values, arrows), the bars block's words
+inline Pic paint_ws_dialog(const Set& S, const WsView& v, float count) { (void)S; (void)v; (void)count; return Pic(); }   // card or setup step; count 0..1: the numbers count up
+inline Pic paint_ws_help(const Set& S, const std::string& help) { (void)S; (void)help; return Pic(); }  // the help bar
+inline Pic paint_ws_guide(const Set& S, const std::vector<WsKey>& keys) { (void)S; (void)keys; return Pic(); }   // the guide strip with its glyphs
+inline Pic paint_ws_toast(const Set& S, const std::string& text) { (void)S; (void)text; return Pic(); } // the notice window
+inline Pic scale_pic(const Pic& p, float k) { (void)k; return p; }          // a copy scaled by k about its centre (the dialog's scale-in)
+inline Pic scale_pic_x(const Pic& p, float k) { (void)k; return p; }        // scaled in X only about its centre (the card flip)
+inline std::string WsView::key_card() const
+{
+    std::string k = name + '\x1f' + tags + '\x1f' + level_word + '\x1f' + std::to_string(portrait) + (practice ? "P" : "") + '\x1f' + std::to_string(cat) + std::to_string(focus);
+    for (const std::string& c : cats) k += '\x1e' + c;
+    return k;
+}
+inline std::string WsView::key_panel() const
+{
+    std::string k = rtitle + '\x1f' + std::to_string(scroll) + '\x1f' + std::to_string(focus) + (show_bars ? "B" + bars.situation : std::string());
+    for (const WsRow& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + std::to_string(r.type) + (r.sel ? "S" : "") + (r.dim ? "D" : "") + (r.floor_lo ? "<" : "") + (r.floor_hi ? ">" : "");
+    if (show_bars) for (int i = 0; i < bars.n; i++) k += '\x1c' + bars.words[i];
+    return k;
+}
+inline std::string WsView::key_dialog() const
+{
+    std::string k = std::to_string(screen) + '\x1f' + card.title + card.big_a + card.big_b + card.act1 + card.act2 + '\x1f' + setup.title + setup.body + setup.body2 + setup.take + setup.change;
+    for (const std::string& l : card.lines) k += '\x1e' + l;
+    return k;
+}
+// ---- END GHOST WORKSHOP ----------------------------------------------------------------------------------------------------------------
+
 // ---- the in-fight pieces of Training (they share the one overlay layer with the menu; 1280 x 720 layout space) ---------------------------
 // Every one needs its pieces (fight_ok / keys_ok); the caller draws nothing without them (never a drawn stand-in).
 inline bool fight_ok(const Set& S) { return S.art && S.art->font.ok() && S.art->panel_ok() && S.art->note[0].ok() && S.art->note[1].ok() && S.art->note[2].ok(); }

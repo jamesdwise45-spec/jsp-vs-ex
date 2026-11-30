@@ -530,7 +530,8 @@ inline void Model::open_card_advice(const jga::Advice& a)
         c.size_a = std::to_string(a.ev.n_a) + " of " + std::to_string(a.ev.d_a); c.size_b = std::to_string(a.ev.n_b) + " of " + std::to_string(a.ev.d_b);
         c.label_a = jgt::no_record(a.ev.side_a && *a.ev.side_a ? a.ev.side_a : "recent matches");
         c.label_b = jgt::no_record(a.ev.side_b && *a.ev.side_b ? a.ev.side_b : "your best matches");
-        const int m = std::max(a.ev.matches_a, a.ev.matches_b);
+        // lane 1 (610ee7d): matches -1 = no count shown (won-vs-lost sides: never a win / loss count, owner 2026-11-30)
+        const int m = a.ev.matches_a < 0 || a.ev.matches_b < 0 ? -1 : std::max(a.ev.matches_a, a.ev.matches_b);
         if (m > 0) c.from = "(from your " + std::to_string(m) + " ghost match" + (m == 1 ? "" : "es") + ")";
     }
     // the card text: lane 1's why, cut at sentences into lines the card wraps (never a number the player did not make: it is lane 1's)

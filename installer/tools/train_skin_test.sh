@@ -7,5 +7,5 @@ set -e
 d=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp "${TMPDIR:-/tmp}/jsp_train_skin_test.XXXXXX")
 trap 'rm -f "$out" "$out.exe"' EXIT
-g++ -std=c++20 -O2 -Wall -Wextra -o "$out" "$d/train_skin_test.cpp"
+${CXX:-g++} -std=c++20 -O2 -Wall -Wextra ${CXXFLAGS_EXTRA:-} -o "$out" "$d/train_skin_test.cpp"
 "$out"
