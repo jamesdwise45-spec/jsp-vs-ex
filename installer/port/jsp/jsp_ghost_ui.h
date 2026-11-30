@@ -112,6 +112,8 @@ inline const char* next_card_line(int i, bool rebuild_row)
     return i >= 0 && i < kNextCount ? t[i] : "";
 }
 
+inline jgt::Think tuned_think(const jgh::Ghost& g, const jgh::Ghost* house, const jgh::Tune* t, const uint8_t f[jgh::kFeats], int level);
+
 class Model {
 public:
     explicit Model(Host* h) : h_(h) { refresh(); }
@@ -163,6 +165,10 @@ public:
     // "Your ghost here": the top 3 replies in the chosen situation, before (plain) and after (edited) the edits
     struct Bars { std::string situation; int n = 0; std::string words[3]; double plain[3] = {}, edited[3] = {}; bool plain_known[3] = {}; bool ok = false; };
     Bars bars() const;
+    // design 10A.1's showcase situations: the ghost's best-covered table keys (most-seen first, up to 4), as features. The Preview uses
+    // them whenever the glue has no live answer for the chosen spot (no fight running, another ghost armed, a spot it never saw).
+    struct Spot { uint8_t f[jgh::kFeats]; uint32_t total = 0; };
+    std::vector<Spot> showcase() const;
     int preview_situation() const { return sit_; }
     double still_you() const { return h_ ? h_->likeness_now().still_you : 1.0; }
     std::string ghost_name() const;                // the profile's name, else the ghost's alias
@@ -811,6 +817,28 @@ inline void Model::setup_key(Key k)
 }
 
 // ---- "Your ghost here" ----
+inline std::vector<Model::Spot> Model::showcase() const
+{
+    std::vector<Spot> out;
+    const jgh::Ghost* g = h_ ? h_->ghost() : nullptr;
+    if (!g) return out;
+    // level 2 (range, your state, its state) reads best in words; then the finer and the coarser tables
+    for (int lv : { 2, 1, 0, 3 }) {
+        std::vector<const jgh::KeyEnt*> ks;
+        for (const jgh::KeyEnt& k : g->keys[lv]) if (k.n && k.total) ks.push_back(&k);
+        std::stable_sort(ks.begin(), ks.end(), [](const jgh::KeyEnt* a, const jgh::KeyEnt* b) { return a->total > b->total; });
+        for (const jgh::KeyEnt* k : ks) {
+            if (out.size() >= 4) break;
+            Spot sp; sp.total = k->total;
+            for (int i = 0; i < jgh::kFeats; i++) sp.f[i] = uint8_t((k->key >> (4 * i)) & 0xF);
+            if (lv >= 2 && sp.f[jgh::fD] != jgh::kU) { static const uint8_t raw[3] = { 0, 2, 4 }; sp.f[jgh::fD] = sp.f[jgh::fD] <= 2 ? raw[sp.f[jgh::fD]] : jgh::kU; }
+            bool dup = false; for (const Spot& o : out) dup |= std::equal(o.f, o.f + jgh::kFeats, sp.f);
+            if (!dup) out.push_back(sp);
+        }
+        if (!out.empty()) break;
+    }
+    return out;
+}
 inline Model::Bars Model::bars() const
 {
     Bars b;
@@ -820,9 +848,28 @@ inline Model::Bars Model::bars() const
     const jgd::DrillSpec* sp = nullptr;
     // bands as jgd::Band: 1 Close, 2 Mid range, 3 Far
     if (sit_ == 1) { d.band = 1; sp = &d; } else if (sit_ == 2) { d.band = 2; d.your_state = jgh::kLight; sp = &d; } else if (sit_ == 3) { d.band = 3; sp = &d; }
-    const Host::PreviewOut o = h_->preview(sp);
+    Host::PreviewOut o = h_->preview(sp);
     b.situation = !o.situation.empty() ? o.situation : value(-1);
     if (b.situation.empty()) { static const char* const n[4] = { "Right now", "Close range", "Mid range, you attack", "Far range" }; b.situation = n[sit_ & 3]; }
+    // "Right now" on a ghost that is not the one being edited (the practice / house ghost, or no fight yet): the edited answer never moves.
+    // Then, and whenever the glue has no answer, the showcase spot from the edited ghost's own tables stands in (design 10A.1).
+    bool edits = false; for (int i = 0; i < jgh::kSliders; i++) edits |= h_->profile().step[i] != 0;
+    bool frozen = false;
+    if (sit_ == 0 && edits && o.plain.ok && o.edited.ok && o.plain.n == o.edited.n) {
+        frozen = true; for (int i = 0; i < o.plain.n; i++) frozen &= o.plain.r[i].action == o.edited.r[i].action && std::fabs(o.plain.r[i].share - o.edited.r[i].share) < 1e-9;
+    }
+    if (!(o.edited.ok || o.plain.ok) || frozen) {
+        const std::vector<Spot> sc = showcase();
+        const jgh::Ghost* g = h_->ghost();
+        for (size_t t = 0; g && t < sc.size(); t++) {
+            const Spot& s = sc[(size_t(sit_) + t) % sc.size()];
+            const int lv = h_->level();
+            const jgh::Tune tune = jgp::compile(h_->profile(), lv);
+            const jgt::Think p = tuned_think(*g, h_->house(), nullptr, s.f, lv), e = tuned_think(*g, h_->house(), &tune, s.f, lv);
+            if (!p.ok && !e.ok) continue;
+            o.plain = p; o.edited = e; b.situation = jgt::situation_words(p.ok ? p : e); break;
+        }
+    }
     b.situation = jgt::tip(b.situation, 60);
     const jgt::Think& e = o.edited.ok ? o.edited : o.plain;
     if (!e.ok) return b;
