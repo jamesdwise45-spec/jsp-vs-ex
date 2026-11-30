@@ -62,7 +62,7 @@ static const Golden kSynthGold[] = {
     { 4, 1234ull, 0, false, true, 0xAC19FB6C6902EE68ull, 726 }, { 1, 77ull, 0, false, true, 0x7E4C1AC1C606097Bull, 694 },
     { 2, 5ull, 3, false, true, 0xA46CE3218AB1914Bull, 673 },    { 3, 99ull, 0, true, true, 0x7FF79E5CB49531B3ull, 667 },
     { 4, 31337ull, 2, true, false, 0x2FF8F2A9DEF7EC84ull, 711 } };
-static const uint8_t kHouse39v4Sha8[8] = { 0xac, 0xba, 0x00, 0xa5, 0x4d, 0x27, 0x53, 0x91 };   // D:\jsp-audit\ghost\ghosts\house_39_v4.jghost (local)
+static const uint8_t kHouse39v4Sha8[8] = { 0xac, 0xba, 0x00, 0xa5, 0x4d, 0x27, 0x53, 0x91 };   // house_39_v4.jghost (a local house ghost, not in the repo: pass it with GHOST_TUNE_EXTRA)
 static const Golden kHouse39Gold[] = {
     { 4, 1234ull, 0, false, true, 0x29B08AF39227F303ull, 610 }, { 1, 77ull, 0, false, true, 0xABDFBAABE701311Full, 584 },
     { 2, 5ull, 3, false, true, 0x364DF230497295A5ull, 576 },    { 3, 99ull, 0, true, true, 0xAEA2DBDF0BEE319Dull, 598 },
