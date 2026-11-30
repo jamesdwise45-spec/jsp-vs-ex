@@ -44,7 +44,7 @@ ALIGN = 4096
 RANGE_MAX = 1 << 20          # jsp_hdpak.h JHP_RANGE_MAX
 READ_MAX = 64 << 20          # jsp_hdpak.h JHP_READ_MAX: all ranges of one region
 KEY_RE = re.compile(r"^([0-9a-f]{16})_(\d+)x(\d+)_([0-9a-f]{2})$")
-CLASSES = {"other": 0, "fighter": 1, "stage": 2, "effect": 3, "menu": 4, "hud": 5, "data": 6, "font": 7, "movie": 8}
+CLASSES = {"other": 0, "fighter": 1, "stage": 2, "effect": 3, "menu": 4, "hud": 5, "data": 6, "font": 7, "movie": 8, "scene": 9}
 DEFAULT_FILES = ("PS3_GAME/USRDIR/data/PS3/partition_op_character_ps3.cpk",
                  "PS3_GAME/USRDIR/data/PS3/partition_op_map_ps3.cpk",
                  "PS3_GAME/USRDIR/data/PS3/partition_op_progress_ps3.cpk")
