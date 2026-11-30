@@ -1451,8 +1451,9 @@ inline void ws5d_pages(Canvas& c, const Set& S, const WsView& v, float x, float 
 // card layout (card coordinates)
 constexpr int kWs5dTabX = 22, kWs5dTabBase = 21;          // the Player Info card's black tab: whose ghost
 constexpr int kWs5dNameX = 24, kWs5dNameBase = 50;        // the name on its gold band
-constexpr int kWs5dLabelY = 228, kWs5dPagesY = 330;                          // ORIGINAL PLAY's label bar (pl_ar_long_000) top
-constexpr int kWs5dPortX = 14, kWs5dPortY = 76, kWs5dPortW = 146, kWs5dPortH = 98;   // the portrait frame, centred in the card's body
+constexpr int kWs5dInfoH = 186;                           // the info block's height (the Player Info card, its empty last stripe left out)
+constexpr int kWs5dLabelY = 222, kWs5dPagesY = 330;                          // ORIGINAL PLAY's label bar (pl_ar_long_000) top
+constexpr int kWs5dPortX = 14, kWs5dPortY = 70, kWs5dPortW = 146, kWs5dPortH = 98;   // the portrait frame, centred in the card's body
 constexpr int kWs5dColX = 168, kWs5dColW = kWsCardW - kWs5dColX - 18;                   // Style and Level beside it
 inline Pic paint_ws_card(const Set& S, const WsView& v)
 {
@@ -1462,7 +1463,12 @@ inline Pic paint_ws_card(const Set& S, const WsView& v)
     Canvas c; c.make(kWsCardW, kWsCardH);
     panel(c, a, 0, 0, kWsCardW, kWsCardH, 48, 1.0f);
     // the info block: the online Player Info card (else the pause panel's own band under the name)
-    if (A.info_pl.ok()) c.image(A.info_pl, kWsInfoBX, kWsInfoBY, kWsInfoBW, kWsInfoBH, 1.0f);
+    if (A.info_pl.ok()) {   // drawn whole down to its second stripe, then its foot (the gold rim) under it: no empty stripe row
+        const float ih = float(A.info_pl.h), cut = ih * 0.78f, foot = ih * 0.07f, k = float(kWsInfoBW) / A.info_pl.w;
+        const float top_h = float(kWs5dInfoH) - foot * k;
+        c.image(A.info_pl, 0, 0, float(A.info_pl.w), cut, kWsInfoBX, kWsInfoBY, kWsInfoBW, top_h, 1.0f);
+        c.image(A.info_pl, 0, ih - foot, float(A.info_pl.w), foot, kWsInfoBX, kWsInfoBY + top_h, kWsInfoBW, foot * k, 1.0f);
+    }
     else band(c, a, 12, 26, kWsCardW - 24.0f, 34, 1.0f);
     ws_text_o(c, S, kWs5dTabX, kWs5dTabBase, W.tab, 0.46f, kWsInkGrey, 1.0f, 1.2f);
     face_say(c, S, &S.faces->off, kWs5dNameX, kWs5dNameBase, ws_face_fit(S, W.name, 24, kWsInfoBW - 44), 24, kWsInfoBW - 44, 1.0f, false);
@@ -1507,10 +1513,10 @@ inline Pic paint_ws_card(const Set& S, const WsView& v)
     }
     // ORIGINAL PLAY: the label on the game's dark slanted label bar, the share in the fight timer's gold digits; the gauge (fill, the 60 %
     // mark) is the caller's sprites at WsGeom.meter, the floor words under the mark
-    ws_rule(c, S, 16, 220, kWsCardW - 32.0f, 0.8f);
+    ws_rule(c, S, 16, kWsInfoBY + kWs5dInfoH + 6.0f, kWsCardW - 32.0f, 0.8f);
     if (A.bar_long.ok()) c.image(A.bar_long, 0, 0, float(A.bar_long.w), float(A.bar_long.h), 12, float(kWs5dLabelY), 300, 30, 1.0f);
     ws_text_o(c, S, kWsMeterX, kWs5dLabelY + 22.0f, W.label, 0.64f, kWsInkWhite, 1.0f, 1.6f);
-    ws_number(&c, S, A.time, A.time_ok(), ws_pct(v.still), kWsMeterX + kWsMeterW, kWsMeterY - 6.0f, 36, kWsInkGold, true, 1.0f, '.');
+    ws_number(&c, S, A.time, A.time_ok(), ws_pct(v.still), kWsMeterX + kWsMeterW, kWs5dLabelY + 26.0f, 32, kWsInkGold, true, 1.0f, '.');
     ws_text_oc(c, S, kWsMeterX + float(kWsMeterW * kWsFloor), kWsMeterY + kWsMeterH + 15.0f, W.floor, 0.5f, kWsInkGrey, 1.0f, 1.4f);
     ws5d_pages(c, S, v, 12, float(kWs5dPagesY), kWsCardW - 24.0f, 50);
     return finish(c, kWsCardX, kWsCardY);
