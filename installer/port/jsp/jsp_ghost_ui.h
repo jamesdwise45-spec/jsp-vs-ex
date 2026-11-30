@@ -5,7 +5,7 @@
 //
 // FIRST VERSION (the owner 2026-11-30, design 13.S: "yes first version with notes about what the next version will have"):
 //   - Simple page: Style (Like me, My best, More aggressive, Defensive, Combo heavy), Aggression / Defence / Combos sliders that show the
-//     suggested step, Still you (the meter), "Your ghost here" (the live before / after reply bars), Use suggested, Reset to suggested,
+//     suggested step, Original play (the meter), "Preview" (the live before / after reply bars), Use suggested, Reset to suggested,
 //     and one "Coming next" row whose card lists the next version in player words;
 //   - Suggested page: every suggestion from the player's own matches (Cross does it, Triangle "Why?", Square the ghost part), the
 //     "Not enough data yet" lines, Use suggested;
@@ -16,7 +16,7 @@
 // (alias grid, icon picker, rebuild progress) keep their numbers for the next version.
 //
 // The rules every control follows (design 9): edits only re-weight the ghost's own choices (lane 2 does that); a change that would take
-// Still you under 60 % is refused here and the help line says "Your ghost would stop playing like you"; Full stays the player's best (it is
+// Original play under 60 % is refused here with "That would take Original play under 60%."; Full stays the player's best (it is
 // lane 3's compile, not a row here). In a ghost match the changes ask once, when the Workshop closes, to restart the match (owner rule 3).
 #pragma once
 #include <algorithm>
@@ -45,8 +45,8 @@ struct Host {
     virtual int rebuild(jgb::Progress** pr) = 0; virtual std::vector<jgp::RecInfo> recordings() = 0;
     virtual ~Host() {}
     // ---- additive (L.5, lane 5; every one has a default, so a Host written to L.2 alone still builds) ----
-    virtual int level() { return jgt::kDefaultLevel; }                  // the level the ghost plays now (1-4), for Still you
-    virtual const jgh::Ghost* house() { return nullptr; }               // the house ghost behind it (Still you counts its fill-ins)
+    virtual int level() { return jgt::kDefaultLevel; }                  // the level the ghost plays now (1-4), for Original play (the Still you of design 9.2)
+    virtual const jgh::Ghost* house() { return nullptr; }               // the house ghost behind it (Original play counts its fill-ins)
     virtual const jgs::StatsFile* stats() { return nullptr; }           // ghost_stats.txt: the player's own numbers for the preset lines
     virtual bool setup_done() { return false; }                         // "# setup done" in ghost_progress.txt (design 7.8)
     virtual void mark_setup_done() {}
@@ -75,7 +75,13 @@ enum CatId : int { kCatSimple = 0, kCatSuggested = 1, kCatsV1 = 2 };
 enum RowKind : int { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
 // what a row is (internal; stable while the model's gen() does not move)
 enum RowType : int { R_PRESET, R_SLIDER, R_STILL, R_PREVIEW, R_USE, R_RESET, R_PRACTICE, R_NEXT, R_ADVICE, R_WAIT, R_NONE, R_SUGG_USE };
-inline constexpr double kFloor = 0.60;   // Still you never under this in local play (design 9.2, owner ruling 13.R 5)
+inline constexpr double kFloor = 0.60;   // Original play (design: Still you) never under this in local play (design 9.2, owner ruling 13.R 5)
+// a toast that ends with the meter: the words before it are shortened first, so "Original play N%" always shows whole
+inline std::string with_play(const std::string& body, double v)
+{
+    const std::string t = ". Original play " + jgt::pct_word(v);
+    return jgt::tip(jgt::no_record(body), jgt::kTipMax - t.size()) + t;
+}
 inline constexpr int kSimpleSliders[3] = { jgh::kAggr, jgh::kDef, jgh::kCmbCont };   // "Combos" moves continuation and length together
 
 inline const char* slider_label(int s) { return s == jgh::kAggr ? "Aggression" : s == jgh::kDef ? "Defence" : s == jgh::kCmbCont || s == jgh::kCmbLen ? "Combos" : "Style"; }
@@ -87,12 +93,12 @@ inline const char* slider_tip(int s)
          : "Keeps attacking after a hit like your longer combos.";
 }
 inline std::string step_word(int st) { char b[8]; std::snprintf(b, sizeof b, st > 0 ? "+%d" : "%d", st); return b; }
-inline const char* kNextLine = "Next version: full style, moves, levels, name and icon, training data, drills.";
+inline const char* kNextLine = "Next version: full style, moves, levels, any name and icon, training data, drills.";
 inline const char* const kNextCard[7] = {
     "Full style: combo length, variety, risk, zoner or rushdown",
     "Moves: ban or favour any move you used",
     "Levels: a style for Easy, Normal and Hard",
-    "Your ghost's name and icon",
+    "Type any name and pick any icon for your ghost",
     "Training data: pick your matches, rebuild in game",
     "Your own drills: pick the spot, the goal, save them",
     "Wake-up and punish choices" };
@@ -282,8 +288,8 @@ inline std::string Model::label(int row) const
     switch (r.t) {
     case R_PRESET: return "Style";
     case R_SLIDER: return slider_label(r.i);
-    case R_STILL: return "Still you";
-    case R_PREVIEW: return "Your ghost here";
+    case R_STILL: return "Original play";
+    case R_PREVIEW: return "Preview";
     case R_USE: case R_SUGG_USE: return "Use suggested";
     case R_RESET: return "Reset to suggested";
     case R_PRACTICE: return "Tuned for your practice";
@@ -309,7 +315,7 @@ inline std::string Model::value(int row) const
                      if (i == 1 && !h_->advice().my_best_ok) v += ": not yet"; return v; }
     case R_SLIDER: { std::string v = step_word(p.step[r.i]); const jga::Advice* a = slider_advice(r.i);
                      if (a) v += a->step == p.step[r.i] ? "  Suggested" : "  (Suggested " + step_word(std::clamp(a->step, -3, 3)) + ")"; return v; }
-    case R_STILL: return jgt::pct_word(still_you());
+    case R_STILL: return jgt::pct_word(still_you()) + "  min 60%";
     case R_PREVIEW: { static const char* const n[4] = { "Right now", "Close range", "Mid, you attack", "Far range" }; return n[sit_ & 3]; }
     case R_USE: case R_SUGG_USE: { const int n = int(advice_list().size()); int g = 0; for (const jga::Advice& a : advice_list()) if (a.slider >= 0) g++;
                                    if (!n) return "None yet"; return g ? "Apply " + std::to_string(g) : std::string("Nothing to set"); }
@@ -332,7 +338,7 @@ inline std::string Model::preset_help(int idx) const
     jgp::Profile q = h_->profile();
     int8_t best[jgh::kSliders] = {}; for (int i = 0; i < jgh::kSliders; i++) best[i] = jgp::clamp_step(r.my_best_steps[i]);
     jgp::apply_preset(&q, id, idx == 1 ? best : nullptr);
-    const std::string head = std::string(jgt::preset_name(id)) + ": ", tail = " Still you " + jgt::pct_word(still_if(q)) + ".";
+    const std::string head = std::string(jgt::preset_name(id)) + ": ", tail = " Original play " + jgt::pct_word(still_if(q)) + ".";
     // the player's own numbers (lane 1's measure / preset_line), only the ones this preset changes (Like me: as recorded)
     std::string line;
     if (const jgs::StatsFile* f = h_->stats()) {
@@ -346,7 +352,7 @@ inline std::string Model::preset_help(int idx) const
         if (line.rfind("Not enough", 0) == 0) line.clear();
     }
     if (line.empty()) {
-        if (idx == 0) return "Like me: your ghost plays as you did, nothing changed. Still you 100%.";
+        if (idx == 0) return "Like me: plays just as you did, nothing changed. Original play 100%.";
         line = steps_words(h_->profile().step, q.step);
         if (line.empty()) line = "the same as now";
     }
@@ -384,18 +390,18 @@ inline std::string Model::help(int row) const
     switch (r.t) {
     case R_PRESET: return preset_help(shown_preset());
     case R_SLIDER:
-        if (floor_slider_ == r.i && floor_dir_) return "Your ghost would stop playing like you (Still you under 60%).";
+        if (floor_slider_ == r.i && floor_dir_) return "That would take Original play under 60%.";
         return jgt::tip(std::string(slider_tip(r.i)) + (slider_advice(r.i) ? " Triangle: Why?" : ""));
-    case R_STILL: return "How much of its play is still your own choices. Never under 60%.";
-    case R_PREVIEW: return "Its top replies here, before and after your edits. Left / Right: another spot.";
-    case R_USE: case R_SUGG_USE: return advice_list().empty() ? "No suggestions yet: they come from your own ghost matches." : "Applies the suggestions from your own matches.";
-    case R_RESET: return reset_ask_ ? "Cross: every slider back to the suggestions. Any other button: no."
-                                    : "Every slider back to the suggestions (Like me when there are none).";
-    case R_PRACTICE: return "Not your ghost: these edits are for your own practice and never shared.";
+    case R_STILL: return "How much of this ghost's play is still its player's own. Edits stop at 60%.";
+    case R_PREVIEW: return "Its top 3 replies in this spot, before and after your edits. Left / Right: next spot.";
+    case R_USE: case R_SUGG_USE: return advice_list().empty() ? "No suggestions yet: they need more of your ghost matches." : "Sets each slider to its suggested step, worked out from your own matches.";
+    case R_RESET: return reset_ask_ ? "Cross: set every slider to its suggested step. Any other button: cancel."
+                                    : "Sets every slider to its suggested step, and 0 where there is none.";
+    case R_PRACTICE: return "Another player's ghost: your edits apply to your practice only, never shared.";
     case R_NEXT: return kNextLine;
     case R_ADVICE: { const jga::Advice* a = adv(r.i); return a ? jgt::tip(jgt::no_record(a->headline)) : std::string(); }
     case R_WAIT: { const std::vector<jga::Waiting>& w = h_->advice().waiting; return r.i < (int)w.size() ? jgt::tip(jgt::no_record(w[size_t(r.i)].text)) : std::string(); }
-    case R_NONE: return "No suggestions yet. They come from your own ghost matches.";
+    case R_NONE: return "No suggestions yet: they need more of your ghost matches.";
     default: return "";
     }
 }
@@ -450,7 +456,7 @@ inline bool Model::set_slider(int s, int step, bool toast)
     std::string msg;
     if (toast) {
         const jga::Advice* a = slider_advice(s);
-        if (a && std::clamp(a->step, -3, 3) == step) msg = std::string(slider_label(s)) + " " + step_word(step) + ": the suggested step. Still you " + jgt::pct_word(still_if(q));
+        if (a && std::clamp(a->step, -3, 3) == step) msg = with_play(std::string(slider_label(s)) + " " + step_word(step) + ": the suggested step", still_if(q));
     }
     commit(q, msg);
     return true;
@@ -466,12 +472,12 @@ inline void Model::apply_preset(int idx, bool toast)
     const jgp::Profile before = q;
     jgp::apply_preset(&q, jgt::kPresetIds[idx], idx == 1 ? best : nullptr);
     const double sy = still_if(q);
-    if (sy < kFloor) { pending_preset_ = -2; say(std::string(jgt::preset_name(jgt::kPresetIds[idx])) + " would stop playing like you (Still you " + jgt::pct_word(sy) + ")"); return; }
+    if (sy < kFloor) { pending_preset_ = -2; say("That would take Original play under 60%."); return; }
     pending_preset_ = -2; floor_slider_ = -1; floor_dir_ = 0;
     std::string msg;
     if (toast) {
         const std::string w = steps_words(before.step, q.step);
-        msg = std::string(jgt::preset_name(jgt::kPresetIds[idx])) + (w.empty() ? std::string() : ": " + w) + ". Still you " + jgt::pct_word(sy);
+        msg = with_play(std::string(jgt::preset_name(jgt::kPresetIds[idx])) + (w.empty() ? std::string() : ": " + w), sy);
     }
     commit(q, msg);
 }
@@ -496,12 +502,12 @@ inline void Model::use_suggested(bool toast)
     jgp::Profile q = h_->profile(); const jgp::Profile before = q;
     int refused = 0;
     if (!suggest_into(&q, &refused)) {
-        say(advice_list().empty() ? "No suggestions yet: play a few ghost matches first" : refused ? "Your ghost would stop playing like you" : "Nothing to set: these suggestions are drills");
+        say(advice_list().empty() ? "No suggestions yet: they need more of your ghost matches" : refused ? "That would take Original play under 60%." : "Nothing to set: these suggestions are drills");
         return;
     }
     pending_preset_ = -2;
     const std::string w = steps_words(before.step, q.step);
-    commit(q, toast ? (w.empty() ? std::string("Suggestions applied") : "Suggested: " + w) + ". Still you " + jgt::pct_word(still_if(q)) : std::string());
+    commit(q, toast ? with_play(w.empty() ? std::string("Suggestions applied") : "Suggested: " + w, still_if(q)) : std::string());
 }
 inline void Model::reset_to_suggested()
 {
@@ -510,16 +516,16 @@ inline void Model::reset_to_suggested()
     for (int i = 0; i < jgh::kSliders; i++) q.step[i] = 0;
     q.preset = "like_me";
     int refused = 0;
-    if (suggest_into(&q, &refused)) { pending_preset_ = -2; commit(q, "Every slider is back to the suggestions. Still you " + jgt::pct_word(still_if(q))); }
-    else { pending_preset_ = -2; commit(q, "Back to Like me (no suggestions to set yet)"); }
+    if (suggest_into(&q, &refused)) { pending_preset_ = -2; commit(q, with_play("Sliders set to the suggested steps", still_if(q))); }
+    else { pending_preset_ = -2; commit(q, "Back to Like me: no suggested steps yet"); }
 }
 inline void Model::do_advice(const jga::Advice& a, bool ghost_part)
 {
     if (ghost_part || a.act == jga::kActSlider) {
         if (a.slider < 0) { say("This one is a drill: Cross starts it"); return; }
         const int s = a.slider == jgh::kCmbLen ? jgh::kCmbCont : a.slider;
-        if (!set_slider(s, std::clamp(a.step, -3, 3), false)) { say("Your ghost would stop playing like you"); return; }
-        say((a.ghost_word.empty() ? std::string(slider_label(s)) + " " + step_word(a.step) : a.ghost_word) + ". Still you " + jgt::pct_word(still_you()));
+        if (!set_slider(s, std::clamp(a.step, -3, 3), false)) { say("That would take Original play under 60%."); return; }
+        say(with_play(a.ghost_word.empty() ? std::string(slider_label(s)) + " " + step_word(a.step) : a.ghost_word, still_you()));
         return;
     }
     if (a.act == jga::kActDrill) {
@@ -595,8 +601,8 @@ inline void Model::key(int row, Key k)
         const int s = r.i;
         if (k == kLeft || k == kRight) { set_slider(s, h_->profile().step[s] + (k == kRight ? 1 : -1), true); return; }
         if (k == kSquare) { const jga::Advice* a = slider_advice(s); if (!a) { say(std::string("No suggestion for ") + slider_label(s) + " yet"); return; }
-                            if (!set_slider(s, std::clamp(a->step, -3, 3), false)) say("Your ghost would stop playing like you");
-                            else say(std::string(slider_label(s)) + " " + step_word(a->step) + ": the suggested step. Still you " + jgt::pct_word(still_you())); return; }
+                            if (!set_slider(s, std::clamp(a->step, -3, 3), false)) say("That would take Original play under 60%.");
+                            else say(with_play(std::string(slider_label(s)) + " " + step_word(a->step) + ": the suggested step", still_you())); return; }
         if (k == kTriangle) { const jga::Advice* a = slider_advice(s); if (a) { card_from_ws_ = true; open_card_advice(*a); } else say(std::string("No suggestion for ") + slider_label(s) + " yet"); return; }
         return; }
     case R_PREVIEW: if (k == kLeft || k == kRight) { sit_ = (sit_ + (k == kRight ? 1 : 3)) % 4; gen_++; } return;
@@ -730,7 +736,7 @@ inline Model::Setup Model::setup() const
 inline void Model::setup_finish()
 {
     setup_ = 0; h_->mark_setup_done();
-    say("Your ghost is ready: " + ghost_name() + ". Still you " + jgt::pct_word(still_you()));
+    say(with_play("Your ghost is ready: " + ghost_name(), still_you()));
 }
 inline void Model::setup_key(Key k)
 {

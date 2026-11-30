@@ -514,7 +514,7 @@ extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int leve
     if (t_on) {
         const int lifted = jgh::tune_clamp(&t, x);
         const jgh::Likeness lk = jgh::likeness(x, nullptr, t, g_level);
-        std::printf("[ghost] GT0: edits %s%s: still you %.0f%%, the CPU would fill in %.0f%%%s\n", jgh::tune_summary(t).c_str(), tune ? "" : " (the file's own)",
+        std::printf("[ghost] GT0: edits %s%s: original play %.0f%%, the CPU would fill in %.0f%%%s\n", jgh::tune_summary(t).c_str(), tune ? "" : " (the file's own)",
                     100 * lk.still_you, 100 * lk.cpu_fill, lifted ? " (the ban cap lifted some bans)" : "");
     }
     std::fflush(stdout);
