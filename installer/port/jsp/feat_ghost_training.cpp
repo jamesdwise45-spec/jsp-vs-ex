@@ -149,6 +149,14 @@ void timer_step(bool fight, int want)
                 w.v.t1, w.v.secs, w.v.unlimited, plausible(world) ? (int)vm_read32(world + 8) : -1);
     std::fflush(stdout);
 }
+// run g9b: our 300 s ran out (the fight's time rule: counter at its limit while it has one we set)
+bool rule_time_up()
+{
+    const uint32_t r = g_rule.load();
+    if (!r || !g_tfix.ours() || vm_read32(r) != jgt::kRuleVt || vm_read32(r + 0x28) != 0) return false;
+    const uint32_t t1 = vm_read32(r + 0x18), c1 = vm_read32(r + 0x30);
+    return t1 > 0 && c1 >= t1;
+}
 // FIX (pre-push review G-T1): the practice time limit (and where it was) from before the first ghost-match write, put back on EVERY way out
 // of ghost mode (Back to Training, Return to main menu, Re-select, the offline gate, Training left), not only on a declined request.
 uint32_t g_rest_ea = 0, g_rest_val = 0;
@@ -264,6 +272,7 @@ std::string g_val;                  // the returned value text
 jgt::MatchLog g_log;                // this ghost match so far
 jgt::Report g_report; bool g_have_report = false;   // the last finished ghost match's panel
 bool g_run_match = false;           // the driver's current run is a ghost match (not a drill)
+bool g_counted = false;             // this ghost match's end is counted (g9b: the driver stays on through the game's Results screen)
 int g_last_result = 0, g_last_end = -1;
 int g_place_kind = 0; unsigned long long g_place_at = 0;   // a drill's placement still to do (train_opt_reset kind) and from when
 
@@ -482,7 +491,7 @@ extern "C" void jsp_gt_tick(void)
     if (g_flow.pending() && gone_at && now - gone_at >= kYesMs) {   // the Restart happens
         const int req = g_flow.pending();
         g_flow.commit(); g_time_was = -1;
-        g_run_match = false; g_log.reset();   // GT1: a restart is not a match end (no win / loss, no panel); the new fight logs afresh
+        g_run_match = false; g_counted = false; g_log.reset();   // GT1: a restart is not a match end (no win / loss, no panel); the new fight logs afresh
         if (req == jgt::kReqStart) { if (arm_driver("Start Ghost Match")) jsp_ghost_gt_begin(); else all_off("the ghost could not be loaded"); }
         else if (req == jgt::kReqLevel) { jsp_ghost_gt_level(g_flow.level()); jsp_ghost_gt_begin(); }
         else if (req == jgt::kReqBack) jsp_ghost_gt_disarm("Back to Training");
@@ -533,22 +542,27 @@ extern "C" void jsp_gt_tick(void)
     if (!fight) g_nhealth = 0;
     // the match's end: the local win / loss count (no J-Points or records)
     const bool live = jsp_ghost_gt_live() != 0;
-    if (!g_was_live && live) { g_end_state = -1; g_log.reset(); }
-    if (live && g_flow.live()) {
+    if (!g_was_live && live) { g_end_state = -1; g_log.reset(); g_counted = false; }
+    if (live && g_flow.live() && !g_counted) {
         const jgh::Ghost* a = nullptr; const jgh::Ghost* b = nullptr; int32_t vg = -1; int pv = jgh::kU; jgh::Stats st;
         if (jsp_ghost_gt_now(&a, &b, &g_end_me, &g_end_op, &vg, &pv, &st) && a) {
             const int es = jsp_fight_end_state ? jsp_fight_end_state() : -1; if (es > 0) g_end_state = es;
-            if (!paused) {   // GT1: the after-match panel's log (where the player took damage, and with what)
+            if (!paused && fight) {   // GT1: the after-match panel's log (where the player took damage, and with what)
                 uint8_t f[jgh::kFeats]; jgh::features(*a, g_end_me, g_end_op, g_end_op, vg, pv < 0 ? jgh::kU : pv, f);
                 jgh::Action act; const bool have = jsp_ghost_gt_act(&act);
                 g_log.tick(f, have ? &act : nullptr, g_end_op.hp);
             }
         }
-        g_run_match = true;
+        if (fight) g_run_match = true;
     }
-    if (g_was_live && !live && !g_run_match) say("the ghost let go of slot 2 (a drill or practice: not counted)");
-    if (g_was_live && !live && g_run_match) {
-        g_run_match = false;
+    // FIX (run g9b): the end of a ghost match is the round's decision (the result word, or our time rule run out), or the fight HUD going
+    // away, or the driver letting go: whichever comes first, counted once
+    if (g_run_match && !g_counted && g_end_state <= 0 && rule_time_up()) g_end_state = 3;
+    const bool decided = g_run_match && !g_counted && (g_end_state > 0 || (!fight && !paused) || (g_was_live && !live));
+    if (g_was_live && !live && !g_run_match && !g_counted) say("the ghost let go of slot 2 (a drill or practice: not counted)");
+    if (g_was_live && !live) g_counted = false;
+    if (decided) {
+        g_run_match = false; g_counted = live;
         g_report = g_log.report(); g_have_report = g_report.have || g_have_report; if (g_report.have) g_gen++;
         say("after-match panel: where you lost: %s", jgt::lost_help(g_report).c_str());
         say("after-match panel: their go-to punish: %s", jgt::goto_help(g_report).c_str());
