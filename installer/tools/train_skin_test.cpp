@@ -345,6 +345,7 @@ static void test_hide()
     CHECK(jptskin::pause_hide(ndc(0, 0, 1280, 720).data(), true) == 0);       // the full-screen copy
     CHECK(jptskin::pause_hide(ndc(300, 200, 980, 500).data(), true) == 0);    // tall
     CHECK(jptskin::pause_hide(ndc(20, 600, 300, 640).data(), true) == 0);     // the player block, bottom left
+    CHECK(jptskin::share_pct("Dash in 46%") == 46 && jptskin::share_pct("100%") == 100 && jptskin::share_pct("Off") == -1 && jptskin::share_pct("%") == -1);
 }
 
 // ---- desk previews (private) ------------------------------------------------------------------------------------------------------------
@@ -404,7 +405,7 @@ static int desk(const char* data, const char* dir, const char* bgp)
         struct PA { const char* name; int cat, focus, sel; bool ghost; bool match; };
         const PA pa[] = { { "a0_cpu_left", 0, 0, 0, false, false }, { "a1_cpu_right", 0, 1, 0, false, false }, { "a2_reset", 2, 1, 1, false, false },
                           { "a3_camera", 3, 1, 2, false, false }, { "a4_skilltable", 4, 0, 0, false, false },
-                          { "a5_ghost_left", 1, 0, 0, true, false }, { "a6_ghost_right", 1, 1, 0, true, false }, { "a7_ghost_match", 0, 1, 1, true, true } };
+                          { "a5_ghost_left", 1, 0, 0, true, false }, { "a6_ghost_right", 1, 1, 0, true, false }, { "a7_ghost_match", 0, 1, 1, true, true }, { "a8_ghost_think", 0, 1, 2, true, true } };
         for (const PA& p : pa) {
             jptskin::View v;
             if (p.ghost) {
@@ -420,6 +421,12 @@ static int desk(const char* data, const char* dir, const char* bgp)
                 for (size_t i = 0; i < c.opts.size(); i++) { jptskin::Row r; r.label = c.opts[i].label; r.value = vals[std::min<size_t>(i, 3)]; if (i == 2) r.kind = jptskin::K_ACTION; v.rows.push_back(r); }
                 if (p.focus == 1 && !c.opts.empty()) v.help = c.opts[size_t(std::min<int>(p.sel, int(c.opts.size()) - 1))].help;
                 v.comic = 5; v.gold = p.match ? "Ghost Match" : "Ghost";
+                if (p.match && p.sel == 2) {   // "What would they do?": three shares and how sure
+                    v.cat = 1; v.rtitle = "What would they do?"; v.rows.clear();
+                    const char* const t[4][2] = { { "Most likely", "Dash in 46%" }, { "Next", "Guard 31%" }, { "Then", "Jump 12%" }, { "Sure", "High (214)" } };
+                    for (auto& q : t) { jptskin::Row r; r.label = q[0]; r.value = q[1]; r.noarrows = true; v.rows.push_back(r); }
+                    v.sel = 0; v.help = "Mid range. You are attacking. It leads on health.";
+                }
             } else {
                 v = view(S, p.cat, p.focus, p.sel);
                 if (p.cat == 0 && p.focus == 1) { v.rows[1].value = "Fights"; v.rows[1].locked = true; }

@@ -484,6 +484,14 @@ constexpr int kARowY = 78, kARowPitch = 46, kARows = 6;                         
 constexpr int kAHelpY = 560, kAHelpH = 72, kAGuideY = 662;
 constexpr float kAOffCap = 23, kAOnCap = 27, kAHeadCap = 26, kATitleCap = 40;
 inline int right_rows(const Set& S) { return S.style_a() ? kARows : kRightRows; }
+// a value that ends in a share ("Dash in 46%", "12%"): the share, else -1
+inline int share_pct(const std::string& v)
+{
+    if (v.size() < 2 || v.back() != '%') return -1;
+    size_t i = v.size() - 1; int n = 0, k = 1, d = 0;
+    while (i > 0 && v[i - 1] >= '0' && v[i - 1] <= '9' && d < 3) { n += (v[i - 1] - '0') * k; k *= 10; i--; d++; }
+    return d ? std::min(n, 100) : -1;
+}
 
 // a line in a cut-out face at (x, base line) with capital height `cap`, fitted into maxw; SpFt when the face is not there (never blank)
 inline void face_say(Canvas& c, const Set& S, const jlface::Face* f, float x, float base, const std::string& s, float cap, float maxw, float al, bool dark)
@@ -590,7 +598,16 @@ inline Pic paint_panel_a(const Set& S, const View& v)
         } else {
             const std::string val = P.fit(r.value, 230.0f, kRowSc);
             vw = P.tw(val, kRowSc);
-            say_c(c, a, P, vcx, y + 29, val, kRowSc, r.locked ? jpskin::DIM : (on ? jpskin::WHITE : jpskin::GREY), dim);
+            const int pc = share_pct(r.value);
+            float base = y + 29;
+            if (pc >= 0 && m.grade0.ok() && m.grade1.ok()) {   // a share ("Dash in 46%", "This Match" shares): Options' volume bar under the words
+                const float bx = vcx - 115, bw = 230, by = y + 27, bh = 11;
+                c.image(m.grade0, bx, by, bw, bh, dim ? 0.55f : 1.0f);
+                const float f = std::clamp(pc / 100.0f, 0.0f, 1.0f);
+                if (f > 0) c.image(m.grade1, 0, 0, m.grade1.w * f, float(m.grade1.h), bx, by, bw * f, bh, dim ? 0.55f : 1.0f);
+                base = y + 23;
+            }
+            say_c(c, a, P, vcx, base, val, pc >= 0 ? 0.76f : kRowSc, r.locked ? jpskin::DIM : (on ? jpskin::WHITE : jpskin::GREY), dim);
             if (r.locked && m.locked.ok()) c.image(m.locked, vcx - vw * 0.5f - 34, y + 4, 29, 32, dim ? 0.55f : 1.0f);
         }
         if (on && !r.locked && !r.noarrows) {   // Options' value arrows either side
