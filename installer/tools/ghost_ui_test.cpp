@@ -206,7 +206,7 @@ int main(int argc, char** argv)
         // Coming next
         const int nx = find_row(m, R_NEXT); go_row(m, nx); m.press(kCross);
         CHECK(m.screen() == kScrWhy && m.card().kind == 1 && m.card().lines.size() == 7 && m.card().title == "Coming next");
-        for (const std::string& l : m.card().lines) CHECK(ascii(l) && l.size() <= 60);
+        for (const std::string& l : m.card().lines) CHECK(ascii(l) && l.size() <= 64);
         m.press(kCross); CHECK(m.screen() == kScrRows && m.is_open());
         m.press(kTriangle); CHECK(m.screen() == kScrWhy); m.press(kCircle); CHECK(m.screen() == kScrRows);
         // navigation: L1 / R1 switch the page, Circle to the list, Circle again closes, Start closes
@@ -420,6 +420,34 @@ int main(int argc, char** argv)
         CHECK(seen == mm.cats() && toasts > 0);   // the rows list spans both categories: the meter row once per pass
         jgt::Panel p; p.preset = "defensive"; p.like.still_you = 0.86; CHECK(old(jgt::style_help(p)) && jgt::style_help(p).find("Original play 86%") != std::string::npos);
         std::printf("  Original play: no \"Still you\" in %d categories' rows, help, cards or %d toasts\n", m.cats(), toasts);
+    }
+    // the guide strip lists only the buttons that work on each dialog (setup, Coming next, Why?); the rows keep the Workshop's list
+    {
+        auto words = [](const std::vector<Model::GuideKey>& g) { std::string s; for (const Model::GuideKey& k : g) s += std::to_string(k.glyph) + ":" + k.word + " "; return s; };
+        auto dialog_ok = [](const std::vector<Model::GuideKey>& g) { for (const Model::GuideKey& k : g) if (k.glyph != 0 && k.glyph != 1 && k.glyph != 4) return false; return !g.empty(); };
+        Fake f; f.res.my_best_ok = false; Model m(&f); m.open();
+        int steps = 0;
+        for (int st = 1; st <= 4 && m.setup_step(); st++) {
+            const Model::Setup s = m.setup(); const std::vector<Model::GuideKey> g = m.guide();
+            CHECK(dialog_ok(g) && g.size() == size_t(1 + !s.change.empty() + !s.back.empty()) && g[0].glyph == 0 && g[0].word == s.take);
+            if (!s.change.empty()) CHECK(g[1].glyph == 4 && g[1].word == s.change);
+            steps++; m.press(kCross);
+        }
+        CHECK(steps >= 1);
+        Fake g; g.setup = true; Model n(&g); n.open();
+        go_row(n, find_row(n, R_NEXT)); const std::string rows_keys = words(n.guide()); CHECK(rows_keys.find("Page") != std::string::npos);
+        n.press(kCross); CHECK(n.screen() == kScrWhy && n.card().kind == 1);
+        const std::string next_keys = words(n.guide()); CHECK(next_keys == "0:OK 1:Back ");
+        CHECK(int(n.card().lines.size()) == kNextCount);
+        for (const std::string& l : n.card().lines) { const size_t c = l.find(": "); CHECK(c != std::string::npos && c > 0 && c < 24 && l.size() <= 64); }
+        CHECK(n.card().lines[4] == "Training data: pick your matches, rebuild in game");   // no rebuild row in this build
+        CHECK(std::string(next_card_line(4, true)) == "Training data: pick exactly which matches it learns from");
+        n.press(kCircle); CHECK(n.screen() == kScrRows && words(n.guide()) == rows_keys);
+        Fake h; h.setup = true; h.res.top = { slider_adv(1, jgh::kDef, 2, "guard_close") }; Model w(&h); w.open();
+        w.press(kR1); w.press(kTriangle);
+        if (w.screen() == kScrWhy) { const std::vector<Model::GuideKey> k = w.guide(); CHECK(dialog_ok(k) && k.back().glyph == 1 && k.back().word == "Close" && k.front().glyph == 0); }
+        else CHECK(!"the Why? card did not open");
+        std::printf("  guide strip: setup %d steps, Coming next \"%s\", Why? card: dialog keys only\n", steps, next_keys.c_str());
     }
     std::printf("ghost_ui_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

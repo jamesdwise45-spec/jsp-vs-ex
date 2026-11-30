@@ -597,38 +597,10 @@ double meter_now(unsigned long long now) { return eased(g_wa.meter_from, g_wa.me
 double slider_now(const WsAnim::Sl& s, unsigned long long now) { return eased(s.from, s.to, now, s.at, 8.0); }
 
 /* the guide strip of the Workshop (design 10A.1): what the buttons do here */
-std::vector<jptskin::WsKey> ws_keys(const jgw::Model& m)
+std::vector<jptskin::WsKey> ws_keys(const jgw::Model& m)   /* the Model says which buttons work on this screen (host-tested) */
 {
-    using K = jptskin::WsKey;
-    /* the rebuild progress (screen 3, card kind 3): Circle cancels and nothing else works there */
-    if (m.screen() == jgw::kScrProgress || (m.screen() == jgw::kScrWhy && m.card().kind == 3)) return { { 1, "Cancel" } };
-    if (m.screen() == jgw::kScrWhy) {
-        const jgw::Model::Card& c = m.card();
-        std::vector<K> k;
-        if (c.kind == 2) return { { 0, jgt::tip(c.act1.empty() ? std::string("Rebuild") : c.act1, 30) }, { 1, "Cancel" } };   /* rebuild, sure?: Cross starts, any other button is a no */
-        if (c.kind == 1 || c.kind == 4) return { { 0, "OK" }, { 1, "Close" } };                                             /* Coming next / the rebuild result: both close it */
-        k.push_back({ 0, jgt::tip(c.act1.empty() ? std::string("OK") : c.act1, 30) });                                        /* the Why? card: Cross the first action, Square the second */
-        if (!c.act2.empty()) k.push_back({ 4, jgt::tip(c.act2, 30) });
-        k.push_back({ 1, "Close" });
-        return k;
-    }
-    if (m.screen() == jgw::kScrSetup) {
-        const jgw::Model::Setup s = m.setup();
-        std::vector<K> k{ { 0, s.take } };
-        if (!s.change.empty()) k.push_back({ 4, s.change });
-        k.push_back({ 1, s.back });
-        return k;
-    }
-    if (m.focus() == 0) return { { 2, "Page" }, { 0, "Pick" }, { 7, "Page" }, { 1, "Close" } };
-    const int r = m.sel_row(), kd = m.kind(r), xk = m.row_keys(r);
-    std::vector<K> k;
-    if (kd == jgw::kValue) k.push_back({ 3, "Change" });
-    if (kd == jgw::kAction) k.push_back({ 0, m.reset_asked() ? std::string("Yes, reset") : "Pick" });
-    if (xk & jgt::kKeySquare) k.push_back({ 4, "Use suggested" });
-    if (xk & jgt::kKeyTriangle) k.push_back({ 5, "Why?" });
-    if ((xk & jgt::kKeySelect) && !m.reset_asked()) k.push_back({ 6, "Reset" });
-    k.push_back({ 7, "Page" });
-    k.push_back({ 1, "Back" });
+    std::vector<jptskin::WsKey> k;
+    for (const jgw::Model::GuideKey& g : m.guide()) k.push_back({ g.glyph, g.word });
     return k;
 }
 /* the view from the Model (pad thread: the Model and the glue's Host are read here only) */
