@@ -461,7 +461,7 @@ struct Frame {
 // The caller's frame at a time (what feat_training_menu.cpp does each frame): back, card, panel, the cursor grown to `cur`, each slider's
 // chevrons (flash on the newest lit one at `flash` 0..2, -1 none), the suggested mark, the meter at `meter`, the reply bars at `bars` 0..1
 // of the way from plain to edited, the help bar and the guide strip.
-static void compose(Frame& F, const Set& S, const WsView& v, const WsSprites& sp, float cur, int flash, float meter, float bars)
+static void compose(Frame& F, const Set& S, const WsView& v, const WsSprites& sp, float cur, int flash, float meter, float bars, bool sel_row = true)
 {
     const WsGeom g = ws_geom(S, v);
     for (const Pic& p : paint_ws_back(S, v)) F.blit(p);
@@ -475,6 +475,7 @@ static void compose(Frame& F, const Set& S, const WsView& v, const WsSprites& sp
         if (flash >= 0 && r.sel) { const WsRect& s = g.slot[k][size_t(ws_slot_of(r.step))]; F.blit(sp.flash[flash], s.x - 6, s.y - 6); }
         if (r.sel && r.sugg && r.step == r.sugg_step && flash >= 0) { const WsRect& s = g.slot[k][size_t(ws_slot_of(r.step))]; F.blit(sp.fire[flash], s.x + s.w / 2 - 32, s.y + s.h / 2 - 20); }
     }
+    if (sel_row) F.blit(paint_ws_sel_row(S, v));   // the selected row's words over the cursor sweep
     F.blit(sp.meter_track, g.meter.x, g.meter.y); F.blit(sp.meter_fill, g.meter.x, g.meter.y, int(sp.meter_fill.w * std::clamp(meter, 0.0f, 1.0f)));
     if (v.show_bars && v.bars.ok) for (int i = 0; i < v.bars.n; i++) {
         F.blit(sp.bar_track, g.bar[i].x, g.bar[i].y);
@@ -723,6 +724,29 @@ static void test_keys()
     w = v; w.rows[1].floor_hi = true; CHECK(w.key_panel() != v.key_panel());
     w = v; w.help = "x"; CHECK(w.key_card() == v.key_card() && w.key_panel() == v.key_panel());
 }
+// the selected row's words stay readable over the cursor sweep: paint_ws_sel_row, blitted after it, brings them back (every row kind)
+static void test_sel_row()
+{
+    Kit k; const WsSprites sp = ws_sprites(k.S);
+    for (int sel = 0; sel < 5; sel++) {
+        const WsView v = simple_view(sel);
+        const Pic s = paint_ws_sel_row(k.S, v);
+        const WsGeom g = ws_geom(k.S, v);
+        CHECK(s.w == kWsPanW && s.h == kWsBandH && s.x == kWsPanX && s.y == g.row[size_t(sel)].y);
+        Frame with, without; compose(with, k.S, v, sp, 1, -1, 0.86f, 1, true); compose(without, k.S, v, sp, 1, -1, 0.86f, 1, false);
+        const WsRect lab = { kWsPanX + kWsLabelX, g.row[size_t(sel)].y + 6, 120, 26 };
+        CHECK(diff(with, without, lab) > 80);   // the label is back over the sweep
+        int white = 0;   // and it is the label's light ink
+        for (int y = lab.y; y < lab.y + lab.h; y++) for (int x = lab.x; x < lab.x + lab.w; x++) { const float* c = &with.c[(size_t(y) * 1280 + x) * 3]; white += c[0] > 230 && c[1] > 230 && c[2] > 230; }
+        CHECK(white > 60);
+        // outside the selected row nothing changes
+        for (size_t r = 0; r < g.row.size(); r++) if (int(r) != sel) CHECK(diff(with, without, g.row[r]) == 0);
+        // its pixels are clear where the row has no words (the sweep shows through): the band's middle between label and value
+        CHECK(opaque(s, kWsLabelX + 300, 2, kWsLabelX + 302, kWsBandH - 2) == 0 || v.rows[size_t(sel)].type == 1);
+    }
+    WsView none = simple_view(-1); CHECK(paint_ws_sel_row(k.S, none).w == 0);
+    WsView left = simple_view(1); left.focus = 0; CHECK(paint_ws_sel_row(k.S, left).w == 0);
+}
 // the 60 % floor: the arrow on that side is dimmed (55 %), the other is not
 static void test_floor()
 {
@@ -783,7 +807,7 @@ static void renders(const char* dir)
 }   // namespace ws5b
 static void test_ghost_workshop()
 {
-    ws5b::test_gate(); ws5b::test_geom(); ws5b::test_sprites(); ws5b::test_marker(); ws5b::test_strings(); ws5b::test_motion(); ws5b::test_keys(); ws5b::test_floor();
+    ws5b::test_gate(); ws5b::test_geom(); ws5b::test_sprites(); ws5b::test_marker(); ws5b::test_strings(); ws5b::test_motion(); ws5b::test_keys(); ws5b::test_floor(); ws5b::test_sel_row();
     const auto t0 = std::chrono::steady_clock::now();
     ws5b::Kit k; const jptskin::WsView v = ws5b::simple_view(1);
     for (int i = 0; i < 3; i++) { (void)jptskin::paint_ws_card(k.S, v); (void)jptskin::paint_ws_panel(k.S, v); }
@@ -999,7 +1023,7 @@ static jptskin::WsView setup_view(int step)
     static const char* const t[5] = { "", "Name and icon", "Recordings", "Style", "Try it" };
     jptskin::WsSetup& s = v.setup; s.step = step; s.title = std::string("Step ") + std::to_string(step) + " of 4: " + t[step];
     s.back = step == 1 ? "Later" : "Back";
-    if (step == 1) { s.body = "Your ghost is called KAZE, with Goku's icon."; s.body2 = "Square: another name. Any name and icon: next version."; s.take = "Use this"; s.change = "Another name"; }
+    if (step == 1) { s.body = "Your ghost is called KAZE, with Goku's icon."; s.body2 = "Square: another name for your ghost."; s.take = "Use this"; s.change = "Another name"; }
     if (step == 2) { s.body = "Turn on Record my fights? Your offline fights teach your ghost."; s.body2 = "Saved on this PC only, never uploaded. Off any time."; s.take = "Turn on"; s.change = "Not now"; }
     if (step == 3) { s.body = "My best: your ghost plays like your best matches."; s.body2 = "From the matches you won: guards more up close, longer combos."; s.take = "Use My best"; s.change = "Another style"; }
     if (step == 4) { s.body = "Try it: fight your ghost once at Normal."; s.body2 = "Change anything later in My Ghost (Start, Ghost)."; s.take = "Fight it"; s.change = "Later"; }
