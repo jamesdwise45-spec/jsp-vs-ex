@@ -1,7 +1,7 @@
 // jsp_ghost_core.h -- ENHANCEMENT (opt-in, off by default): the ghost CPU, Phase 1. Pure: the .jghost file (load + validate), the situation
 // key, the back-off lookup and the policy (reaction delay, levels, punish memory, seeded picks, the input chunk player). No game or runtime
 // calls, so installer/tools/ghost_core_test.cpp runs it on the host. The glue is jsp_ghost.cpp. The Python builder is
-// D:\jsp-audit\ghost\tools\p1\ghost_build.py (a copy sits beside the host test as installer/tools/ghost_build.py); the two share
+// installer/tools/ghost_build.py, beside the host test; the two share
 // installer/tools/ghost_key_vectors.csv, so the key cannot drift between them.
 //
 // File (little-endian, uncompressed; the full spec is the docstring of ghost_build.py and P1_RESULTS.md):
@@ -41,6 +41,10 @@ inline constexpr const char* kLevelKey = "JSP_GHOST_LEVEL";   // 1-4 (Easy, Norm
 inline constexpr const char* kHouseKey = "JSP_GHOST_HOUSE";   // <file.jghost>: asked when the player ghost has no answer
 inline constexpr const char* kSlotKey = "JSP_GHOST_SLOT";     // setup slot the ghost plays, default 2 (the human's opponent)
 inline constexpr const char* kTraceKey = "JSP_GHOST_TRACE";   // 1: ghost_trace_<date>.csv per fight in run/
+inline constexpr const char* kNgramKey = "JSP_GHOST_NGRAM";        // the sequence layer (ngrm section): ON when the file has one; "0" = off
+inline constexpr double kNgramBeta = 2.0;                            // ghost_build.py NGRAM_BETA (ghost_eval v2 sweep, 2026-11-29)
+inline constexpr uint32_t kNgramMin = 3;                             // ghost_build.py NGRAM_MIN: the builder writes only contexts with 3+ samples
+inline constexpr int kNgramHitWindow = 12;                           // ghost_build.py NGRAM_HIT_WINDOW: my hit connected within 12 ticks
 inline constexpr const char* kNoRepeatKey = "JSP_GHOST_NOREPEAT";   // N (2..9): no N+1-th same pick in a row when another is close; unset / 0 = off
 inline constexpr const char* kStarsKey = "JSP_GHOST_CPU_STARS";     // 1: the CPU fallback plays at the ghost level's stars (fallback_stars); off by default
 inline constexpr const char* kModesKey = "JSP_GHOST_MODES";   // allow-list: "fb" (default, Free Battle) and/or "training" ("fb,training")
@@ -126,6 +130,19 @@ struct Ghost {
     Style style;
     uint16_t version = 1;              // the file's format version (1 or 2)
     std::vector<uint32_t> skipped;     // optional sections (lower-case tags) this loader does not know, skipped
+    // ngrm (optional): after my hit connected, what the player did next after each chunk: {prev, next, count} sorted by (prev, next)
+    struct Ngram { uint16_t prev, next, count; };
+    std::vector<Ngram> ngram;
+    // the count of `next` after `prev` (0 none); *ctx = the context's total (0 = no context)
+    uint32_t ngram_count(uint16_t prev, uint16_t next, uint32_t* ctx) const
+    {
+        size_t lo = 0, hi = ngram.size();
+        while (lo < hi) { const size_t m = (lo + hi) / 2; if (ngram[m].prev < prev) lo = m + 1; else hi = m; }
+        uint32_t tot = 0, n = 0;
+        for (size_t i = lo; i < ngram.size() && ngram[i].prev == prev; i++) { tot += ngram[i].count; if (ngram[i].next == next) n = ngram[i].count; }
+        if (ctx) *ctx = tot;
+        return n;
+    }
     int cls_of(int32_t a) const
     {
         size_t lo = 0, hi = move.size();
@@ -194,6 +211,7 @@ inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_
     static const uint32_t kRec[] = { 64, 8, (uint32_t)kActRec, 16, 16, 16, 16, 4, 64, 32, 32, 64 };
     static const uint32_t kMaxN[] = { 1, 4096, 1024, 65536, 65536, 65536, 65536, 65536 * 16, 1, 1, 1, 1 };
     const uint8_t* sec[12] = {}; uint32_t ssz[12] = {};
+    const uint8_t* ngrm_p = nullptr; uint32_t ngrm_n = 0;
     std::vector<std::pair<uint32_t, uint32_t>> spans;
     for (uint32_t i = 0; i < cnt; i++) {
         const uint8_t* e = b + 4 + 12 * i;
@@ -207,6 +225,11 @@ inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_
             for (uint32_t u : x.skipped) if (u == t) return no("section twice");
             for (auto& sp : spans) if (off < sp.first + sp.second && sp.first < off + sz) return no("sections overlap");
             spans.push_back({ off, sz });
+            if (t == tag("ngrm")) {   // known optional: validated (a corrupt one refuses the file), checked against ACTN below
+                if (sz % 8 || sz / 8 > 65536) return no("section size ngrm");
+                ngrm_p = b + off; ngrm_n = sz / 8;
+                continue;
+            }
             x.skipped.push_back(t);
             continue;
         }
@@ -284,6 +307,13 @@ inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_
         x.style.on = true; x.style.source = rd16(p + 2);
         for (int i = 0; i < 8; i++) { x.style.cls[i] = rdf(p + 8 + 4 * i); if (!finite_in(x.style.cls[i], 0.25f, 4.0f)) return no("STYL value"); }
         for (int i = 0; i < 6; i++) { x.style.band[i] = rdf(p + 40 + 4 * i); if (!finite_in(x.style.band[i], 0.25f, 4.0f)) return no("STYL value"); }
+    }
+    for (uint32_t i = 0; i < ngrm_n; i++) {   // ngrm (optional)
+        const uint8_t* p = ngrm_p + 8 * i;
+        Ghost::Ngram e{ rd16(p), rd16(p + 2), rd16(p + 4) };
+        if (rd16(p + 6) || !e.count || e.prev >= x.act.size() || e.next >= x.act.size()) return no("ngrm entry");
+        if (!x.ngram.empty() && (e.prev < x.ngram.back().prev || (e.prev == x.ngram.back().prev && e.next <= x.ngram.back().next))) return no("ngrm order");
+        x.ngram.push_back(e);
     }
     *g = std::move(x);
     return true;
@@ -382,7 +412,7 @@ inline constexpr double kRepeatClose = 0.6;
 
 enum Src : uint8_t { kSrcL0 = 0, kSrcL1, kSrcL2, kSrcL3, kSrcHouse, kSrcCpu, kSrcMistake, kSrcN };
 
-struct Stats { uint32_t decisions = 0, src[kSrcN] = {}, interrupts = 0, punished = 0, cpu_ticks = 0, ticks = 0; uint32_t cls[8] = {}; uint32_t no_repeat = 0; };
+struct Stats { uint32_t decisions = 0, src[kSrcN] = {}, interrupts = 0, punished = 0, cpu_ticks = 0, ticks = 0; uint32_t cls[8] = {}; uint32_t no_repeat = 0, ngram = 0; };
 
 // Decision trace (JSP_GHOST_TRACE) for one decision
 struct Trace { uint32_t tick; uint8_t src, level, delay, cls; uint64_t key; int action; double weight; const char* why; };
@@ -399,8 +429,10 @@ public:
         g_ = g; h_ = house; lv_ = level < 1 ? 1 : level > 4 ? 4 : level; rng_.s = seed;
         cur_ = -1; step_ = 0; left_ = 0; ran_ = 0; prev_cls_ = -1; cpu_until_ = 0; tick_ = 0; n_ = 0;
         punish_.clear(); watch_ = 0; st_ = Stats(); opp_cls_prev_ = kU; opp_new_at_ = -1000; in_hit_ = false; mist_wait_ = 0;
-        last_pick_ = -1; same_run_ = 0;
+        last_pick_ = -1; same_run_ = 0; opp_hp_last_ = -1; opp_hit_at_ = -1000;
     }
+    // the sequence layer (ngrm): on by default when the file has one (JSP_GHOST_NGRAM=0 turns it off). Kept across reset().
+    void set_ngram(bool on) { ngram_on_ = on; }
     // JSP_GHOST_NOREPEAT (off = 0). Kept across reset(); set before the fight.
     void set_no_repeat(int limit) { no_repeat_ = limit < 0 ? 0 : limit; }
     const Stats& stats() const { return st_; }
@@ -418,6 +450,8 @@ public:
         if (decided) *decided = false;
         st_.ticks++;
         ring_[tick_ % kRing] = opp; tick_++; if (n_ < kRing) n_++;
+        if (opp.ok && opp_hp_last_ >= 0 && opp.hp < opp_hp_last_) opp_hit_at_ = (int64_t)tick_;   // my hit connected (seen at once: my own hit)
+        opp_hp_last_ = opp.ok ? opp.hp : -1;
         const Ghost& g = *g_;
         const int my_cls = state_class(g, me), opp_cls = state_class(g, opp);
         if (opp_cls != opp_cls_prev_) { opp_cls_prev_ = opp_cls; opp_new_at_ = (int64_t)tick_; }
@@ -489,12 +523,19 @@ private:
         double w[16], sum = 0;
         const float t = lvl().temp;
         int rep_j = -1;
+        // the sequence layer: right after my hit connected, x (1 + n(next | my previous chunk))^beta, only from my own ghost's actions
+        uint32_t ng_ctx = 0; const bool ng = ngram_on_ && !house && !g_->ngram.empty() && last_pick_ >= 0 && !(last_pick_ & 0x10000)
+                                             && (int64_t)tick_ - opp_hit_at_ <= kNgramHitWindow;
+        if (ng) g_->ngram_count((uint16_t)last_pick_, 0xFFFF, &ng_ctx);
+        const bool ng_use = ng && ng_ctx >= kNgramMin;
+        if (ng_use) st_.ngram++;
         for (unsigned j = 0; j < e.n; j++) {
             const Choice& c = gh.choi[e.first + j];
             double x = std::pow((double)c.count, 1.0 / t);
             auto it = punish_.find(key ^ ((uint64_t)(c.action | (house ? 0x8000u : 0u)) << 48));
             if (it != punish_.end()) x *= it->second;
             if (g_->style.on) { x *= g_->style.cls[gh.act[c.action].cls & 7]; if (dband >= 0 && dband < 6) x *= g_->style.band[dband]; }
+            if (ng_use) x *= std::pow(1.0 + (double)g_->ngram_count((uint16_t)last_pick_, c.action, nullptr), kNgramBeta);
             w[j] = x; sum += x;
             if (no_repeat_ && same_run_ >= no_repeat_ && (int)(c.action | (house ? 0x10000 : 0)) == last_pick_) rep_j = (int)j;
         }
@@ -554,6 +595,7 @@ private:
     int watch_ = 0; int32_t watch_hp_ = 0; uint64_t watch_key_ = 0; uint32_t watch_act_ = 0;
     int opp_cls_prev_ = kU; int64_t opp_new_at_ = -1000; bool in_hit_ = false;
     int no_repeat_ = 0, last_pick_ = -1, same_run_ = 0;   // anti-repetition (off = 0)
+    bool ngram_on_ = true; int32_t opp_hp_last_ = -1; int64_t opp_hit_at_ = -1000;   // the sequence layer
     mutable Stats st_;   // mutable: the const pick() counts anti-repetition drops
 };
 

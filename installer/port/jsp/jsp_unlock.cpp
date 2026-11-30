@@ -22,6 +22,7 @@
 #include "jsp_region.h"
 
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
+#include "jsp_hook_chain.h"   // after the declaration it uses
 extern "C" void jsp_roster_after_save_update(ppu_context* c);   /* jsp_roster.cpp: the owned bits of roster mods (shares this hook) */
 extern "C" int jsp_unlock_owns_save_hook(void);                  /* answered at the end of this file: the roster registers its own save-update hook only when this is 0 */
 
@@ -166,14 +167,13 @@ extern "C" void jsp_register_unlock_overrides(void)
 #if !JSP_US_CODE
     std::fprintf(stderr, "[unlock] JSP_UNLOCK_ALL set, but Unlock everything is " JSP_NOT_THIS_DISC ": the save is not changed\n");
 #else
-    for (uint64_t i = 0; i < function_table_count; i++)
-        if (function_table[i].addr == 0x0014E898u) {
-            g_orig_update = function_table[i].func;
-            ppu_register_function(0x0014E898u, save_update_wrap);
-            g_hooked = true;
-            std::fprintf(stderr, "[unlock] JSP_UNLOCK_ALL set: everything is unlocked in the live save after load\n");
-            return;
-        }
+    // FIX (rolling review G1): through jsp_hook_chain, so a later wrapper of the same address (feat_ghost_training.cpp's no-rewards save
+    // guard) chains to this one instead of replacing it
+    if (jsp_hook_chain::install<fn_t>(0x0014E898u, save_update_wrap, &g_orig_update)) {
+        g_hooked = true;
+        std::fprintf(stderr, "[unlock] JSP_UNLOCK_ALL set: everything is unlocked in the live save after load\n");
+        return;
+    }
     std::fprintf(stderr, "[unlock] no lifted function at 0014E898\n");
 #endif
 }

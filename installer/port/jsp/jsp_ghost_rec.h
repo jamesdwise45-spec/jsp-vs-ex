@@ -6,19 +6,19 @@
 // install records nothing and the glue returns after one flag test.
 //
 // Online (opt-in on top: JSP_GHOST_RECORD_ONLINE=1, a local setting): a rollback session's CONFIRMED ticks only (NetPending below), from this PC's
-// side (<...>_net.csv) and, with 2 players, the peer's side (<...>_opp.csv, tagged with the peer's online name); "# online 1" in the header.
+// side (<...>_net.csv) and, with 2 players, the peer's side (<...>_opp.csv, tagged "opponent", never the peer's name); "# online 1" in the header.
 //
 // What is recorded: in an OFFLINE fight only (never while a rollback / online session runs: Gate below), one row per fight tick (the pad
 // read of port 0 that feeds a game frame, 30 per second at full speed), to <run>/ghost_rec/<date>-<time>_<c0>-<c1>-<c2>-<c3>.csv:
 //   # comment lines (format version, build id, stage, picks, the local slot, the column list)
-//   one header line, then rows. The first 7 columns are exactly the feed CSV (D:\jsp-own\feeds, JSP_ROLLBACK_INPUTS):
+//   one header line, then rows. The first 7 columns are exactly the feed CSV (JSP_ROLLBACK_INPUTS):
 //   tick,buttons,lx,ly,rx,ry,connected  -- so a recording also replays as a feed (load_feed reads the first 7 and skips '#' lines).
 //   then timer (fight seconds left, -1 unlimited / unknown), vg0, vg1 (the two
 //   teams' Victory gauges, full = 7500), then per fighter k = 0..3 (setup slots 0..3: 0 Player 1, 1 its partner, 2 and 3 the other team):
 //   fK_ok,fK_x,fK_y,fK_z,fK_yaw,fK_hp,fK_hpmax,fK_hprec,fK_st,fK_stmax,fK_act,fK_mot
 //   (ok 0 = the fighter was not readable this tick: every other field of it is 0). Units: world units (x, z ground, y up); yaw degrees
 //   [0, 360) from the fighter's yaw (0 = +z, 90 = +x); health in hundredths as the game keeps it; Stamina whole units; act = the action id of the state
-//   the fighter is in (the .ocm action list), mot = the motion id last started on it. The field map: D:\jsp-audit\ghost\STATE_MAP.md.
+//   the fighter is in (the .ocm action list), mot = the motion id last started on it. The field map: the ghost notes (STATE_MAP.md).
 #pragma once
 #include <array>
 #include <cmath>
@@ -96,6 +96,10 @@ inline std::string clean_name(const char* v)
     return s;
 }
 
+// The online peer's player tag (review P1): always this fixed word, never anything made from the peer's online name.
+inline constexpr const char* kPeerTag = "opponent";
+// review P2: online recording for THIS session, from the settings' live values (JSP_GHOST_RECORD, JSP_GHOST_RECORD_ONLINE) and whether the
+// recorder's hooks run in this process (installed at start-up, so an off-at-start recorder stays off until the game restarts)
 // <date>_<c0>-<c1>-<c2>-<c3>.csv, a missing slot as "x"; only digits, '-', '_' and 'x' (safe on every file system).
 inline std::string file_name(const Meta& m)
 {
@@ -248,6 +252,7 @@ private:
 // (the last delivery of a frame is the confirmed one once the frame is final). Main thread only; the writer thread gets the confirmed rows.
 inline constexpr const char* kOnlineKey = "JSP_GHOST_RECORD_ONLINE";
 inline bool net_gate(bool record_key, bool online_key) { return record_key && online_key; }
+inline bool net_enabled(const char* record, const char* online, bool hooks_installed) { return hooks_installed && net_gate(key_on(record), key_on(online)); }
 
 struct NetRow {
     int32_t frame = -1;    // GekkoNet frame of the save (session tick - 1)

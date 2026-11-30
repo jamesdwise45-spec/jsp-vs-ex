@@ -98,6 +98,8 @@ pa, pb = os.path.join(d, "a.jghost"), os.path.join(d, "b.jghost")
 da = gb.write(pa, dict(char=39, created=1000), *args); db = gb.write(pb, dict(char=39, created=2000), *args)
 check(da[160:] == db[160:] and da[84:116] == db[84:116] and da[64:72] != db[64:72], "the body and its SHA-256 do not depend on the created time")
 check(gb.write(pb, dict(char=39, created=1000), *args) == da, "a fixed created time rebuilds the same bytes")
+check(da[29] == 0 and gb.header_flags(dict(house=True)) == 1 and gb.header_flags(dict(share=True, credit=True)) == 6,
+      "header flags: sharing / credit only when asked (default off)")
 check(gb.created_time({}, 2) % 86400 == 0 and gb.created_time({"created": 5}, 2) == 5, "sharing-agreed files: created rounded to the day")
 # format 2: the optional idnt section (old loaders skip it), checked against ghostnet's independent reader when that tree is here
 import struct
@@ -112,8 +114,8 @@ check(d2[:8] == da[:8] and gb.parse(pa)["version"] == 1 and "idnt" not in gb.par
 for bad in (dict(version=2), dict(version=1, parent=b"\x01" * 32), dict(ghost_id=b"x")):
     try: gb.pack_idnt(bad, 0); check(False, f"idnt refused: {bad}")
     except SystemExit: check(True, f"idnt refused: {bad}")
-_gn = r"D:\jsp-ghostnet\installer\tools"
-if os.path.isdir(os.path.join(_gn, "ghostnet")):
+_gn = os.environ.get("GHOSTNET_TOOLS", "")   # the ghostnet tree's installer/tools (another lane's): optional cross-check
+if _gn and os.path.isdir(os.path.join(_gn, "ghostnet")):
     sys.path.insert(0, _gn)
     from ghostnet import jghost as GJ
     try:
@@ -123,10 +125,20 @@ if os.path.isdir(os.path.join(_gn, "ghostnet")):
     except Exception as e:   # a fixture-level rule of the publish tooling (not the file layout) may refuse this tiny ghost: report it
         check(getattr(e, "code", "") not in ("idnt", "sections", "header"), f"ghostnet reader on the builder's file: {e}")
 else:
-    print("note: D:\\jsp-ghostnet not here, the cross-check with its reader is skipped")
+    print("note: GHOSTNET_TOOLS not set, the cross-check with ghostnet's reader is skipped")
 # "# side opponent": the online peer's recording
 ps = os.path.join(d, "rs.csv"); open(ps, "w").write(rec_text(True).replace("# player 2 Bob\n", "# player 2 Bob\n# online 1\n# side opponent\n"))
 check(gb.Rec(ps).opp_side and not gb.Rec(p2).opp_side, "the opponent-side marker is read")
+# the sequence layer: only right after my hit, only from the (prev, hit) context with 3+ samples, beta 2, never a new move
+from collections import Counter as _C
+ng = {(5, 1): _C({7: 3, 8: 1}), (5, 0): _C({9: 10}), (5, 2): _C({7: 3, 8: 1, 9: 10}), (6, 1): _C({7: 2})}
+cnt = _C({7: 2, 8: 2, 9: 2})
+check(gb.ngram_weights(cnt, ng, 5, 1, 2.0, "hit") == {7: 2 * 16.0, 8: 2 * 4.0, 9: 2.0}, "n-gram: after a hit, (1 + n)^2 on the key's own choices")
+check(gb.ngram_weights(cnt, ng, 5, 0, 2.0, "hit") == {7: 2.0, 8: 2.0, 9: 2.0}, "n-gram: no hit, no change (the default mode)")
+check(gb.ngram_weights(cnt, ng, 6, 1, 2.0, "hit") == {7: 2.0, 8: 2.0, 9: 2.0}, "n-gram: a context under 3 samples changes nothing")
+check(gb.ngram_weights(cnt, ng, 5, 1, 0.0, "hit") == {7: 2.0, 8: 2.0, 9: 2.0} and set(gb.ngram_weights(_C({1: 1}), ng, 5, 1, 2.0, "hit")) == {1}, "n-gram: beta 0 off; no new moves")
+check(gb.ngram_after_hit(ng) == [(5, 7, 3), (5, 8, 1)], "n-gram: the file keeps only hit contexts with 3+ samples")
+check(gb.NGRAM_BETA == 2.0 and gb.NGRAM_MIN == 3 and gb.NGRAM_HIT_WINDOW == 12, "n-gram constants match jsp_ghost_core.h")
 import ghost_eval as ge
 check(ge.ks([1, 2, 3], [1, 2, 3]) == 0 and ge.ks([1, 1], [5, 5]) == 1 and abs(ge.ks([1, 2, 3, 4], [3, 4, 5, 6]) - 0.5) < 1e-9 and ge.ks([], [1]) is None,
       "eval v2: the KS distance")

@@ -103,7 +103,7 @@ int main(int argc, char** argv)
         Consent c;
         CHECK(!c.on() && std::string(c.value()) == "Off");
         CHECK(!c.press(1) && c.state() == Consent::kAsked && std::string(c.help()).find("Support bundles include") != std::string::npos);
-        CHECK(std::string(c.help()).find("Never online") != std::string::npos && ascii(c.help()));
+        CHECK(std::string(c.help()).find("never uploaded") != std::string::npos && ascii(c.help()));
         CHECK(!c.press(-1) && !c.on());                         // Left: no
         c.press(2); c.forget_ask(); CHECK(!c.on());             // the menu closed: not agreed
         c.press(1); CHECK(c.press(1) && c.on());               // agreed
@@ -338,6 +338,30 @@ int main(int argc, char** argv)
         CHECK(mt.back() == G_DRILL && cat_of(G_DRILL, true) == 2 && cat_of(G_DRILL, false) == 0 && cat_of(G_LOST, false) == 0);
         for (int id : { (int)G_LOST, (int)G_GOTO, (int)G_DRILL }) { CHECK(std::string(row_label(id)) != "Ghost" && ascii(row_help(id))); }
         Panel pn; CHECK(!pn.have_report && !pn.drill && pn.result == 0);
+    }
+    // ---- GT1: "Also record online matches": its own consent, off by default, only shown and usable once Record my fights is consented
+    {
+        Consent rec; CHECK(!online_row(rec));
+        for (bool m : { false, true }) for (bool d : { false, true }) for (bool r : { false, true }) {
+            const std::vector<int> off = rows_for(m, d, r, online_row(rec));
+            bool has = false; for (int id : off) if (id == G_ONLINE) has = true;
+            CHECK(!has);
+            CHECK(off == rows_for(m, d, r));
+        }
+        rec.press(1); CHECK(!online_row(rec)); rec.press(1); CHECK(rec.on() && online_row(rec));
+        const std::vector<int> pr = rows_for(false, false, false, online_row(rec)), mt = rows_for(true, false, false, online_row(rec));
+        for (const std::vector<int>* v : { &pr, &mt }) {
+            size_t ri = 99, oi = 99; for (size_t i = 0; i < v->size(); i++) { if ((*v)[i] == G_RECORD) ri = i; if ((*v)[i] == G_ONLINE) oi = i; }
+            CHECK(ri != 99 && oi == ri + 1);   // right under Record my fights
+        }
+        CHECK(cat_of(G_ONLINE, true) == 0 && cat_of(G_ONLINE, false) == 0 && std::string(row_label(G_ONLINE)) == "Also record online matches");
+        Consent on; CHECK(!on.on() && std::string(on.value()) == "Off");                   // off by default
+        CHECK(!on.press(1) && on.state() == Consent::kAsked && std::string(online_help(on)) == kOnlineConsentHelp);   // the text first
+        CHECK(!on.press(-1) && !on.on());                                                    // Left: no
+        on.press(1); CHECK(on.press(1) && on.on() && std::string(online_help(on)) == kOnlineHelp);   // a second Right agrees
+        CHECK(on.press(-1) && !on.on());                                                     // one press off
+        on.press(1); on.forget_ask(); CHECK(!on.on());                                      // the menu closed: not agreed
+        CHECK(std::string(kOnlineConsentHelp).find("never uploaded") != std::string::npos && std::string(kOnlineConsentHelp).find("opponent") != std::string::npos && ascii(kOnlineConsentHelp) && ascii(kOnlineHelp));
     }
     std::printf("ghost_gt_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

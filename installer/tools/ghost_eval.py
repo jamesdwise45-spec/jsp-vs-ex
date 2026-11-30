@@ -78,8 +78,10 @@ def reaction_by_rec(c):
     for (ri, k), ts in sorted(ticks.items()): out[ri] += gb.reaction_samples(recs[ri], k, mm, ts)
     return out
 
-def evaluate(c):
+def evaluate(c, beta=0.0):
+    """beta: the sequence layer's exponent (gb.ngram_weights; 0 = off). The previous action is the source's own (teacher forcing)."""
     rd, keep = c["recs_dec"], c["keep"]
+    ctx = gb.decision_context(c["recs"], rd) if "recs" in c else [(-1, 0)] * len(rd)
     cls_of = [gb.chunk_class(k) for k in keep]
     recs = sorted({r[0] for r in rd})
     tot = Counter(); src_mix = Counter(); gh_mix = Counter(); lvl = Counter()
@@ -91,6 +93,7 @@ def evaluate(c):
         train = [i for i, r in enumerate(rd) if r[0] != hold]
         if not train: continue
         tables = gb.build_tables(rd, train)
+        ng = gb.ngram_tables(rd, train, ctx) if beta else {}
         held_reac = reac.get(hold, []); train_reac = [x for ri, v in reac.items() if ri != hold for x in v]
         d = ks(held_reac, train_reac)
         if d is not None: v2["ks_sum"] += d * len(held_reac); v2["ks_n"] += len(held_reac)
@@ -102,6 +105,8 @@ def evaluate(c):
             lvl[lv] += 1
             if not cnt: continue
             tot["ans"] += 1
+            w = gb.ngram_weights(cnt, ng, ctx[idx][0], ctx[idx][1], beta)
+            cnt = Counter(w)
             order = [a for a, _ in cnt.most_common(3)]
             tot["top1"] += order[0] == act; tot["top3"] += act in order; tot["cls1"] += cls_of[order[0]] == cls_of[act]
             n = sum(cnt.values())
@@ -123,7 +128,7 @@ def evaluate(c):
         reaction=dict(samples=v2["ks_n"], ks=r3(v2["ks_sum"], v2["ks_n"]),
                       median=sorted(x for v in reac.values() for x in v)[sum(len(v) for v in reac.values()) // 2] if any(reac.values()) else None))
     name = lambda m: {gb.CLS_NAME[k] if k < len(gb.CLS_NAME) else str(k): round(v / max(1e-9, sum(m.values())), 3) for k, v in sorted(m.items())}
-    return dict(decisions=tot["n"], held_out_recordings=len(recs), cov=round(tot["ans"] / n, 3),
+    return dict(decisions=tot["n"], held_out_recordings=len(recs), cov=round(tot["ans"] / n, 3), beta=beta,
                 levels={("L%d" % l if l >= 0 else "cpu"): round(v / n, 3) for l, v in sorted(lvl.items())},
                 top1=round(tot["top1"] / a, 3), top3=round(tot["top3"] / a, 3), cls1=round(tot["cls1"] / a, 3),
                 jsd=round(jsd(src_mix, gh_mix), 4), source_mix=name(src_mix), ghost_mix=name(gh_mix),
@@ -131,14 +136,72 @@ def evaluate(c):
                 punish=dict(n=pun[0], source_attacks=round(pun[1] / max(1, pun[0]), 3), ghost_attacks=round(pun[2] / max(1, pun[0]), 3)),
                 v2=v2out)
 
+def rollout(c, beta=0.0, norepeat=0, seeds=5, close=0.6):
+    """sampled play of every held-out decision sequence (leave one recording out), the ghost's OWN previous pick feeding the sequence
+    layer and the anti-repetition cap (the runtime rule: after `norepeat` same picks in a row, that pick is left out when another is within
+    `close` of its weight). Seeded, so the same inputs give the same numbers. -> repetition, class mix and combo continuation, ghost vs source."""
+    import random
+    rd, keep = c["recs_dec"], c["keep"]
+    cls_of = [gb.chunk_class(k) for k in keep]
+    ctx = gb.decision_context(c["recs"], rd)
+    recs = sorted({r[0] for r in rd})
+    src = dict(n=0, rep=0, run3=0, combo_n=0, combo_att=0); gh = dict(n=0, rep=0, run3=0, combo_n=0, combo_att=0, dropped=0)
+    src_mix, gh_mix = Counter(), Counter()
+    # the source's own repeat statistics (once)
+    last, run = {}, {}
+    for i, (ri, k, t, f, act) in enumerate(rd):
+        key = (ri, k); p = last.get(key)
+        if p is not None:
+            src["n"] += 1; same = p == act; src["rep"] += same
+            run[key] = run.get(key, 1) + 1 if same else 1; src["run3"] += run[key] >= 3
+            if ctx[i][1] and cls_of[p] in ATT: src["combo_n"] += 1; src["combo_att"] += cls_of[act] in ATT
+        last[key] = act; src_mix[cls_of[act]] += 1
+    for seed in range(seeds):
+        rng = random.Random(1000 + seed)
+        for hold in recs:
+            train = [i for i, r in enumerate(rd) if r[0] != hold]
+            if not train: continue
+            tables = gb.build_tables(rd, train); ng = gb.ngram_tables(rd, train, ctx) if beta else {}
+            mine, runlen = {}, {}
+            for i in (i for i, r in enumerate(rd) if r[0] == hold):
+                ri, k, t, f, act = rd[i]; key = (ri, k)
+                lv, cnt = answer(tables, f)
+                if not cnt: continue
+                p = mine.get(key)
+                w = gb.ngram_weights(cnt, ng, -1 if p is None else p, ctx[i][1], beta)
+                if norepeat and p is not None and runlen.get(key, 0) >= norepeat and p in w:
+                    if any(a != p and v >= close * w[p] and v > 0 for a, v in w.items()): w[p] = 0.0; gh["dropped"] += 1
+                tot = sum(w.values()); r = rng.random() * tot; acc = 0.0; pick = None
+                for a, v in sorted(w.items()):
+                    acc += v
+                    if r < acc: pick = a; break
+                if pick is None: pick = max(w, key=w.get)
+                if p is not None:
+                    gh["n"] += 1; same = pick == p; gh["rep"] += same
+                    runlen[key] = runlen.get(key, 1) + 1 if same else 1; gh["run3"] += runlen[key] >= 3
+                    if ctx[i][1] and cls_of[p] in ATT: gh["combo_n"] += 1; gh["combo_att"] += cls_of[pick] in ATT
+                else: runlen[key] = 1
+                mine[key] = pick; gh_mix[cls_of[pick]] += 1
+    r3 = lambda x, m: round(x / m, 3) if m else None
+    return dict(beta=beta, norepeat=norepeat, seeds=seeds,
+                repeat=dict(source=r3(src["rep"], src["n"]), ghost=r3(gh["rep"], gh["n"])),
+                run3=dict(source=r3(src["run3"], src["n"]), ghost=r3(gh["run3"], gh["n"])),
+                combo_after_hit=dict(source=r3(src["combo_att"], src["combo_n"]), ghost=r3(gh["combo_att"], gh["combo_n"]), n_source=src["combo_n"]),
+                mix_jsd=round(jsd(src_mix, gh_mix), 4), dropped=gh["dropped"])
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--char", type=int, required=True); ap.add_argument("--dict"); ap.add_argument("--movemap")
     ap.add_argument("--source", choices=["auto", "cpu", "pad"], default="cpu"); ap.add_argument("--slots", type=int, nargs="*")
     ap.add_argument("--no-strings", dest="strings", action="store_false"); ap.add_argument("--walk-piece", type=int, default=30)
+    ap.add_argument("--ngram-beta", type=float, default=0.0, help="the sequence layer's exponent (0 = off)")
+    ap.add_argument("--norepeat", type=int, default=0, help="the anti-repetition cap for the sampled rollout (0 = off)")
+    ap.add_argument("--rollout-seeds", type=int, default=5)
     ap.add_argument("--out"); ap.add_argument("recs", nargs="+")
     a = ap.parse_args(argv)
-    r = evaluate(gb.collect(a))
+    c = gb.collect(a)
+    r = evaluate(c, a.ngram_beta)
+    r["rollout"] = rollout(c, a.ngram_beta, a.norepeat, a.rollout_seeds)
     print(json.dumps(r, indent=1))
     print(f"SUMMARY cov {r['cov']} top1 {r['top1']} top3 {r['top3']} cls1 {r['cls1']} jsd {r['jsd']} combo {r['combo']['ghost_continues']} "
           f"punish src {r['punish']['source_attacks']} ghost {r['punish']['ghost_attacks']} (n {r['decisions']})")
@@ -146,6 +209,9 @@ def main(argv=None):
     print(f"SUMMARY2 combo-after-hit src {v['combo_after_hit']['source']} ghost {v['combo_after_hit']['ghost']} (n {v['combo_after_hit']['n']}) "
           f"punish-whiff src {v['punish_whiff']['source']} ghost {v['punish_whiff']['ghost']} landed {v['punish_whiff']['source_landed']} (n {v['punish_whiff']['n']}) "
           f"reaction KS {v['reaction']['ks']} median {v['reaction']['median']} (n {v['reaction']['samples']})")
+    ro = r["rollout"]
+    print(f"SUMMARY3 beta {ro['beta']} norepeat {ro['norepeat']}: repeat src {ro['repeat']['source']} ghost {ro['repeat']['ghost']} | run3 src {ro['run3']['source']} "
+          f"ghost {ro['run3']['ghost']} | combo-after-hit src {ro['combo_after_hit']['source']} ghost {ro['combo_after_hit']['ghost']} | mix JSD {ro['mix_jsd']} | dropped {ro['dropped']}")
     if a.out: json.dump(r, open(a.out, "w"), indent=1)
 
 if __name__ == "__main__":

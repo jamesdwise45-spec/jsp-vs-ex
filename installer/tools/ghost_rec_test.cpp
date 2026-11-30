@@ -135,6 +135,11 @@ int main()
         Meta mo = m; mo.online = true; const std::string ho = header(mo);
         CHECK(ho.find("# online 1\n") != std::string::npos && header(m).find("# online") == std::string::npos);
         CHECK(ho.find("# side") == std::string::npos);
+        // review P1: the peer's tag is a fixed word, never anything made from its name
+        CHECK(std::string(kPeerTag) == "opponent" && clean_name(kPeerTag) == kPeerTag);
+        // review P2: online recording per session from the live settings; both keys, and the recorder hooks installed at start-up
+        CHECK(net_enabled("1", "1", true) && !net_enabled("1", "0", true) && !net_enabled("0", "1", true) && !net_enabled(nullptr, "1", true));
+        CHECK(!net_enabled("1", nullptr, true) && !net_enabled("1", "1", false) && !net_enabled("", "", true));
         mo.side_opp = true; CHECK(header(mo).find("# online 1\n# side opponent\n") != std::string::npos);
         CHECK(ho.compare(ho.size() - cols.size() - 1, cols.size(), cols) == 0);
     }

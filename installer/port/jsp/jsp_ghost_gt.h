@@ -333,7 +333,7 @@ inline int winner_of(const jgh::Obs& ghost, const jgh::Obs& player, int end = -1
 
 // ---- "Record my fights": off by default; a short consent first, a second press agrees (the UX review B7: not CONSENT.md) -------------
 inline constexpr const char* kConsentHelp =
-    "Saves offline fights (any mode) on this PC. Never online. Support bundles include them. Right: agree.";
+    "Saves your offline fights (any mode) on this PC only; never uploaded. Online matches only with the row below. Support bundles include them. Right: agree.";
 inline constexpr const char* kRecordHelp = "On: your offline fights (any mode) are saved on this PC; support bundles include them. Off any time.";
 class Consent {
 public:
@@ -354,6 +354,15 @@ public:
 private:
     State st_;
 };
+// GT1 (owner 2026-11-29: online matches as local ghost data, never uploaded): "Also record online matches", a second consent of the same kind
+// (Right shows the text, a second Right agrees, Left is off). It writes JSP_GHOST_RECORD_ONLINE=1, is off by default, and is shown and works only
+// once "Record my fights" is consented (the recorder's own gate needs both: jsp_ghost_rec.cpp jsp_ghost_net_on, read at start-up).
+inline constexpr const char* kOnlineConsentHelp =
+    "Also saves your online matches on this PC only, never uploaded: your moves AND your opponent's. Support bundles include them. Right: agree.";
+inline constexpr const char* kOnlineHelp = "On: your online matches are saved on this PC too, from the next start. Never uploaded. Left: off.";
+inline const char* online_help(const Consent& c) { return c.state() == Consent::kAsked ? kOnlineConsentHelp : kOnlineHelp; }
+// the online row is usable only while the offline recording is consented
+inline bool online_row(const Consent& record) { return record.on(); }
 
 // ---- GT1: the player tag the recorder writes (recorder v2: JSP_GHOST_NAME_P1, a play_settings.txt line); shown on the Record row once on
 inline std::string record_name_help(const std::string& tag)
@@ -421,11 +430,18 @@ private:
 // ---- the menu rows ----------------------------------------------------------------------------------------------------------------------
 // Practice (a Training fight): one "Ghost" category. A ghost match: "Ghost", "What would they do?" (entered on purpose), "This Match".
 enum RowId { G_GHOST = 0, G_LEVEL, G_START, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS,
-             G_VS, G_DELETE, G_LOST, G_GOTO, G_DRILL, kRowIds };   // GT1: G_VS your record against this ghost (ghost_progress.txt), G_DELETE
+             G_VS, G_DELETE, G_LOST, G_GOTO, G_DRILL, G_ONLINE, kRowIds };   // GT1: G_VS your record against this ghost (ghost_progress.txt), G_DELETE
              // "Delete my recordings"; the after-match panel: G_LOST where you lost, G_GOTO their go-to punish, G_DRILL "Practice this"
 enum Kind { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
 // match: a ghost match is on; drill: a "Practice this" drill is on; report: a finished ghost match left its after-match panel
-inline std::vector<int> rows_for(bool match, bool drill, bool report)
+inline std::vector<int> rows_base(bool match, bool drill, bool report);
+inline std::vector<int> rows_for(bool match, bool drill, bool report, bool online = false)
+{
+    std::vector<int> v = rows_base(match, drill, report);
+    if (online) for (size_t i = 0; i < v.size(); i++) if (v[i] == G_RECORD) { v.insert(v.begin() + (long)i + 1, G_ONLINE); break; }
+    return v;
+}
+inline std::vector<int> rows_base(bool match, bool drill, bool report)
 {
     if (match) {
         std::vector<int> v{ G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, G_VS };
@@ -442,6 +458,7 @@ inline int cat_of(int id, bool match = true)
     if (id == G_VS) return match ? 2 : 0;
     if (id == G_DELETE) return 0;
     if (id == G_LOST || id == G_GOTO || id == G_DRILL) return match ? 2 : 0;
+    if (id == G_ONLINE) return 0;
     return id >= G_PLAYED ? 2 : id >= G_THINK1 ? 1 : 0;
 }
 inline int cats_for(bool match) { return match ? 3 : 1; }
@@ -468,6 +485,7 @@ inline const char* row_label(int id)
     case G_LOST: return "Where you lost";
     case G_GOTO: return "Their go-to punish";
     case G_DRILL: return "Practice this";
+    case G_ONLINE: return "Also record online matches";
     default: return "Ghost";
     }
 }

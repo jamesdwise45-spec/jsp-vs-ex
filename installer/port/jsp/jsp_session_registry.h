@@ -143,6 +143,18 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "HD_TEXTURES", "video: presentation only (HD textures P3: the disc-locked pack, jsp_hdtex.cpp + toolkit 7996; never writes guest memory)" },
     { "HDTEX_RAM_MB", "video: presentation only (toolkit 7996, RAM cache of decrypted HD textures)" },
     // anchor gt-native-ui
+    { "JSP_GHOST_RECORD", "ghost recorder: this PC's own fights to local files (the Training menu's consented row; never synchronized)" },
+    { "JSP_GHOST_RECORD_ONLINE", "ghost recorder: online matches to local files too (needs JSP_GHOST_RECORD; never uploaded or synchronized)" },
+    { "JSP_GHOST_NAME_P1", "ghost recorder: the player tag in local recordings" },
+    { "JSP_GHOST_NAME_P2", "ghost recorder: the player tag in local recordings" },
+    { "JSP_GHOST_LEVEL", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_HOUSE", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_NGRAM", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_NOREPEAT", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_CPU_STARS", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_MODES", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_TRACE", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
+    { "JSP_GHOST_LOG", "ghost (offline only): a tuning or log key of the ghost driver, never synchronized" },
     // end of lane anchors
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
     { "BOOST_OFF_ON_EXIT", "machine power plan" }, { "CPU_BOOST", "machine power plan" },

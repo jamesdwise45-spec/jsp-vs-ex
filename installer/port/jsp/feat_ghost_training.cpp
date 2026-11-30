@@ -45,6 +45,7 @@
 #include <windows.h>
 #endif
 #include "ppu_recomp.h"
+#include "jsp_hook_chain.h"
 
 extern "C" int jsp_session_on(void);                  // jsp_game.cpp: a rollback run, a running session or a re-run tick
 extern "C" int jsp_tr_active(void);                   // jsp_game.cpp: plain Training, no session
@@ -72,6 +73,7 @@ extern "C" int jsp_ghost_gt_begin(void);
 extern "C++" bool jsp_ghost_gt_now(const jgh::Ghost** gh, const jgh::Ghost** house, jgh::Obs* me, jgh::Obs* opp, int32_t* vg, int* prev, jgh::Stats* st);
 extern "C++" bool jsp_ghost_gt_act(jgh::Action* out);   // jsp_ghost.cpp (GT1): the action the ghost plays now
 extern "C" void train_opt_reset(int kind);             // feat_training_opts.cpp: 1 the start positions, 3 the CPU comes to Player 1
+extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 namespace jps { std::string io_path(); bool io_load(std::string& text, std::string& note); bool io_save(const std::string& text, std::string& err); }
 
 namespace {
@@ -198,6 +200,32 @@ void reward_guard_icall(uint32_t target)
     if (!changed) return;
     if (g_reward_restores.fetch_add(1) < 4) { std::printf("[ghostgt] a ghost match's reward was undone (J-Points back to %u; the next call 0x%08X)\n", rd(g_reward_copy), target); std::fflush(stdout); }
 }
+// Review blocker (no rewards): the undo above runs at the next indirect call or tick, so a save written in between would keep the grant.
+// The save manager's update func_0014E898 (jsp_unlock.cpp: the function the table calls; its request machine func_00400194 restamps the
+// checksum through func_003FF850 and writes the file) is wrapped: before AND after it, while the guard is on, the copy is put back and the
+// checksum restamped (func_003F91E0 mode 1, as jsp_unlock.cpp / jsp_roster.cpp do), so every image the game writes carries the old values.
+typedef void (*save_fn_t)(ppu_context*);
+save_fn_t g_orig_save_update = nullptr;
+std::atomic<int> g_save_reapplied{0};
+void reward_reapply(ppu_context* c, const char* when)
+{
+    const uint32_t b = g_reward_buf.load();
+    if (!b) return;
+    const uint32_t s = vm_read32(0x0095B90Cu);
+    if (!plausible(s) || vm_read32(s) != b) return;   // not the buffer the copy is of
+    uint32_t k = 0, changed = 0;
+    for (const RewardSpan& sp : kRewardSpans) for (uint32_t i = 0; i < sp.len; i++, k++) if (vm_read8(b + sp.off + i) != g_reward_copy[k]) { vm_write8(b + sp.off + i, g_reward_copy[k]); changed++; }
+    if (!changed) return;
+    ppu_context t = *c; t.gpr[3] = s; t.gpr[4] = 1;
+    func_003F91E0(&t);   // restamp the checksum over the old values
+    if (g_save_reapplied.fetch_add(1) < 4) { std::printf("[ghostgt] save update (%s): a ghost match's reward put back and the checksum restamped (%u bytes)\n", when, changed); std::fflush(stdout); }
+}
+void save_update_gt(ppu_context* c)
+{
+    reward_reapply(c, "before");
+    g_orig_save_update(c);
+    reward_reapply(c, "after");
+}
 // run g9b: our 300 s ran out (the fight's time rule: counter at its limit while it has one we set)
 bool rule_time_up()
 {
@@ -271,12 +299,17 @@ std::vector<Item> scan(int ch)
 {
     std::vector<Item> out, bad;
 #ifdef _WIN32
+    // review: the scan is bounded: at most kScanFiles files looked at and kScanBytes read in all (each file at most jgh::kMaxFile)
+    constexpr int kScanFiles = 64; constexpr uint64_t kScanBytes = 64ull << 20;
+    int seen = 0; uint64_t read_bytes = 0;
     for (const std::string& d : ghost_dirs()) {
         WIN32_FIND_DATAA fd;
         HANDLE h = FindFirstFileA((d + "\\*.jghost").c_str(), &fd);
         if (h == INVALID_HANDLE_VALUE) continue;
         do {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (++seen > kScanFiles || read_bytes + fd.nFileSizeLow > kScanBytes) { if (seen == kScanFiles + 1) say("ghosts folder: more than %s files, the rest are skipped", "64"); break; }
+            read_bytes += fd.nFileSizeLow;
             const std::string name = fd.cFileName, path = d + "\\" + name;
             if (!jgt::is_ghost_name(name) || fd.nFileSizeHigh || fd.nFileSizeLow > jgh::kMaxFile) continue;
             std::vector<uint8_t> b;
@@ -288,7 +321,7 @@ std::vector<Item> scan(int ch)
             if (hc >= 0 && hc != ch) continue;
             it.e.path = path; it.e.alias = name.substr(0, name.size() - 7); it.e.character = hc;
             it.why = (why.rfind("built for gameplay", 0) == 0 || why == "key schema" || why.rfind("format version", 0) == 0) ? "Needs update" : "Can't read file";
-            say("ghost %s refused: %s", path.c_str(), why.c_str());
+            say("ghost %s refused: %s", name.c_str(), why.c_str());   // review: file names only in logs (support bundles)
             bad.push_back(it);
         } while (FindNextFileA(h, &fd));
         FindClose(h);
@@ -306,6 +339,7 @@ std::vector<Item> scan(int ch)
 jgt::Flow g_flow;
 jgt::Rules g_rules;
 jgt::Consent g_consent;
+jgt::Consent g_online;              // GT1: "Also record online matches" (JSP_GHOST_RECORD_ONLINE), only with g_consent on
 bool g_consent_read = false;
 std::vector<Item> g_list; int g_list_char = -2; int g_pick = 0;
 std::string g_armed_path;           // the ghost the driver holds
@@ -324,6 +358,8 @@ jgt::Report g_report; bool g_have_report = false;   // the last finished ghost m
 jgt::Report panel_report();
 bool have_panel();
 jgt::Report g_drill_report;
+unsigned long long g_commit_at = 0;   // a Restart request's Yes, until the reload is seen
+int g_commit_req = 0, g_commit_level = 2, g_prev_level = 2;
 bool g_run_match = false;           // the driver's current run is a ghost match (not a drill)
 bool g_counted = false;             // this ghost match's end is counted (g9b: the driver stays on through the game's Results screen)
 // g15: after the Results the game shows its after-match list, not its pause: its row 3 is View Replay, not Restart, so no ghost row may
@@ -365,14 +401,14 @@ void save_progress()
 {
     const std::string p = progress_path(), tmp = p + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "wb");
-    if (!f) { say("ghost record not saved: %s cannot be written", tmp.c_str()); return; }
+    if (!f) { say("ghost record not saved: %s cannot be written", "ghost_progress.txt.tmp"); return; }
     const std::string t = g_prog.text();
-    const bool ok = std::fwrite(t.data(), 1, t.size(), f) == t.size();
-    std::fclose(f);
+    bool ok = std::fwrite(t.data(), 1, t.size(), f) == t.size();
+    if (std::fclose(f) != 0) ok = false;   // review: a failed close (disk full) is a failed save
 #ifdef _WIN32
-    if (!ok || !MoveFileExA(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) { std::remove(tmp.c_str()); say("ghost record not saved: %s", p.c_str()); }
+    if (!ok || !MoveFileExA(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) { std::remove(tmp.c_str()); say("ghost record not saved: %s", "ghost_progress.txt"); }
 #else
-    if (!ok || std::rename(tmp.c_str(), p.c_str())) { std::remove(tmp.c_str()); say("ghost record not saved: %s", p.c_str()); }
+    if (!ok || std::rename(tmp.c_str(), p.c_str())) { std::remove(tmp.c_str()); say("ghost record not saved: %s", "ghost_progress.txt"); }
 #endif
 }
 std::string rec_dir()
@@ -395,15 +431,19 @@ int recordings(bool del)
 #ifdef _WIN32
     const std::string d = rec_dir();
     if (d.empty()) return 0;
+    for (const char* pat : { "\\*.csv", "\\*.csv.part" }) {   // review nit: the recorder's unfinished files (temp name) go too
     WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA((d + "\\*.csv").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    HANDLE h = FindFirstFileA((d + pat).c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) continue;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const std::string nm = fd.cFileName;
+        if (pat[3] == 'c' && pat[6] == '\0' && nm.size() > 5 && nm.compare(nm.size() - 5, 5, ".part") == 0) continue;   // counted by the second pattern
         if (!del) { n++; continue; }
-        if (DeleteFileA((d + "\\" + fd.cFileName).c_str())) n++;
+        if (DeleteFileA((d + "\\" + nm).c_str())) n++;
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+    }
 #else
     (void)del;
 #endif
@@ -430,7 +470,7 @@ bool arm_driver(const char* why)
     const Item* it = picked();
     if (!it || !it->ok) return false;
     std::string w;
-    if (!jsp_ghost_gt_arm(it->e.path.c_str(), house_for(*it).c_str(), g_flow.next_level(), &w)) { say("ghost %s refused: %s", it->e.path.c_str(), w.c_str()); return false; }
+    if (!jsp_ghost_gt_arm(it->e.path.c_str(), house_for(*it).c_str(), g_flow.next_level(), &w)) { say("ghost %s refused: %s", it->e.alias.c_str(), w.c_str()); return false; }
     g_armed_path = it->e.path;
     say("ghost armed (%s)", why);
     return true;
@@ -456,22 +496,30 @@ void read_consent()
     g_consent_read = true;
     char v[8] = {};
     g_consent = jgt::Consent(jsp_setting_get("JSP_GHOST_RECORD", v, sizeof v) && v[0] == '1');
+    char o[8] = {};
+    g_online = jgt::Consent(g_consent.on() && jsp_setting_get("JSP_GHOST_RECORD_ONLINE", o, sizeof o) && o[0] == '1');
+}
+// one play_settings.txt key on (1) or removed, and live
+void save_key(const char* key, bool on, const char* what)
+{
+    std::string text, note, err;
+    if (!jps::io_load(text, note)) { say("%s: the settings file cannot be read: %s", what, note.c_str()); }
+    else {
+        jps::File f = jps::File::parse(text);
+        if (on) f.set(key, "1"); else f.erase(key);
+        if (!jps::io_save(f.text(), err)) say("%s: not saved: %s", what, err.c_str());
+    }
+    jsp_setting_set_live(key, on ? "1" : "");
 }
 void save_record(bool on)
 {
-    std::string text, note, err;
-    if (!jps::io_load(text, note)) { say("Record my fights: the settings file cannot be read: %s", note.c_str()); }
-    else {
-        jps::File f = jps::File::parse(text);
-        if (on) f.set("JSP_GHOST_RECORD", "1"); else f.erase("JSP_GHOST_RECORD");
-        if (!jps::io_save(f.text(), err)) say("Record my fights: not saved: %s", err.c_str());
-    }
-    jsp_setting_set_live("JSP_GHOST_RECORD", on ? "1" : "");
+    save_key("JSP_GHOST_RECORD", on, "Record my fights");
     jsp_ghost_rec_runtime(-1, on ? 1 : 0);
     say("Record my fights %s", on ? "on (the player agreed in the Training menu)" : "off");
+    if (!on && g_online.on()) { g_online = jgt::Consent(false); save_key("JSP_GHOST_RECORD_ONLINE", false, "Also record online matches"); say("Also record online matches off (Record my fights is off)"); }
 }
 
-std::vector<int> rows_now() { return jgt::rows_for(g_flow.live(), g_flow.drill(), have_panel()); }
+std::vector<int> rows_now() { return jgt::rows_for(g_flow.live(), g_flow.drill(), have_panel(), jgt::online_row(g_consent)); }
 int id_of(int row) { const std::vector<int> r = rows_now(); return row >= 0 && row < (int)r.size() ? r[(size_t)row] : -1; }
 
 jgt::Think think_now(jgh::Stats* st)
@@ -531,6 +579,12 @@ extern "C" void jsp_gt_cs_set(int on)
 // Once per port-0 pad read (jsp_game.cpp game_pad_filter): the rules, the requests, the offline gate.
 extern "C" void jsp_gt_tick(void)
 {
+    {   // review blocker: the save update wrapped once (the first tick is at the title, after the boot installers)
+        static bool hooked = false;
+        if (!hooked) { hooked = true;
+            if (!jsp_hook_chain::install<save_fn_t>(0x0014E898u, save_update_gt, &g_orig_save_update)) say("WARNING: the save update could not be wrapped: rewards are only undone in the live save");
+            else say("the save update is wrapped (ghost matches write no rewards)"); }
+    }
     static bool fight_prev = false;
     static unsigned long long gone_at = 0;   // since when the pause has been away while a request waits for the game's answer
     if (!jsp_training_active()) {   // Training left: everything back
@@ -555,9 +609,10 @@ extern "C" void jsp_gt_tick(void)
     const unsigned long long now = GetTickCount64();
     if (!g_flow.pending() || paused) gone_at = 0; else if (!gone_at) gone_at = now;
     if (g_flow.pending() && gone_at && now - gone_at >= kYesMs) {   // the Restart happens
-        const int req = g_flow.pending();
+        const int req = g_flow.pending(); g_prev_level = g_flow.level();
         g_flow.commit(); g_time_was = -1;
         g_run_match = false; g_counted = false; g_log.reset();   // GT1: a restart is not a match end (no win / loss, no panel); the new fight logs afresh
+        g_commit_at = now; g_commit_req = req; g_commit_level = g_prev_level;   // review S6: confirmed by the fight reload (checked below)
         if (req == jgt::kReqStart) { if (arm_driver("Start Ghost Match")) jsp_ghost_gt_begin(); else all_off("the ghost could not be loaded"); }
         else if (req == jgt::kReqLevel) { jsp_ghost_gt_level(g_flow.level()); jsp_ghost_gt_begin(); }
         else if (req == jgt::kReqBack) jsp_ghost_gt_disarm("Back to Training");
@@ -617,6 +672,13 @@ extern "C" void jsp_gt_tick(void)
     static unsigned long long up_since = 0, down_since = 0;
     if (fight) { if (!up_since) up_since = now; down_since = 0; } else { if (!down_since) down_since = now; if (now - down_since > 1500) up_since = 0; }
     const bool fight_steady = fight && up_since && now - up_since >= 5000;
+    if (g_commit_at && !fight) { g_commit_at = 0; say("the game's Restart confirmed (the fight reloads)"); }
+    else if (g_commit_at && now - g_commit_at > 8000) {   // review S6: no reload, so the guessed Yes was wrong (the pause closed another way): undone
+        g_commit_at = 0;
+        say("no fight reload 8 s after the guessed Yes: the request is undone (the fight goes on as it was)");
+        if (g_commit_req == jgt::kReqStart || g_commit_req == jgt::kReqDrill) all_off("no restart seen");
+        else if (g_commit_req == jgt::kReqLevel) { jsp_ghost_gt_level(g_commit_level); g_flow.set_next(g_commit_level); }
+    }
     if (!g_was_live && live) { g_end_state = -1; g_log.reset(); g_counted = false; }
     if (live && g_flow.live() && !g_counted) {
         const jgh::Ghost* a = nullptr; const jgh::Ghost* b = nullptr; int32_t vg = -1; int pv = jgh::kU; jgh::Stats st;
@@ -694,6 +756,7 @@ extern "C" int jsp_ghost_menu_kind(int row)
     std::string w;
     const int id = id_of(row);
     if (id == jgt::G_RECORD) return jgt::kValue;   // the recorder has its own offline gate; the row works in 2 Players too
+    if (id == jgt::G_ONLINE) { read_consent(); return jgt::online_row(g_consent) ? jgt::kValue : jgt::kLocked; }
     if (id == jgt::G_DELETE) return jgt::kAction;  // files on this PC only
     if (!usable(&w)) return jgt::kLocked;
     if (post_match() && (id == jgt::G_START || id == jgt::G_BACK || id == jgt::G_DRILL)) return jgt::kLocked;
@@ -712,6 +775,7 @@ extern "C" const char* jsp_ghost_menu_help(int row)
     const int id = id_of(row);
     std::string w;
     if (id == jgt::G_DELETE && g_del.asked()) return "Cross again deletes every fight recording on this PC. Any other button: no.";
+    if (id == jgt::G_ONLINE) { read_consent(); return jgt::online_row(g_consent) ? jgt::online_help(g_online) : "Turn on Record my fights first."; }
     if (id == jgt::G_LOST) { g_val = jgt::lost_help(panel_report()); return g_val.c_str(); }
     if (id == jgt::G_GOTO) { g_val = jgt::goto_help(panel_report()); return g_val.c_str(); }
     if (post_match() && (id == jgt::G_DRILL || id == jgt::G_START || id == jgt::G_BACK)) return "After the Results: pick the game's Rematch first, then Practice this from the pause menu.";
@@ -753,7 +817,7 @@ extern "C" const char* jsp_ghost_menu_value(int row)
 {
     const int id = id_of(row);
     std::string w;
-    if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = w; return g_val.c_str(); }
+    if (id != jgt::G_RECORD && id != jgt::G_ONLINE && id != jgt::G_DELETE && !usable(&w)) { g_val = w; return g_val.c_str(); }
     ensure_list();
     jgh::Stats st; jgt::Think t;
     if (id >= jgt::G_THINK1) t = think_now(&st);
@@ -766,6 +830,7 @@ extern "C" const char* jsp_ghost_menu_value(int row)
     case jgt::G_GOTO: g_val = jgt::goto_value(panel_report()); break;
     case jgt::G_DRILL: g_val = jgt::drill_value(panel_report(), g_flow.drill()); break;
     case jgt::G_RECORD: read_consent(); g_val = g_consent.value(); break;
+    case jgt::G_ONLINE: read_consent(); g_val = jgt::online_row(g_consent) ? g_online.value() : "Off"; break;
     case jgt::G_THINK1: case jgt::G_THINK2: case jgt::G_THINK3: g_val = jgt::reply_value(t, id - jgt::G_THINK1); break;
     case jgt::G_SURE: g_val = jgt::confidence_value(t); break;
     case jgt::G_PLAYED: g_val = jgt::summary_played(st); break;
@@ -785,7 +850,13 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
 {
     const int id = id_of(row);
     g_go = 0;
-    if (id == jgt::G_RECORD) { read_consent(); if (g_consent.press(dir)) save_record(g_consent.on()); return; }
+    if (id == jgt::G_RECORD) { read_consent(); if (g_consent.press(dir)) save_record(g_consent.on()); g_gen++; return; }
+    if (id == jgt::G_ONLINE) {   // GT1: only once Record my fights is consented; the recorder reads it at the next start
+        read_consent(); if (!jgt::online_row(g_consent)) return;
+        if (g_online.press(dir)) { save_key("JSP_GHOST_RECORD_ONLINE", g_online.on(), "Also record online matches");
+                                   say("Also record online matches %s", g_online.on() ? "on (the player agreed in the Training menu; from the next start)" : "off"); }
+        return;
+    }
     if (id == jgt::G_DELETE) {   // GT1: Cross asks, a second Cross deletes every recording on this PC
         if (g_del.press(dir)) { const int n = recordings(true); char b[16]; std::snprintf(b, sizeof b, "%d", n); say("Delete my recordings: %s files deleted", b); g_rec_files = -1; }
         return;
@@ -827,7 +898,9 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
     case jgt::G_BACK: {
         if (dir != 2) return;
         if (g_flow.drill()) {   // GT1: End drill: no restart (the rules are practice already); the ghost lets go, the settings come back
-            if (g_flow.end_drill()) { g_place_kind = 0; jsp_ghost_gt_disarm("End drill"); say("the drill ended: practice as before"); g_gen++; }
+            if (g_flow.end_drill()) { g_place_kind = 0; jsp_ghost_gt_disarm("End drill"); say("the drill ended: practice as before"); g_gen++;
+                if (g_rules.active()) { state_set(g_rules.leave()); const int k = jsp_tr_redummy(); char b[16]; std::snprintf(b, sizeof b, "%d", k);
+                                        say("practice settings put back (dummy pads back on their driver: %s)", b); } }   // g17: at once, not on a later tick
             return;
         }
         int was = -1;
@@ -851,7 +924,7 @@ extern "C" void jsp_ghost_menu_opened(int game_row)
 }
 extern "C" void jsp_ghost_menu_closed(void)
 {
-    g_consent.forget_ask(); g_del.forget(); g_rec_files = -1;
+    g_consent.forget_ask(); g_online.forget_ask(); g_del.forget(); g_rec_files = -1;
     if (g_explain_shown) { g_explain_shown = false; read_progress(); if (!jgt::explainer_seen(g_prog)) { jgt::mark_explainer_seen(&g_prog); save_progress(); } }
 }
 

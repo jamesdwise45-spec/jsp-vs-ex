@@ -648,7 +648,8 @@ def build(a):
     hist = [0] * 32
     for d in reac: hist[min(31, d)] += 1
     if not reac: hist[6] = 1
-    meta = dict(char=a.char, alias=a.alias, house=a.house, level=a.level, matches=len(recs), ticks=ticks, build=int(builds[0], 16) if builds else 0, created=getattr(a, "created", None))
+    meta = dict(char=a.char, alias=a.alias, house=a.house, level=a.level, matches=len(recs), ticks=ticks, build=int(builds[0], 16) if builds else 0, created=getattr(a, "created", None),
+                share=getattr(a, "share", False), credit=getattr(a, "credit", False))
     if getattr(a, "format", 1) == 2:   # format 2: the optional identity section (old loaders skip it; the publish gate needs it)
         meta["format"] = 2
         meta["idnt"] = dict(version=a.ghost_version, ghost_id=bytes.fromhex(a.ghost_id) if a.ghost_id else os.urandom(16),
@@ -662,6 +663,9 @@ def build(a):
         st[6] = int(1000 * ev["top1"]); st[7] = int(1000 * ev["top3"]); st[8] = int(1000 * ev["cls1"])
     tot = stats["press"] + stats["move"] + stats["guard"] + stats["unmapped"]
     st[9] = int(1000 * stats["unmapped"] / tot) if tot else 0
+    if getattr(a, "ngram", True):   # the sequence layer: what this player did after each chunk when the hit had just connected
+        ctx = decision_context(recs, recs_dec)
+        meta["ngram"] = ngram_after_hit(ngram_tables(recs_dec, range(len(recs_dec)), ctx))
     data = write(a.out, meta, mm, keep, tables, hist, st, style=json.load(open(a.style)) if a.style else None)
     rep = dict(out=a.out, bytes=len(data), recordings=len(recs), builds=builds, trimmed_still_ticks=trimmed, decisions=len(recs_dec), actions=len(keep),
                keys=[len(t) for t in tables], source_stats={k: (dict(v.most_common(12)) if isinstance(v, Counter) else v) for k, v in stats.items()},
@@ -670,6 +674,75 @@ def build(a):
                movemap=len(mm))
     print(json.dumps(rep, indent=1))
     if a.report: json.dump(rep, open(a.report, "w"), indent=1)
+
+# ---------------------------------------------------------------- sequence layer (n-gram, test17): what the player does NEXT
+# Context = (the previous chunk's action id of this fighter, my hit connected in the last NGRAM_HIT_WINDOW ticks: 0 / 1); context hit 2 = any.
+# At a decision the key's counts are multiplied by (1 + n(next | context))^beta, with n from the (prev, hit) context when it holds at least
+# NGRAM_MIN samples, else from (prev, any), else no change. It only reweights the key's own choices: never a move the key never saw.
+NGRAM_HIT_WINDOW, NGRAM_MIN, NGRAM_ANY = 12, 3, 2
+
+def hp_drop(F, t0, t1):
+    """the fighter lost health between ticks t0 and t1 (t0 < t1, clipped to the recording)"""
+    t0, t1 = max(0, t0), min(len(F["hp"]) - 1, t1)
+    return t1 > t0 and F["ok"][t0] and F["ok"][t1] and F["hp"][t1] < F["hp"][t0]
+
+def decision_context(recs, recs_dec):
+    """per decision: (previous action id of the same fighter in the same recording or -1, my hit connected 0/1). recs_dec is in
+    (recording, fighter, tick) order (collect())."""
+    out, last = [], {}
+    for ri, k, t, f, act in recs_dec:
+        rec = recs[ri]; j = rec.opponent(k, max(0, t - 1))
+        hit = 0
+        if j >= 0:
+            hit = 1 if hp_drop(rec.f[j], t - NGRAM_HIT_WINDOW, t) else 0
+            if rec.combo is not None and t > 0 and rec.combo[t - 1] > 0: hit = 1
+        out.append((last.get((ri, k), -1), hit))
+        last[(ri, k)] = act
+    return out
+
+def ngram_tables(recs_dec, use, ctx):
+    """{(prev, hit): Counter(next)} with hit 0 / 1 and the pooled (prev, NGRAM_ANY), from the decisions `use`"""
+    m = defaultdict(Counter)
+    for i in use:
+        prev, hit = ctx[i]
+        if prev < 0: continue
+        act = recs_dec[i][4]
+        m[(prev, hit)][act] += 1; m[(prev, NGRAM_ANY)][act] += 1
+    return m
+
+def ngram_context(ng, prev, hit):
+    """the context's Counter (or None): (prev, hit) with NGRAM_MIN+ samples, else (prev, any)"""
+    if prev is None or prev < 0: return None
+    for h in (hit, NGRAM_ANY):
+        c = ng.get((prev, h))
+        if c and sum(c.values()) >= NGRAM_MIN: return c
+    return None
+
+# The shipped rule (ghost_eval v2 sweep, 7 recordings, 2026-11-29): ONLY right after my hit connected, from the (prev, hit) context alone, beta 2.
+# The pooled every-situation variant raised top1 but tripled self-repeats in a sampled rollout (0.14 -> 0.63 against the source's 0.25).
+# GHOST_NGRAM_MODE (exploration only): "all" = every situation with the pooled fallback, "noself" = no boost of a repeat (adds to either).
+NGRAM_BETA = 2.0
+NGRAM_MODE = os.environ.get("GHOST_NGRAM_MODE", "hit")
+
+def ngram_weights(cnt, ng, prev, hit, beta, mode=None):
+    """{action: weight} for a key's Counter `cnt` under the sequence layer (beta 0 = the plain counts)"""
+    mode = NGRAM_MODE if mode is None else mode
+    if "all" not in mode:   # after my hit only, and only from what followed a HIT (no pooled fallback)
+        c = ng.get((prev, 1)) if beta and hit and prev is not None and prev >= 0 else None
+        if c is not None and sum(c.values()) < NGRAM_MIN: c = None
+    else:
+        c = ngram_context(ng, prev, hit) if beta else None
+    if not c: return {a: float(v) for a, v in cnt.items()}
+    ns = "noself" in mode
+    return {a: v * (1.0 + (0 if ns and a == prev else c.get(a, 0))) ** beta for a, v in cnt.items()}
+
+def ngram_after_hit(ng):
+    """the file's ngrm records: [(prev, next, count)] of the hit contexts with NGRAM_MIN+ samples, sorted (the runtime uses only these)"""
+    out = []
+    for (prev, hit), c in ng.items():
+        if hit != 1 or sum(c.values()) < NGRAM_MIN: continue
+        out += [(prev, nxt, min(65535, n)) for nxt, n in c.items()]
+    return sorted(out)
 
 def build_tables(recs_dec, use):
     tabs = []
@@ -716,6 +789,11 @@ def pack_idnt(i, created):
                                                                      int(i.get("flags", 0)) & 0x1F, max(0, min(255, int(i.get("source_mix", 0)))), day)
     return b + bytes(96 - len(b))
 
+def header_flags(meta):
+    """header flags: bit 0 house, bit 1 sharing agreed, bit 2 credit by alias. Bits 1 and 2 only from --share-agreed / --credit-alias
+    (the review of 2026-11-29: never assumed)"""
+    return (1 if meta.get("house") else 0) | (2 if meta.get("share") else 0) | (4 if meta.get("credit") else 0)
+
 def created_time(meta, flags):
     """the header's created time (it is NOT in the hashed body: the body SHA-256 depends only on the recordings and switches). Reproducible
     builds: meta["created"] or SOURCE_DATE_EPOCH when given; else now, rounded down to the day for a file marked "sharing agreed" (flags bit 1,
@@ -754,16 +832,18 @@ def write(path, meta, mm, actions, tables, hist, stat, style=None):
     if style:
         cl = [float(x) for x in style.get("class_mult", [1] * 8)]; bd = [float(x) for x in style.get("band_mult", [1] * 6)]
         secs.append(("STYL", struct.pack("<HHI", 1, int(style.get("source", 3)), 0) + struct.pack("<8f", *cl) + struct.pack("<6f", *bd)))
+    if meta.get("ngram"):   # OPTIONAL section (lower-case tag: older loaders skip it): {u16 prev, u16 next, u16 count, u16 0}
+        secs.append(("ngrm", b"".join(struct.pack("<HHHH", p, n, c, 0) for p, n, c in meta["ngram"])))
     if meta.get("format", 1) == 2 and meta.get("idnt"):
-        secs.append(("idnt", pack_idnt(meta["idnt"], created_time(meta, (1 if meta.get("house") else 0) | 2 | 4))))
-    order = ["BAND", "MOVE", "ACTN", "KEY0", "KEY1", "KEY2", "KEY3", "CHOI", "REAC", "LEVL", "STAT", "STYL", "idnt"]
+        secs.append(("idnt", pack_idnt(meta["idnt"], created_time(meta, header_flags(meta)))))
+    order = ["BAND", "MOVE", "ACTN", "KEY0", "KEY1", "KEY2", "KEY3", "CHOI", "REAC", "LEVL", "STAT", "STYL", "ngrm", "idnt"]
     secs = [s for o in order for s in secs if s[0] == o]
     off = 4 + 12 * len(secs); table = struct.pack("<HH", len(secs), 0); body = b""
     for t, d in secs:
         table += struct.pack("<4sII", tagb(t), off + len(body), len(d)); body += d
     body = table + body
     alias = (meta.get("alias") or "anonymous").encode()[:31]
-    flags = (1 if meta.get("house") else 0) | 2 | 4
+    flags = header_flags(meta)
     h = b"JGHOST\r\n" + struct.pack("<HHIIHHHHBBH", VERSION, HEADER, GAMEPLAY_ID, SCHEMA_ID, MASK_ALL, meta["char"], 0xFFFF, 0xFFFF,
                                     meta.get("level", 4), flags, 0)
     if meta.get("format", 1) == 2: h = h[:8] + struct.pack("<H", 2) + h[10:]
@@ -914,6 +994,9 @@ def main(argv=None):
     b.add_argument("--no-strings", dest="strings", action="store_false", help="P1 chunks: no attack strings joined")
     b.add_argument("--player", help="format 2: only the fighters tagged with this player tag (# player lines), any slot")
     b.add_argument("--walk-piece", type=int, default=30, help="ticks per walk piece of the neutral action (P1: 30)")
+    b.add_argument("--share-agreed", dest="share", action="store_true", help="header flag: the player agreed to share this ghost (default off)")
+    b.add_argument("--credit-alias", dest="credit", action="store_true", help="header flag: credit the player by alias (default off)")
+    b.add_argument("--no-ngram", dest="ngram", action="store_false", help="no ngrm section (the sequence layer: what follows a chunk after a hit)")
     b.add_argument("--format", type=int, choices=[1, 2], default=1, help="2: write the optional idnt identity section (old loaders skip it)")
     b.add_argument("--ghost-id", help="idnt: 32 hex digits, the stable ghost id (default: random)"); b.add_argument("--ghost-version", type=int, default=1)
     b.add_argument("--parent", help="idnt: 64 hex digits, the parent version's body SHA-256 (version 2+)")

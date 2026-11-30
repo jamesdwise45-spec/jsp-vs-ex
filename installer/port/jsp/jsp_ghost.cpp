@@ -1,5 +1,5 @@
 /* ENHANCEMENT (opt-in, off by default): the ghost CPU, Phases 1-2. With JSP_GHOST_PLAY=<file.jghost>, a ghost built from recordings
- * (D:\jsp-audit\ghost\tools\p1\ghost_build.py) plays one CPU slot of an OFFLINE fight -- by default setup slot 2, the human's opponent --
+ * (installer/tools/ghost_build.py) plays one CPU slot of an OFFLINE fight -- by default setup slot 2, the human's opponent --
  * for the whole match. Pure part (file, key, policy): jsp_ghost_core.h, host-tested by installer/tools/ghost_core_test.cpp.
  *
  * Settings (play_settings.txt or the environment): JSP_GHOST_PLAY=<file>, JSP_GHOST_LEVEL=1..4 (Easy, Normal, Hard, Full; default the
@@ -67,6 +67,7 @@ int g_level = 4, g_slot = 2;
 uint32_t g_home = 3;   // the slot's own driver (3 CPU; 1 for Player 1 in the slot-0 test mode), put back when the ghost lets go
 unsigned g_modes = jgh::kAllowFreeBattle;   // JSP_GHOST_MODES
 bool g_trace_on = false;
+bool g_ngram_on = true;   // JSP_GHOST_NGRAM ("0" = off): the sequence layer when the ghost file has an ngrm section
 int g_norepeat = 0;     // JSP_GHOST_NOREPEAT (off = 0): jgh::Policy::set_no_repeat
 bool g_stars_on = false;   // JSP_GHOST_CPU_STARS=1: the CPU fallback's COM level follows the ghost level (jgh::fallback_com_level)
 int g_stars_saved = -1;    // the slot's own COM level (setup +0x18) while the ghost's is written, -1 = nothing written
@@ -112,10 +113,11 @@ bool load_one(const char* key, jgh::Ghost* g)
     if (!jsp_setting_get(key, p, sizeof p) || !p[0]) return false;
     std::vector<uint8_t> d;
     std::string why;
-    if (!read_file(p, &d)) { std::printf("[ghost] refused %s: cannot read the file\n", p); std::fflush(stdout); return false; }
-    if (!jgh::load(d.data(), d.size(), g, &why)) { std::printf("[ghost] refused %s: %s\n", p, why.c_str()); std::fflush(stdout); return false; }
+    const char* pn = p; for (const char* q = p; *q; q++) if (*q == '\\' || *q == '/') pn = q + 1;   // logs name the file only (support bundles)
+    if (!read_file(p, &d)) { std::printf("[ghost] refused %s: cannot read the file\n", pn); std::fflush(stdout); return false; }
+    if (!jgh::load(d.data(), d.size(), g, &why)) { std::printf("[ghost] refused %s: %s\n", pn, why.c_str()); std::fflush(stdout); return false; }
     std::printf("[ghost] loaded %s (%s): char %u, alias %s, %s, gameplay %08X, recorder build %08X, keys L0..L3 %zu/%zu/%zu/%zu, actions %zu, matches %u%s\n",
-                p, key, g->character, g->alias.c_str(), (g->flags & 1) ? "house ghost" : "player ghost", g->gameplay, g->build, g->keys[0].size(),
+                pn, key, g->character, g->alias.c_str(), (g->flags & 1) ? "house ghost" : "player ghost", g->gameplay, g->build, g->keys[0].size(),
                 g->keys[1].size(), g->keys[2].size(), g->keys[3].size(), g->act.size(), g->matches, g->style.on ? ", style profile" : "");
     std::fflush(stdout);
     return true;
@@ -141,6 +143,7 @@ void release(const char* why)
                     g.fight, why, s.ticks, s.decisions, 100 * s.src[0] / n, 100 * s.src[1] / n, 100 * s.src[2] / n, 100 * s.src[3] / n, 100 * s.src[4] / n,
                     100 * s.src[5] / n, 100 * s.src[6] / n, s.interrupts, s.punished, s.cpu_ticks, s.cls[0], s.cls[1], s.cls[2], s.cls[3], s.cls[4], s.cls[5],
                     s.cls[6], g.cam_miss, g.served, g.ai_calls, g.ai_served, g.ai_other, g.ticks ? g.us_sum / g.ticks : 0.0, g.us_max);
+        if (!g_ghost.ngram.empty()) std::printf("[ghost] fight %u: sequence layer %s: %u of %u decisions right after a hit used it\n", g.fight, g_ngram_on ? "on" : "off (JSP_GHOST_NGRAM=0)", s.ngram, s.decisions);
         if (g_norepeat) std::printf("[ghost] fight %u: anti-repetition (%d in a row) left out a repeated pick %u times\n", g.fight, g_norepeat, s.no_repeat);
         if (g.chk_n) std::printf("[ghost] fight %u: key map check on Player 1's input block (%u ticks): the block's word matched the mapped pad "
                                  "%.1f%% (same tick) / %.1f%% (tick before); stick mean error %.3f over %u ticks\n", g.fight, g.chk_n,
@@ -215,6 +218,7 @@ void start(uint32_t fight_no)
     const uint32_t seed = plausible(sp) ? vm_read32(sp + 0x1C) : 0;
     g.pol.reset(&g_ghost, (g_have_house && g_house.character == g_ghost.character) ? &g_house : nullptr, g_level, jgh::fight_seed(seed, g_ghost.sha, fight_no));
     g.pol.set_no_repeat(g_norepeat);
+    g.pol.set_ngram(g_ngram_on);
     g.refused = false; g.on = true;
     if (g_stars_on && g_slot != 0) {   // the CPU fallback (a miss: 30 ticks of the game's AI) at the ghost level's stars. ASSUMPTION: the AI reads the
         // setup slot's COM level (+0x18, 0..4 = 1..5 stars, feat_3v3.cpp) while the fight runs; a run must show it (offline only: a ghost never plays online)
@@ -299,6 +303,7 @@ extern "C" int jsp_ghost_play_install(void)
     if (jsp_setting_get(jgh::kLevelKey, v, sizeof v) && v[0] >= '1' && v[0] <= '4') g_level = v[0] - '0';
     if (jsp_setting_get(jgh::kSlotKey, v, sizeof v) && v[0] >= '0' && v[0] <= '3') g_slot = v[0] - '0';
     g_trace_on = jsp_setting_get(jgh::kTraceKey, v, sizeof v) && v[0] == '1';
+    g_ngram_on = !(jsp_setting_get(jgh::kNgramKey, v, sizeof v) && v[0] == '0');
     g_norepeat = jgh::parse_norepeat(jsp_setting_get(jgh::kNoRepeatKey, v, sizeof v) ? v : nullptr);
     g_stars_on = jsp_setting_get(jgh::kStarsKey, v, sizeof v) && v[0] == '1';
     { char mv[64] = {}; g_modes = jgh::parse_modes(jsp_setting_get(jgh::kModesKey, mv, sizeof mv) ? mv : nullptr); }
