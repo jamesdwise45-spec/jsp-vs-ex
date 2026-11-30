@@ -74,30 +74,51 @@ jobs:
           cat > notes.md <<EOF
           Online test build $VERSION of draft PR Tsamiuy/jsp-vs-ex#248 (rollback for Online Battle). Not an official release of the project.
 
-          ## J-Stars Victory VS+ PC port, test16
+          ## J-Stars Victory VS+ PC port, test17
 
           ### Install
-          - **Uninstall test15 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test16 on every PC. **Everyone in the room needs test16.**
+          - **Uninstall your old version first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. When the uninstaller asks whether to also delete your saves and game data, answer **No**. The main menu's lower right corner must say 0.7.1-test17 on every PC. **Everyone in the room needs test17.**
+
+          ### Ghost Workshop (new)
+          - After a ghost match you now get up to 3 tips made from your own matches, for example "You guard less at close range than in your best matches". Each tip compares you only with your own matches, never with other players.
+          - Press Triangle on a tip to see "Why?": the numbers it came from and how many matches. Until there are enough matches, it says "Not enough data yet".
+          - Press Cross on a tip to act on it: a practice tip starts its drill at once; a ghost tip sets that slider.
+          - The Ghost Workshop lets you shape any ghost you fight. Pick a style: Like me, My best, More aggressive, Defensive or Combo heavy.
+          - Or set three sliders yourself: Aggression, Defence and Combos. "Use suggested" applies what your tips recommend; "Reset to suggested" puts every slider back on its suggested step; pick the Like me style to undo all edits.
+          - "Original play" shows how much of the ghost's play is still its player's own. Your edits stop at 60%.
+          - Bars show live how the ghost's answers change as you move a slider.
+          - Edits only change how often the ghost picks moves its player really used. A ghost never learns a move its player never made.
+          - A short guided setup runs the first time you open your own ghost in the Workshop, and every row has a help line.
+          - Everything stays on your PC. The Workshop is offline only and never touches online matches.
+
+          - "Rebuild my ghost" in the Workshop: your own ghost relearns from all your recorded matches with that fighter (offline, and online rollback matches if "Also record online matches" is on), with progress and cancel; the old ghost stays until the new one is ready.
+
+          ### Coming next for ghosts
+          - Full style: combo length, variety, risk, zoner or rushdown.
+          - Ban or favour any move you used, and a style for each level.
+          - Choose exactly which of your matches your ghost learns from.
+          - Your own drills: pick the spot and the goal, and save them.
+          - Wake-up and punish choices.
+
+          ### Ghost Training
+          - In Training, the pause menu offers "Fight <ghost> (Level)". The first pause takes you straight there.
+          - A ghost is a CPU opponent built from a real player's recorded matches. It plays like them: their moves, their habits.
+          - Ghost matches are standard 1v1 matches with no rewards.
+          - After a match you can see where you took the most damage and practise that spot.
+          - Your own offline matches can be recorded to build your own ghost. It asks first and is off until you turn it on. In local 2-player, both players are recorded under their own names.
+          - "Also record online matches" (Training > ghost recording; off until you turn it on): online matches can count toward your own ghost. Recordings stay on your PC and are never uploaded, and your opponent is saved only as "opponent".
+          - Ghosts are smarter: they follow up after landing a hit the way their player does.
+          - Your recordings are included in the support bundle.
 
           ### Fixes
           - Online crash fixed: the game could close mid-match. The cause was a race between rollback and the game's background disc threads. Rollback now holds those threads still while it saves and restores, and waits until the disc loader is idle at each frame. Tested in full online matches.
           - Rematch fix: after a rollback 1v1, if one player picks Leave and the other picks Fight again, the next fight no longer falls back to delay netcode and 2v2.
+          - Online: the port no longer presses menu buttons for you after a match. You go back to the room and start the next fight yourself. To get the automatic presses back, turn on "Auto menu presses after a match" (Online Settings > Netcode).
           - Training: the ○ button no longer briefly opens the game's pause list on a busy PC.
           - Training: the "Support Cooldown" row is now "Infinite Support" (On = no cooldown, Off = normal cooldown).
-          - Online: the port no longer presses menu buttons for you after a match. You go back to the room and start the next fight yourself. To get the automatic presses back, turn on "Auto menu presses after a match" (Online Settings > Netcode).
+          - Ranked 2v2 with rollback (JSP_ROLLBACK_RANKED=1) now agrees on the players' places at the fight start. If rollback still turns off, send the support bundle: its 'ranked seats' lines say why.
           - Known: inviting a partner in Ranked doesn't work yet. Use a Friendly Match room to play with a friend.
           - Known: online, a match can pause briefly while the game loads from disc.
-          - Ranked 2v2 with rollback (JSP_ROLLBACK_RANKED=1) now agrees on the players' places at the fight start. If rollback still turns off, send the support bundle: its 'ranked seats' lines say why.
-
-          ### Ghost Training (new)
-          - In Training, the pause menu offers "Fight <ghost> (Level)". The first pause takes you straight there.
-          - A ghost is a CPU opponent built from a real player's recorded matches.
-          - Ghost matches are standard 1v1 matches with no rewards. Your record against each ghost is kept on your PC.
-          - After a match you can see where you lost and practise that spot.
-          - Your own offline matches can be recorded to build your own ghost. It asks first and is off until you turn it on. In local 2-player, both players are recorded under their own names.
-          - Ghosts: "Also record online matches" (Training > ghost recording; off until you turn it on). Online matches can count toward your own ghost. Recordings stay on your PC and are never uploaded, and your opponent is saved only as "opponent".
-          - Your recordings are included in the support bundle.
-          - Ghosts are smarter: they follow up after landing a hit the way their player does.
 
           ### New menus
           - The pause, Training and Ghost menus have a new look, drawn from the game's own art at run time.
@@ -105,21 +126,23 @@ jobs:
           ### Graphics
           - First start picks a good resolution for your screen, with a safe mode if something goes wrong.
           - Downsampling is on by default when the render scale is above 1.
-          - Graphics: refresh-rate matching, the launcher's "Fullscreen (smoothest)" option.
+          - Refresh-rate matching: the launcher's "Fullscreen (smoothest)" option.
           - New "Remaster (recommended)" box at the top of the launcher's Graphics tab: tick it for the improved look (sharper image, smoother cel edges, softer effects and shadows, colour grading, bloom and lighting), untick it to go back to stock.
+          - New atmosphere options to try (off by default): haze in the distance, sun rays and floating dust. Add ATMOS_HAZE=1, ATMOS_RAYS=1 or ATMOS_DUST=1 to play_settings.txt (in %APPDATA%\JSP Fan Revival, or the install folder for a portable install).
+          - Glow and blur effects keep their proper size when the render scale is above 1. Off by default: add GLOW_SUBTAP=1 to play_settings.txt (same folder) to try it.
           - Every graphics option only changes how the game looks on your screen. None affects online matches. Ranked keeps the original 16:9 picture.
 
           ### HD texture pack (separate download, US disc only)
-          - The HD pack is attached below as numbered volume files (jsphd-<version>.pak.000, .001, ...), each with a .sha256 file.
+          - The HD pack 1.0.0 is attached below as 3 numbered volume files (jsphd-1.0.0.pak.000, .001, .002, about 5.4 GB in all), each with a .sha256 file.
           - To install:
             1. Download every volume.
             2. Optional: check each one with \`certutil -hashfile <file> SHA256\` against its .sha256 file. Don't rename the volumes or join them into one file.
             3. Put all the volumes in the \`hdtex\` folder inside your install folder (by default C:\Program Files\JSP Fan Revival; make the folder if it is not there). Windows will ask for permission.
           - The pack only unlocks with your own US disc (BLUS31519). With any other disc the game uses the original textures.
           - HD textures switch on once the pack is in the folder. You can untick "HD textures" in the launcher.
-          - The launcher's Graphics tab shows the pack status.
+          - The launcher's Graphics tab shows the pack status, and its Download link opens this release page.
           - Uninstalling the port leaves the \`hdtex\` folder in place: delete it by hand if you want the space back.
-          - Some menu screens (Gallery, J-Adventure, Shop, Customize) still use the original textures in this pack.
+          - Some menu screens (Gallery, J-Adventure, Shop, Customize, results) still use the original textures in this pack. More HD screens come in a later pack.
 
           ### If something breaks
           Start menu > "Make a support bundle", then send us the zip.
