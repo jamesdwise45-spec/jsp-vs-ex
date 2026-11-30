@@ -38,6 +38,42 @@
 #include "jsp_ghost_gt.h"
 #include "jsp_ghost_rec.h"
 #include "jsp_settings.h"
+/* CREATIVE CONTROL (GHOST_CREATIVE_CONTROL_DESIGN.md, lane 4 = this glue). FIRST VERSION (owner ruling 13.S): every ghost match feeds lane 1's
+ * per-match counts (jgs::MatchStats, ghost_stats.txt beside ghost_progress.txt; always on for ghost matches, owner 13.R.2: counts only, no
+ * inputs or positions; "Delete my recordings" clears them), the after-match panel shows lane 1's advice from those counts (Advice 1-3:
+ * Cross = the one-press drill of jgd::from_advice through gt0's Practice this setup, or the ghost setting it names; Square = the ghost
+ * setting; Triangle = Why?), the Ghost category gets "Style: <preset>" and "My Ghost..." (lane 5's Workshop model, jgw::Model, whose
+ * jgw::Host is implemented here: the per-ghost .jgtune profile of lane 3, compiled to lane 2's jgh::Tune and handed to the live Policy),
+ * and "What would my ghost do here?" shows the live situation with and without the edits. In a ghost match a change asks the game's
+ * Restart (the edits play from the restarted match); in practice and drills it plays from the next decision.
+ * NEXT VERSION (in the notes): the situation picker, only-answer-here (jgh::Filter), per-exchange reset and goals, saved drills and their
+ * codes, Replay this exact moment (jsp_ghost_drill.h has them, host-tested), the preview for a chosen situation, training data + rebuild.
+ * The other lanes' headers: while they are not all merged the block compiles out (the gt0 rows stay as they were); JSP_GHOST_CC_REQUIRED=1
+ * (the integration build: lane 4's merge sets it as the default below) turns a missing header into a hard #error, so a release can never
+ * quietly ship without the feature. */
+#ifndef JSP_GHOST_CC_REQUIRED
+#define JSP_GHOST_CC_REQUIRED 0
+#endif
+#if defined(__has_include)
+#if __has_include("jsp_ghost_stats.h") && __has_include("jsp_ghost_advice.h") && __has_include("jsp_ghost_tune.h") && __has_include("jsp_ghost_profile.h")     && __has_include("jsp_ghost_reclist.h") && __has_include("jsp_ghost_build.h") && __has_include("jsp_ghost_ui.h") && __has_include("jsp_ghost_drill.h")
+#define JSP_GT_CC 1
+#endif
+#endif
+#ifndef JSP_GT_CC
+#define JSP_GT_CC 0
+#endif
+#if JSP_GHOST_CC_REQUIRED && !JSP_GT_CC
+#error "ghost creative control: a lane header is missing (jsp_ghost_stats/advice/tune/profile/reclist/build/ui/drill.h)"
+#endif
+#if JSP_GT_CC
+#include <ctime>
+#include "jsp_ghost_stats.h"
+#include "jsp_ghost_advice.h"
+#include "jsp_ghost_tune.h"
+#include "jsp_ghost_profile.h"
+#include "jsp_ghost_drill.h"
+#include "jsp_ghost_ui.h"
+#endif
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -73,6 +109,11 @@ extern "C" int jsp_ghost_gt_begin(void);
 extern "C++" bool jsp_ghost_gt_now(const jgh::Ghost** gh, const jgh::Ghost** house, jgh::Obs* me, jgh::Obs* opp, int32_t* vg, int* prev, jgh::Stats* st);
 extern "C++" bool jsp_ghost_gt_act(jgh::Action* out);   // jsp_ghost.cpp (GT1): the action the ghost plays now
 extern "C" void train_opt_reset(int kind);             // feat_training_opts.cpp: 1 the start positions, 3 the CPU comes to Player 1
+#if JSP_GT_CC
+extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int level, std::string* why, const jgh::Tune* tune);   // jsp_ghost.cpp (lane 2)
+extern "C++" void jsp_ghost_gt_tune(const jgh::Tune* tune);   // lane 2: the live Policy's tune from its next decision (copied; nullptr = none)
+extern "C++" void jsp_ghost_gt_filter(const jgh::Filter* f);  // lane 2: the drill filter (NEXT VERSION; the first version keeps nullptr)
+#endif
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 namespace jps { std::string io_path(); bool io_load(std::string& text, std::string& note); bool io_save(const std::string& text, std::string& err); }
 
@@ -470,7 +511,14 @@ bool arm_driver(const char* why)
     const Item* it = picked();
     if (!it || !it->ok) return false;
     std::string w;
+#if JSP_GT_CC
+    void cc_arm_tune(const jgh::Tune** t);   // the picked ghost's edits at the level it is armed at (below)
+    const jgh::Tune* tune = nullptr; cc_arm_tune(&tune);
+    if (!jsp_ghost_gt_arm(it->e.path.c_str(), house_for(*it).c_str(), g_flow.next_level(), &w, tune)) { say("ghost %s refused: %s", it->e.alias.c_str(), w.c_str()); return false; }
+    if (tune) say("ghost armed with your edits (its .jgtune profile)");
+#else
     if (!jsp_ghost_gt_arm(it->e.path.c_str(), house_for(*it).c_str(), g_flow.next_level(), &w)) { say("ghost %s refused: %s", it->e.alias.c_str(), w.c_str()); return false; }
+#endif
     g_armed_path = it->e.path;
     say("ghost armed (%s)", why);
     return true;
@@ -480,6 +528,10 @@ void all_off(const char* why)
     if (g_flow.armed() || g_flow.live() || g_flow.pending()) { say("ghost mode off: %s", why); }
     if (g_flow.pending() && g_time_was >= 0) set_time(g_time_was, nullptr);
     g_flow.off(); g_time_was = -1; g_go = 0;
+#if JSP_GT_CC
+    void cc_off();   // below: our restart request and the advice drill end with ghost mode
+    cc_off();
+#endif
     restore_time(why);
     jsp_ghost_gt_disarm(why);
 }
@@ -519,7 +571,13 @@ void save_record(bool on)
     if (!on && g_online.on()) { g_online = jgt::Consent(false); save_key("JSP_GHOST_RECORD_ONLINE", false, "Also record online matches"); say("Also record online matches off (Record my fights is off)"); }
 }
 
+#if JSP_GT_CC
+int cc_nadv();   // the Advice lines there are (below)
+// CREATIVE CONTROL: the same rows plus Style and My Ghost... under Level, and Advice 1-3 in the after-match panel (lane 5's rows_cc)
+std::vector<int> rows_now() { return jgt::rows_cc(g_flow.live(), g_flow.drill(), have_panel(), jgt::online_row(g_consent), cc_nadv()); }
+#else
 std::vector<int> rows_now() { return jgt::rows_for(g_flow.live(), g_flow.drill(), have_panel(), jgt::online_row(g_consent)); }
+#endif
 int id_of(int row) { const std::vector<int> r = rows_now(); return row >= 0 && row < (int)r.size() ? r[(size_t)row] : -1; }
 
 jgt::Think think_now(jgh::Stats* st)
@@ -532,6 +590,370 @@ jgt::Think think_now(jgh::Stats* st)
     return t;
 }
 
+// ---- CREATIVE CONTROL (lane 4 glue; see the header comment). All on the pad-read thread, like the rest of this file. ----
+#if JSP_GT_CC
+jgs::MatchStats g_ms;                   // this ghost match's counts (lane 1), fed with g_log
+int32_t g_p1_buttons = -1;              // Player 1's pad word last read (jsp_gt_pad), for the support-call count
+jgs::StatsFile g_sf; bool g_sf_read = false, g_sf_newer = false; int g_sf_gen = 0;   // ghost_stats.txt
+std::string g_prof_path;                // the ghost file whose profile is loaded ("" none)
+jgh::Ghost g_pghost; bool g_pghost_ok = false; std::string g_prof_id;
+jgp::Profile g_prof; bool g_prof_newer = false;   // its .jgtune (a newer file version is left alone: edits then stay for this session)
+jgh::Tune g_tune; int g_tune_level = 0; bool g_tune_pending = false;   // compiled for g_tune_level; pending = edited in a match, plays after its restart
+int g_like_gen = 0, g_like_at = -1; jgh::Likeness g_like;   // Still you, recomputed when the tune changes
+jga::Result g_adv; bool g_adv_dirty = true; std::string g_adv_key;
+jgd::DrillSpec g_drill_spec; bool g_drill_cc = false;   // the drill an Advice line asked for (else gt0's Practice this spot)
+bool g_cc_req = false;                  // our own Restart request: the match restarts with the edits
+std::string g_cc_note;                  // a one-off line for the help bar (a refused drill)
+#endif
+#if !JSP_GT_CC
+void cc_new_round() {}
+#endif
+void log_reset()
+{
+    g_log.reset();
+#if JSP_GT_CC
+    g_ms = jgs::MatchStats();
+#endif
+}
+#if JSP_GT_CC
+std::string beside_progress(const char* name)
+{
+    const std::string p = progress_path();
+    const size_t sl = p.find_last_of("\\/");
+    return (sl == std::string::npos ? std::string(".") : p.substr(0, sl)) + "\\" + name;
+}
+bool read_text(const std::string& path, std::string* t, size_t cap)
+{
+    t->clear();
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char b[4096]; size_t n;
+    while ((n = std::fread(b, 1, sizeof b, f)) > 0 && t->size() < cap) t->append(b, n);
+    std::fclose(f);
+    return true;
+}
+// .tmp, then renamed over the old file (a crash never leaves half a file)
+bool save_text(const std::string& path, const std::string& text, const char* what)
+{
+    const std::string tmp = path + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) { say("%s not saved: it cannot be written", what); return false; }
+    bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    if (std::fclose(f) != 0) ok = false;
+#ifdef _WIN32
+    if (!ok || !MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) { std::remove(tmp.c_str()); say("%s not saved", what); return false; }
+#else
+    if (!ok || std::rename(tmp.c_str(), path.c_str())) { std::remove(tmp.c_str()); say("%s not saved", what); return false; }
+#endif
+    return true;
+}
+uint32_t today()
+{
+    const std::time_t t = std::time(nullptr);
+    const std::tm* l = std::localtime(&t);
+    return l ? uint32_t((l->tm_year + 1900) * 10000 + (l->tm_mon + 1) * 100 + l->tm_mday) : 0;
+}
+int player_slot() { return jsp_ghost_gt_slot() == 0 ? 2 : 0; }   // the human's slot (the Phase 1 test layout swaps them)
+int player_char() { return (int)vm_read32(kSetup + 0x2Cu * (uint32_t)player_slot() + 0x0C); }
+
+// ---- the per-match counts (owner 13.R.2: always kept for ghost matches; counts only) ----
+void read_stats()
+{
+    if (g_sf_read) return;
+    g_sf_read = true;
+    std::string t;
+    if (read_text(beside_progress("ghost_stats.txt"), &t, 8u << 20) && !g_sf.parse(t)) { g_sf_newer = true; say("ghost_stats.txt is from a newer game: left as it is (advice off)"); g_sf.clear(); }
+    if (g_sf.dropped) { char b[16]; std::snprintf(b, sizeof b, "%u", g_sf.dropped); say("ghost_stats.txt: %s bad lines dropped", b); }
+    g_sf_gen++; g_adv_dirty = true;
+}
+void save_stats() { if (!g_sf_newer) save_text(beside_progress("ghost_stats.txt"), g_sf.save(), "ghost_stats.txt"); }
+// every fight tick of a ghost match, with the values g_log gets (me = the ghost, op = the player)
+void stats_tick(const jgh::Ghost& g, const uint8_t f[jgh::kFeats], const jgh::Action* act)
+{
+    jgs::Tick k;
+    std::memcpy(k.f, f, sizeof k.f);
+    k.player_cls = jgh::state_class(g, g_end_op); k.ghost_cls = jgh::state_class(g, g_end_me);
+    k.player_hp = g_end_op.hp; k.player_hp_max = g_end_op.hp_max; k.ghost_hp = g_end_me.hp; k.ghost_hp_max = g_end_me.hp_max;
+    k.px = g_end_op.x; k.pz = g_end_op.z; k.gx = g_end_me.x; k.gz = g_end_me.z;
+    k.ghost_family = act ? (int)jgh::family_id(*act) : 0;
+    k.player_act = g_end_op.act; k.ghost_act = g_end_me.act; k.player_buttons = g_p1_buttons;
+    g_ms.tick(k);
+}
+// the match's end: one line in ghost_stats.txt (winner: 1 the player won, 2 the ghost won, 0 unknown or a draw)
+void count_stats(int winner)
+{
+    if (!g_ms.ticks) return;
+    jgs::MatchLine l;
+    l.day = today(); l.character = player_char(); l.opponent = opp_char(); l.level = g_flow.level(); l.source = "ghost";
+    l.result = winner == 1 ? jgs::kWin : winner == 2 ? jgs::kLoss : jgs::kDrawOrUnknown;
+    g_ms.finish();
+    l.s = g_ms;
+    const uint32_t mx = g_ms.hp_max ? g_ms.hp_max : (uint32_t)(g_end_op.hp_max > 0 ? g_end_op.hp_max : 0);
+    l.score = jgs::score_of(l.result, g_ms.dmg_dealt, g_ms.dmg_taken, mx);
+    read_stats();
+    g_sf.add(l); save_stats(); g_sf_gen++; g_adv_dirty = true;
+    char b[160]; std::snprintf(b, sizeof b, "%u ticks, dealt %u, taken %u, score %.3f; %u matches kept", g_ms.ticks, g_ms.dmg_dealt, g_ms.dmg_taken, l.score, (unsigned)g_sf.lines.size());
+    say("ghost_stats.txt: this match counted (%s)", b);
+    g_ms = jgs::MatchStats();
+}
+void clear_stats() { read_stats(); if (g_sf_newer) return; g_sf.clear(); save_stats(); g_sf_gen++; g_adv_dirty = true; say("ghost_stats.txt cleared (Delete my recordings)"); }
+
+// ---- the profile of the ghost picked (lane 3's .jgtune in <ghosts folder>\tune\<id>.jgtune), its Tune (lane 2) ----
+int level_now() { return g_flow.live() ? g_flow.level() : g_flow.next_level(); }
+std::string tune_path()
+{
+    const size_t sl = g_prof_path.find_last_of("\\/");
+    return (sl == std::string::npos ? std::string(".") : g_prof_path.substr(0, sl)) + "\\tune\\" + g_prof_id + ".jgtune";
+}
+void compile_tune(int level)
+{
+    g_tune = jgp::compile(g_prof, level, g_pghost_ok ? &g_pghost : nullptr);
+    g_tune_level = level; g_like_gen++;
+}
+// the live Policy plays the edits from its next decision (only when the ghost in play is the one this profile belongs to). Lane 2's glue
+// copies the tune (double-buffered) and clamps it against the ghost.
+// The hand-over itself runs only in jsp_gt_tick (the pad-read thread, where the Policy reads it without a lock): this queues it.
+const char* g_push_why = nullptr;
+void push_tune(const char* why) { g_tune_pending = false; g_push_why = why ? why : "edited"; }
+void push_tune_now()   // jsp_gt_tick only
+{
+    const char* why = g_push_why;
+    if (!why) return;
+    g_push_why = nullptr;
+    if (g_prof_path.empty() || g_prof_path != g_armed_path) return;
+    jsp_ghost_gt_tune(g_tune.on ? &g_tune : nullptr);
+    say("ghost edits %s (%s)", g_tune.on ? "on" : "off: plays as recorded", why);
+}
+void ensure_profile()
+{
+    ensure_list();
+    const Item* it = picked();
+    const std::string path = it && it->ok ? it->e.path : std::string();
+    if (path == g_prof_path) return;
+    g_prof_path = path; g_prof = jgp::Profile(); g_prof_newer = false; g_pghost_ok = false; g_prof_id.clear(); g_adv_dirty = true; g_tune = jgh::Tune(); g_like_gen++;
+    if (path.empty()) return;
+    std::vector<uint8_t> b;
+    if (FILE* f = std::fopen(path.c_str(), "rb")) { b.resize(jgh::kMaxFile + 1); b.resize(std::fread(b.data(), 1, b.size(), f)); std::fclose(f); }
+    std::string why;
+    if (b.empty() || b.size() > jgh::kMaxFile || !jgh::load(b.data(), b.size(), &g_pghost, &why)) { say("ghost edits: the ghost file cannot be read (%s)", why.c_str()); return; }
+    g_pghost_ok = true;
+    g_prof_id = jgp::profile_id(b.data(), b.size());   // a format 2 ghost: its idnt id (lane 3, L.5); else the body SHA
+    std::string t;
+    if (read_text(tune_path(), &t, 256u << 10)) {
+        std::vector<std::string> log;
+        if (!jgp::parse(t, &g_prof, &log)) { g_prof_newer = true; g_prof = jgp::Profile(); say("ghost edits: %s.jgtune is from a newer game: left as it is", g_prof_id.c_str()); }
+        for (size_t i = 0; i < log.size() && i < 8; i++) say("ghost edits: %s", log[i].c_str());
+    }
+    compile_tune(level_now());
+}
+void save_profile()
+{
+    if (g_prof_id.empty() || g_prof_newer) return;
+#ifdef _WIN32
+    const std::string p = tune_path();
+    const size_t sl = p.find_last_of('\\');
+    if (sl != std::string::npos) CreateDirectoryA(p.substr(0, sl).c_str(), nullptr);   // the tune folder (an existing one is fine)
+#endif
+    save_text(tune_path(), jgp::save(g_prof), "the ghost edits (.jgtune)");
+}
+// a level change plays that level's compiled edits (Full = My best, 13.R.3)
+void cc_level(int level) { ensure_profile(); if (level == g_tune_level) return; compile_tune(level); if (!g_tune_pending) push_tune("level"); }
+// the edits changed (the Workshop, Style, an Advice line): saved, compiled, played now in practice / a drill, after a restart in a match
+void cc_profile_changed()
+{
+    save_profile();
+    compile_tune(level_now());
+    g_adv_dirty = true; g_gen++;
+    if (g_flow.live() && !post_match()) { g_tune_pending = true; say("ghost edits: they play from the restarted match"); }
+    else push_tune("edited");
+}
+// a new round of a ghost match (our restart, the game's own Restart or Rematch): pending edits play now
+void cc_new_round() { if (g_tune_pending) push_tune("the match restarted"); }
+
+// ---- the advice (lane 1): the player's own counted matches, the player's own ghost when this is it ----
+std::string tag_of_player() { char nm[64] = {}; jsp_setting_get("JSP_GHOST_NAME_P1", nm, sizeof nm); return nm[0] ? jgr::clean_name(nm) : std::string(); }
+bool own_now()
+{
+    ensure_list();
+    const Item* it = picked();
+    if (!it || !it->ok || it->e.house) return false;
+    const std::string tag = tag_of_player();
+    return !tag.empty() && it->e.alias == tag;
+}
+const jga::Result& advice_now()
+{
+    read_stats(); ensure_profile();
+    const int pc = player_char();
+    const bool own = own_now() && g_pghost_ok && (int)g_pghost.character == pc;
+    char k[160]; std::snprintf(k, sizeof k, "%d:%d:%d:%zu:", g_sf_gen, pc, own ? 1 : 0, g_prof.rejected.size());
+    const std::string key = k + g_prof_path;
+    if (!g_adv_dirty && key == g_adv_key) return g_adv;
+    g_adv_dirty = false; g_adv_key = key;
+    jga::Options o; o.top = 3; o.simple_only = true;
+    g_adv = g_sf_newer ? jga::Result() : jga::advise(g_sf, pc, own ? &g_pghost : nullptr, g_prof.rejected, o);
+    // "My best" (the preset, and Full: 13.R.3) plays the steps of the player's own best matches: kept in the profile
+    if (g_adv.my_best_ok && !g_prof_id.empty() && !g_prof_newer) {
+        bool same = g_prof.best_ok;
+        for (int i = 0; i < jgh::kSliders; i++) if (g_prof.best[i] != jgp::clamp_step(g_adv.my_best_steps[i])) same = false;
+        if (!same) {
+            for (int i = 0; i < jgh::kSliders; i++) g_prof.best[i] = jgp::clamp_step(g_adv.my_best_steps[i]);
+            g_prof.best_ok = true;
+            if (g_prof.preset == "my_best") jgp::apply_preset(&g_prof, "my_best", g_prof.best);
+            save_profile(); compile_tune(level_now());
+            if (g_flow.live() && !post_match()) g_tune_pending = true; else push_tune("My best from your newest matches");
+        }
+    }
+    return g_adv;
+}
+const jgh::Ghost* cc_house();
+jgh::Likeness cc_likeness()
+{
+    ensure_profile();
+    if (!g_pghost_ok) return jgh::Likeness();
+    if (g_like_at == g_like_gen) return g_like;
+    g_like = jgh::likeness(g_pghost, cc_house(), g_tune, level_now()); g_like_at = g_like_gen;
+    return g_like;
+}
+
+// ---- drills from advice (FIRST VERSION: gt0's Practice this setup at the advice's range band) ----
+void cc_start_drill(const jgd::DrillSpec& d)
+{
+    std::string w;
+    g_cc_note.clear();
+    if (!usable(&w)) return;
+    if (post_match()) { g_cc_note = "After the Results: pick the game's Rematch first, then the drill from the pause menu."; return; }
+    ensure_list();
+    if (g_flow.drill() || g_flow.pending() || g_cc_req || !picked() || !picked()->ok) return;
+    if (d.character >= 0 && d.character != opp_char()) {
+        g_cc_note = "This drill is against " + jgd::fighter(d.character) + ": pick them as the opponent in Character Select.";
+        say("drill refused: %s", g_cc_note.c_str()); return;
+    }
+    g_drill_spec = d; g_drill_cc = true;
+    g_drill_report = panel_report();
+    int was = -1;
+    if (set_time(0, &was)) { g_time_was = was; g_go = g_flow.drill_req(); }
+    if (g_go) say("Practice (from your advice): the game's Restart is asked: %s", jgd::words(d).c_str());
+    else g_drill_cc = false;
+}
+// a ghost match asks the game's Restart so the edits play from a fair start (owner rule 3; as a level change does)
+void cc_ask_restart(const char* why)
+{
+    if (!g_flow.live() || g_flow.pending() || g_cc_req || post_match()) return;
+    int was = -1;
+    if (!set_time(jgt::kStandardTime, &was)) return;
+    g_time_was = was; g_cc_req = true; g_go = jgt::kGameRestart;
+    say("Restart the match with these changes? (%s; the game asks Yes / No)", why ? why : "edits");
+}
+jgt::Panel cc_panel()
+{
+    jgt::Panel p;
+    const jga::Result& r = advice_now();
+    for (size_t i = 0; i < r.top.size() && i < 3; i++) p.advice.push_back(r.top[i]);
+    p.waiting = r.waiting;
+    p.like = cc_likeness();
+    p.preset = g_prof.preset;
+    return p;
+}
+
+constexpr const char* kSetupDone = "# setup done";   // ghost_progress.txt (design 7.8), kept by Progress as an "other" line
+bool has_line(const char* l)
+{
+    for (std::string x : g_prog.other) { while (!x.empty() && (x.back() == '\r' || x.back() == ' ')) x.pop_back(); if (x == l) return true; }
+    return false;
+}
+const jgh::Ghost* cc_house()
+{
+    const jgh::Ghost* gh = nullptr; const jgh::Ghost* hs = nullptr; jgh::Obs a, b; int32_t vg = -1; int pv = jgh::kU; jgh::Stats st;
+    jsp_ghost_gt_now(&gh, &hs, &a, &b, &vg, &pv, &st);
+    return g_armed_path == g_prof_path ? hs : nullptr;
+}
+// "What would my ghost do here?" (design 8) with lane 5's tuned_think on lane 2's shared weights (the Policy's own numbers). nullptr:
+// the live situation (paused; the ghost in play). A situation (lane 5's Model: band 1 Close / 2 Mid / 3 Far, your state): its range and
+// your state, with the ghost in whichever state of its own it was seen in most there (the finest trusted entry, then the most samples).
+jgw::Host::PreviewOut cc_preview(const jgd::DrillSpec* sit)
+{
+    jgw::Host::PreviewOut o;
+    ensure_profile();
+    const int lv = level_now();
+    if (!sit) {
+        const jgt::Think live = think_now(nullptr);
+        const jgh::Ghost* gh = nullptr; const jgh::Ghost* hs = nullptr; jgh::Obs a, b; int32_t vg = -1; int pv = jgh::kU; jgh::Stats st;
+        if (!jsp_ghost_gt_now(&gh, &hs, &a, &b, &vg, &pv, &st) || !gh) { o.plain = o.edited = live; o.situation = "Nothing to read yet: the match has not started."; return o; }
+        const bool mine = g_armed_path == g_prof_path;
+        o.plain = jgw::tuned_think(*gh, hs, nullptr, live.f, lv);
+        o.edited = jgw::tuned_think(*gh, hs, mine && g_tune.on ? &g_tune : nullptr, live.f, lv);
+        o.situation = live.f[jgh::fD] != jgh::kU ? jgt::situation_words(live) : std::string("Nothing to read yet: the match has not started.");
+        return o;
+    }
+    if (!g_pghost_ok) { o.situation = "No ghost picked yet."; return o; }
+    static const uint8_t kD[jgd::kBands] = { 0, 1, 2, 4 };
+    std::vector<int> opp;
+    if (sit->your_state == jgd::kStateAny) opp = { jgh::kNeutral, jgh::kMove, jgh::kLight, jgh::kHeavy, jgh::kSpecial, jgh::kAir, jgh::kGuard };
+    else if (jgd::attack_cls(sit->your_state)) opp = { jgh::kLight, jgh::kHeavy, jgh::kSpecial };
+    else opp = { sit->your_state };
+    const jgh::Ghost* house = cc_house();
+    jgt::Think best; uint8_t bf[jgh::kFeats] = {};
+    for (int sv : { jgh::kNeutral, jgh::kMove, jgh::kGuard, jgh::kLight, jgh::kHeavy, jgh::kSpecial, jgh::kAir })
+        for (int ov : opp) {
+            uint8_t f[jgh::kFeats]; for (int i = 0; i < jgh::kFeats; i++) f[i] = jgh::kU;
+            f[jgh::fD] = kD[jgd::clampi(sit->band, 0, jgd::kBands - 1)]; f[jgh::fS] = (uint8_t)sv; f[jgh::fO] = (uint8_t)ov;
+            const jgt::Think t = jgw::tuned_think(g_pghost, house, nullptr, f, lv);
+            if (t.ok && (!best.ok || t.level < best.level || (t.level == best.level && t.total > best.total))) { best = t; std::memcpy(bf, f, sizeof bf); }
+        }
+    std::string w = jgd::band_name(sit->band);
+    if (sit->your_state != jgd::kStateAny) { std::string st = jgd::state_name(sit->your_state); st[0] = char(st[0] + 32); w += ", you are " + st; }
+    o.situation = w + ".";
+    if (!best.ok) { o.plain = o.edited = best; return o; }
+    o.plain = best;
+    o.edited = jgw::tuned_think(g_pghost, house, g_tune.on ? &g_tune : nullptr, bf, lv);
+    return o;
+}
+// ---- the real jgw::Host (lane 5's Workshop model asks it everything) ----
+struct HostImpl final : jgw::Host {
+    const jgh::Ghost* ghost() override { ensure_profile(); return g_pghost_ok ? &g_pghost : nullptr; }
+    bool own_ghost() override { return own_now(); }
+    bool in_match() override { return g_flow.live(); }
+    jgp::Profile& profile() override { ensure_profile(); return g_prof; }
+    void profile_changed() override { cc_profile_changed(); }
+    const jga::Result& advice() override { return advice_now(); }
+    void start_drill(const jgd::DrillSpec& d) override { cc_start_drill(d); }
+    void ask_restart(const char* why) override { cc_ask_restart(why); }
+    jgh::Likeness likeness_now() override { return cc_likeness(); }
+    PreviewOut preview(const jgd::DrillSpec* situation) override { return cc_preview(situation); }
+    int level() override { return level_now(); }
+    const jgh::Ghost* house() override { return cc_house(); }
+    const jgs::StatsFile* stats() override { read_stats(); return g_sf_newer ? nullptr : &g_sf; }
+    bool setup_done() override { read_progress(); return has_line(kSetupDone); }
+    void mark_setup_done() override { read_progress(); if (!has_line(kSetupDone)) { g_prog.other.push_back(kSetupDone); save_progress(); } }
+    std::string player_tag() override { return tag_of_player(); }
+    bool recording_on() override { read_consent(); return g_consent.on(); }
+    void set_recording(bool on) override { read_consent(); if (g_consent.on() == on) return; g_consent = jgt::Consent(on); save_record(on); g_gen++; }
+    void fight_normal() override   // the guided setup's last step: "Fight it once at Normal" (the 3-press flow's Start)
+    {
+        std::string w; if (!usable(&w) || g_flow.live() || g_flow.pending() || post_match()) return;
+        ensure_list(); if (!picked() || !picked()->ok) return;
+        g_flow.set_next(jgt::kDefaultLevel); cc_level(jgt::kDefaultLevel);
+        int was = -1;
+        if (set_time(jgt::kStandardTime, &was)) { g_time_was = was; g_go = g_flow.start(); say("guided setup: Start Ghost Match at Normal (the game's Restart is asked)"); }
+    }
+    int rebuild(jgb::Progress** pr) override { if (pr) *pr = nullptr; return -1; }        // NEXT VERSION (lane 3's C++ builder)
+    std::vector<jgp::RecInfo> recordings() override { return {}; }                       // NEXT VERSION (training data)
+};
+HostImpl g_host;
+jgw::Model& model() { static jgw::Model m(&g_host); return m; }
+int cc_nadv() { return (int)std::min<size_t>(3, advice_now().top.size()); }
+void cc_arm_tune(const jgh::Tune** t)
+{
+    ensure_profile();
+    if (g_prof_path.empty()) { *t = nullptr; return; }
+    if (g_tune_level != g_flow.next_level()) compile_tune(g_flow.next_level());
+    g_tune_pending = false; g_push_why = nullptr;
+    *t = g_tune.on ? &g_tune : nullptr;
+}
+void cc_off() { g_cc_req = false; g_drill_cc = false; g_tune_pending = false; }
+// the Model's own row of a type (the Simple page's Style row): G_STYLE forwards its keys there, so both rows share one rule (the 60 % floor)
+int model_row(int type) { jgw::Model& m = model(); m.refresh(); for (int r = 0; r < m.rows(); r++) if (m.row_type(r) == type) return r; return -1; }
+#endif  // JSP_GT_CC
 }  // namespace
 
 /* ---- jsp_game.cpp ---- */
@@ -597,6 +1019,12 @@ extern "C" void jsp_gt_tick(void)
     }
     std::string why;
     if (!usable(&why) && (g_flow.armed() || g_flow.live() || g_flow.pending())) all_off(why.c_str());
+#if JSP_GT_CC
+    push_tune_now();   // ghost edits queued by the menu or the Workshop: handed to the Policy here, on the pad-read thread (lane 2's rule)
+    const bool pend = g_flow.pending() || g_cc_req;
+#else
+    const bool pend = g_flow.pending() != 0;
+#endif
     const bool fight = jsp_tr_fight() != 0, paused = jsp_tr_paused() != 0;
     if (fight && !fight_prev) {   // a fight opened (from Stage Select or the game's Fight again)
         g_flow.fight_open();
@@ -607,18 +1035,37 @@ extern "C" void jsp_gt_tick(void)
     // comes up, which counted as a Yes; now the pause must stay away kYesMs (a No brings the pause list back: jsp_ghost_menu_opened).
     constexpr unsigned long long kYesMs = 400;
     const unsigned long long now = GetTickCount64();
-    if (!g_flow.pending() || paused) gone_at = 0; else if (!gone_at) gone_at = now;
+    if (!pend || paused) gone_at = 0; else if (!gone_at) gone_at = now;
+#if JSP_GT_CC
+    if (g_cc_req && !g_flow.pending() && gone_at && now - gone_at >= kYesMs) {   // our restart for the edits happened: a fresh match with them
+        g_cc_req = false; g_time_was = -1;
+        g_run_match = false; g_counted = false; log_reset();
+        g_commit_at = now; g_commit_req = 0; g_commit_level = g_flow.level();
+        push_tune("the match restarted with your edits"); push_tune_now();
+        jsp_ghost_gt_begin();
+        say("the match restarts with your ghost edits");
+    } else
+#endif
     if (g_flow.pending() && gone_at && now - gone_at >= kYesMs) {   // the Restart happens
         const int req = g_flow.pending(); g_prev_level = g_flow.level();
         g_flow.commit(); g_time_was = -1;
-        g_run_match = false; g_counted = false; g_log.reset();   // GT1: a restart is not a match end (no win / loss, no panel); the new fight logs afresh
+        g_run_match = false; g_counted = false; log_reset();   // GT1: a restart is not a match end (no win / loss, no panel); the new fight logs afresh
         g_commit_at = now; g_commit_req = req; g_commit_level = g_prev_level;   // review S6: confirmed by the fight reload (checked below)
         if (req == jgt::kReqStart) { if (arm_driver("Start Ghost Match")) jsp_ghost_gt_begin(); else all_off("the ghost could not be loaded"); }
-        else if (req == jgt::kReqLevel) { jsp_ghost_gt_level(g_flow.level()); jsp_ghost_gt_begin(); }
+        else if (req == jgt::kReqLevel) {
+            jsp_ghost_gt_level(g_flow.level());
+#if JSP_GT_CC
+            cc_level(g_flow.level()); if (g_tune_pending) push_tune("the match restarted"); push_tune_now();
+#endif
+            jsp_ghost_gt_begin(); }
         else if (req == jgt::kReqBack) jsp_ghost_gt_disarm("Back to Training");
         else if (req == jgt::kReqDrill) {   // GT1: "Practice this": practice rules, the ghost plays on, the fighters put at the spot
             const jgt::Drill d = jgt::drill_of(g_drill_report);
-            if (arm_driver("Practice this")) { jsp_ghost_gt_begin(); g_place_kind = d.place; g_place_at = now + 1500; say("drill: %s", d.text.c_str()); }
+            int place = d.place; std::string text = d.text;
+#if JSP_GT_CC
+            if (g_drill_cc) { place = jgd::place_kind(g_drill_spec.band); text = jgd::words(g_drill_spec); }   // the drill an Advice line asked for
+#endif
+            if (arm_driver("Practice this")) { jsp_ghost_gt_begin(); g_place_kind = place; g_place_at = now + 1500; say("drill: %s", text.c_str()); }
             else all_off("the ghost could not be loaded");
         }
         say(req == jgt::kReqBack ? "the match restarts with the practice rules" : req == jgt::kReqDrill ? "the fight restarts as a drill (practice rules)"
@@ -677,9 +1124,13 @@ extern "C" void jsp_gt_tick(void)
         g_commit_at = 0;
         say("no fight reload 8 s after the guessed Yes: the request is undone (the fight goes on as it was)");
         if (g_commit_req == jgt::kReqStart || g_commit_req == jgt::kReqDrill) all_off("no restart seen");
-        else if (g_commit_req == jgt::kReqLevel) { jsp_ghost_gt_level(g_commit_level); g_flow.set_next(g_commit_level); }
+        else if (g_commit_req == jgt::kReqLevel) { jsp_ghost_gt_level(g_commit_level); g_flow.set_next(g_commit_level);
+#if JSP_GT_CC
+            cc_level(g_commit_level);
+#endif
+        }
     }
-    if (!g_was_live && live) { g_end_state = -1; g_log.reset(); g_counted = false; }
+    if (!g_was_live && live) { g_end_state = -1; log_reset(); g_counted = false; }
     if (live && g_flow.live() && !g_counted) {
         const jgh::Ghost* a = nullptr; const jgh::Ghost* b = nullptr; int32_t vg = -1; int pv = jgh::kU; jgh::Stats st;
         if (jsp_ghost_gt_now(&a, &b, &g_end_me, &g_end_op, &vg, &pv, &st) && a) {
@@ -688,6 +1139,9 @@ extern "C" void jsp_gt_tick(void)
                 uint8_t f[jgh::kFeats]; jgh::features(*a, g_end_me, g_end_op, g_end_op, vg, pv < 0 ? jgh::kU : pv, f);
                 jgh::Action act; const bool have = jsp_ghost_gt_act(&act);
                 g_log.tick(f, have ? &act : nullptr, g_end_op.hp);
+#if JSP_GT_CC
+                stats_tick(*a, f, have ? &act : nullptr);   // lane 1's per-match counts, the same feed
+#endif
             }
         }
         if (fight_steady) g_run_match = true;
@@ -705,7 +1159,7 @@ extern "C" void jsp_gt_tick(void)
     static bool gone_after_end = false;
     if (g_counted && hud_gone) gone_after_end = true;
     if (g_counted && gone_after_end && fight_steady && g_flow.live()) {
-        gone_after_end = false; g_counted = false; g_end_state = -1; g_log.reset(); say("a new ghost match round (the game's own Restart)");
+        gone_after_end = false; g_counted = false; g_end_state = -1; log_reset(); cc_new_round(); say("a new ghost match round (the game's own Restart)");
     }
     const bool decided = g_run_match && !g_counted && (g_end_state > 0 || hud_gone || (g_was_live && !live));
     if (g_was_live && !live && !g_run_match && !g_counted) say("the ghost let go of slot 2 (a drill or practice: not counted)");
@@ -721,6 +1175,9 @@ extern "C" void jsp_gt_tick(void)
         g_last_result = w; g_last_end = es;
         if (w == 1) g_wins++; else if (w == 2) g_losses++;
         if (w && picked() && picked()->ok) { read_progress(); g_prog.add(picked()->e.alias, picked()->e.character, g_flow.level(), w); save_progress(); }
+#if JSP_GT_CC
+        count_stats(w);   // ghost_stats.txt (owner 13.R.2), then the advice is worked out again from it
+#endif
         jgh::Stats st; think_now(&st);
         char b[32]; std::snprintf(b, sizeof b, "%d - %d", g_wins, g_losses);
         say("a ghost match ended: %s (wins - losses this session %s)", w == 1 ? "the player won" : w == 2 ? "the ghost won" : "no winner seen", b);
@@ -734,6 +1191,25 @@ extern "C" void jsp_gt_tick(void)
 }
 
 /* ---- the Training menu's GHOST EXTENSION POINT (feat_training_menu.cpp) ---- */
+extern "C" int jsp_ghost_menu_kind(int row);
+#if JSP_GT_CC
+namespace { bool kind_is_locked(int id) { const std::vector<int> r = rows_now(); for (size_t i = 0; i < r.size(); i++) if (r[i] == id) return jsp_ghost_menu_kind((int)i) == jgt::kLocked; return false; } }
+// lane 5 (L.5 glue contract): the Workshop's model for the menu and its painter (nullptr: creative control is not usable now), and the
+// extra buttons a ghost row takes (1 Square, 2 Triangle, 4 Select: jgt::row_keys)
+extern "C++" jgw::Model* jsp_ghost_ws(void)
+{
+    std::string w;
+    if (!jsp_tr_active() || !usable(&w)) { if (model().active()) model().close(); return nullptr; }
+    return &model();
+}
+extern "C" int jsp_ghost_menu_keys(int row)
+{
+    const int id = id_of(row);
+    if (id != jgt::G_STYLE && !(id >= jgt::G_ADV1 && id <= jgt::G_ADV3)) return 0;
+    if (jsp_ghost_menu_kind(row) == jgt::kLocked) return 0;
+    return jgt::row_keys(cc_panel(), id);
+}
+#endif
 extern "C" int jsp_ghost_menu_gen(void) { return g_gen; }
 extern "C" int jsp_ghost_menu_match(void) { return g_flow.live() ? 1 : 0; }
 extern "C" int jsp_ghost_menu_rows(void) { read_consent(); return jsp_tr_active() ? (int)rows_now().size() : 0; }
@@ -749,6 +1225,9 @@ extern "C" const char* jsp_ghost_menu_label(int row)
         if (picked() && picked()->ok) { l = jgt::fight_label(picked()->e.alias, g_flow.next_level()); return l.c_str(); }
     }
     if (id == jgt::G_BACK && g_flow.drill()) return "End drill";
+#if JSP_GT_CC
+    if (id >= jgt::G_ADV1 && id <= jgt::G_ADV3) { g_val = jgt::adv_label(cc_panel(), id - jgt::G_ADV1); return g_val.c_str(); }
+#endif
     return jgt::row_label(id);
 }
 extern "C" int jsp_ghost_menu_kind(int row)
@@ -761,6 +1240,15 @@ extern "C" int jsp_ghost_menu_kind(int row)
     if (!usable(&w)) return jgt::kLocked;
     if (post_match() && (id == jgt::G_START || id == jgt::G_BACK || id == jgt::G_DRILL)) return jgt::kLocked;
     ensure_list();
+#if JSP_GT_CC
+    if (id == jgt::G_STYLE) return picked() && picked()->ok ? jgt::kValue : jgt::kLocked;
+    if (id == jgt::G_MYGHOST) return picked() && picked()->ok ? jgt::kAction : jgt::kLocked;
+    if (id >= jgt::G_ADV1 && id <= jgt::G_ADV3) {
+        const jgt::Panel p = cc_panel(); const int i = id - jgt::G_ADV1;
+        if (post_match() && jgt::advice_row(p, i) && p.advice[(size_t)i].act == jga::kActDrill && p.advice[(size_t)i].ghost_word.empty()) return jgt::kLocked;
+        return jgt::adv_kind(p, i);
+    }
+#endif
     switch (id) {
     case jgt::G_GHOST: return g_flow.live() ? jgt::kInfo : (g_list.size() > 1 ? jgt::kValue : jgt::kInfo);
     case jgt::G_LEVEL: return jgt::kValue;
@@ -779,6 +1267,20 @@ extern "C" const char* jsp_ghost_menu_help(int row)
     if (id == jgt::G_LOST) { g_val = jgt::lost_help(panel_report()); return g_val.c_str(); }
     if (id == jgt::G_GOTO) { g_val = jgt::goto_help(panel_report()); return g_val.c_str(); }
     if (post_match() && (id == jgt::G_DRILL || id == jgt::G_START || id == jgt::G_BACK)) return "After the Results: pick the game's Rematch first, then Practice this from the pause menu.";
+#if JSP_GT_CC
+    if (id == jgt::G_DRILL && g_flow.drill() && g_drill_cc) { g_val = jgt::tip("Drill: " + jgd::words(g_drill_spec) + " Practice rules. Start Ghost Match fights for real."); return g_val.c_str(); }
+    if ((id == jgt::G_STYLE || id == jgt::G_MYGHOST || (id >= jgt::G_ADV1 && id <= jgt::G_ADV3)) && !g_cc_note.empty()) { g_val = jgt::tip(g_cc_note); return g_val.c_str(); }
+    if (id == jgt::G_STYLE) {
+        const jgt::Panel p = cc_panel();
+        g_val = g_tune_pending && g_flow.live() ? std::string("Cross: Restart the match with these changes? (the game asks Yes / No)") : jgt::style_help(p);
+        return g_val.c_str();
+    }
+    if (id == jgt::G_MYGHOST) { g_val = jgt::myghost_help(cc_panel()); return g_val.c_str(); }
+    if (id >= jgt::G_ADV1 && id <= jgt::G_ADV3) {
+        if (post_match() && kind_is_locked(id)) return "After the Results: pick the game's Rematch first, then the drill from the pause menu.";
+        g_val = jgt::adv_help(cc_panel(), id - jgt::G_ADV1); return g_val.c_str();
+    }
+#endif
     if (id == jgt::G_DRILL) { g_val = jgt::drill_help(panel_report(), g_flow.drill()); return g_val.c_str(); }
     if (id == jgt::G_BACK && g_flow.drill()) return "Ends the drill: practice with your own settings, no ghost.";
     if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = w == "Offline only" ? "Ghost matches are offline only: an online or rollback session is on." : "Ghost matches are for 1 Player Training."; return g_val.c_str(); }
@@ -829,6 +1331,11 @@ extern "C" const char* jsp_ghost_menu_value(int row)
     case jgt::G_LOST: g_val = jgt::lost_value(panel_report()); break;
     case jgt::G_GOTO: g_val = jgt::goto_value(panel_report()); break;
     case jgt::G_DRILL: g_val = jgt::drill_value(panel_report(), g_flow.drill()); break;
+#if JSP_GT_CC
+    case jgt::G_STYLE: g_val = jgt::style_value(cc_panel()); if (g_tune_pending && g_flow.live()) g_val += "?"; break;
+    case jgt::G_MYGHOST: g_val = "Open"; break;
+    case jgt::G_ADV1: case jgt::G_ADV2: case jgt::G_ADV3: g_val = jgt::adv_value(cc_panel(), id - jgt::G_ADV1); break;
+#endif
     case jgt::G_RECORD: read_consent(); g_val = g_consent.value(); break;
     case jgt::G_ONLINE: read_consent(); g_val = jgt::online_row(g_consent) ? g_online.value() : "Off"; break;
     case jgt::G_THINK1: case jgt::G_THINK2: case jgt::G_THINK3: g_val = jgt::reply_value(t, id - jgt::G_THINK1); break;
@@ -858,7 +1365,11 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
         return;
     }
     if (id == jgt::G_DELETE) {   // GT1: Cross asks, a second Cross deletes every recording on this PC
-        if (g_del.press(dir)) { const int n = recordings(true); char b[16]; std::snprintf(b, sizeof b, "%d", n); say("Delete my recordings: %s files deleted", b); g_rec_files = -1; }
+        if (g_del.press(dir)) { const int n = recordings(true); char b[16]; std::snprintf(b, sizeof b, "%d", n); say("Delete my recordings: %s files deleted", b); g_rec_files = -1;
+#if JSP_GT_CC
+            clear_stats();   // owner 13.R.2: the per-match counts go too
+#endif
+        }
         return;
     }
     g_del.forget();
@@ -866,6 +1377,29 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
     if (post_match() && (id == jgt::G_START || id == jgt::G_LEVEL || id == jgt::G_BACK || id == jgt::G_DRILL) && dir == 2) {
         say("refused after the Results: the game's list there is not its pause (its row 3 is not Restart)"); return; }
     ensure_list();
+#if JSP_GT_CC
+    g_cc_note.clear();
+    if (id == jgt::G_STYLE) {   // the Workshop's Style row's rule (60 % floor, toasts): Left / Right a preset, Square Use suggested
+        if (!picked() || !picked()->ok) return;
+        if (dir == 2) { if (g_flow.live() && g_tune_pending) cc_ask_restart("style"); return; }   // a match: Cross asks the restart
+        const int r = model_row(jgw::R_PRESET);
+        if (r >= 0 && (dir == -1 || dir == 1 || dir == 3)) model().key(r, dir == -1 ? jgw::kLeft : dir == 1 ? jgw::kRight : jgw::kSquare);
+        if (dir == 3 && g_flow.live() && g_tune_pending) cc_ask_restart("suggested");
+        g_gen++;
+        return;
+    }
+    if (id == jgt::G_MYGHOST) { if (dir == 2 && picked() && picked()->ok) { model().open(); g_gen++; } return; }
+    if (id >= jgt::G_ADV1 && id <= jgt::G_ADV3) {   // Cross does it, Square the ghost part, Triangle its Why? card (lane 5's Model)
+        const jgw::Key k = dir == 2 ? jgw::kCross : dir == 3 ? jgw::kSquare : dir == 4 ? jgw::kTriangle : jgw::kCircle;
+        if (k == jgw::kCircle) return;
+        model().refresh();
+        model().advice_key(id - jgt::G_ADV1, k);
+        if (k == jgw::kSquare && g_flow.live() && g_tune_pending) cc_ask_restart("advice");
+        g_gen++;
+        return;
+    }
+    if (dir >= 3) return;   // Square / Triangle / Select mean nothing on gt0's rows
+#endif
     switch (id) {
     case jgt::G_GHOST:
         if (g_flow.live() || g_list.size() < 2 || dir == 2) return;
@@ -882,7 +1416,11 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
         }
         g_flow.set_next(jgt::level_step(g_flow.next_level(), dir));
         g_gen++;
-        if (!g_flow.live() && g_flow.armed()) jsp_ghost_gt_level(g_flow.next_level());
+        if (!g_flow.live() && g_flow.armed()) { jsp_ghost_gt_level(g_flow.next_level());
+#if JSP_GT_CC
+            cc_level(g_flow.next_level());
+#endif
+        }
         break;
     case jgt::G_START: {
         if (dir != 2 || !picked() || !picked()->ok) return;
@@ -898,7 +1436,10 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
     case jgt::G_BACK: {
         if (dir != 2) return;
         if (g_flow.drill()) {   // GT1: End drill: no restart (the rules are practice already); the ghost lets go, the settings come back
-            if (g_flow.end_drill()) { g_place_kind = 0; jsp_ghost_gt_disarm("End drill"); say("the drill ended: practice as before"); g_gen++;
+            if (g_flow.end_drill()) { g_place_kind = 0; jsp_ghost_gt_disarm("End drill");
+#if JSP_GT_CC
+                g_drill_cc = false;
+#endif say("the drill ended: practice as before"); g_gen++;
                 if (g_rules.active()) { state_set(g_rules.leave()); const int k = jsp_tr_redummy(); char b[16]; std::snprintf(b, sizeof b, "%d", k);
                                         say("practice settings put back (dummy pads back on their driver: %s)", b); } }   // g17: at once, not on a later tick
             return;
@@ -916,6 +1457,13 @@ extern "C" int jsp_ghost_menu_go(void) { const int r = g_go; g_go = 0; return r;
 extern "C" void jsp_ghost_menu_opened(int game_row)
 {
     g_nudge.reset();   // g7: the menu takes the pad while its windows are on, so the pad hook may not see the request end
+#if JSP_GT_CC
+    if (g_cc_req && game_row == jgt::kGameRestart) {   // our restart for the edits: No keeps them waiting for the next match
+        g_cc_req = false; if (g_time_was >= 0) set_time(g_time_was, nullptr); g_time_was = -1;
+        say("the game's Restart was declined: your edits play from the next match"); return;
+    }
+    if (g_flow.pending() == jgt::kReqDrill && game_row == jgt::kGameRestart) g_drill_cc = false;
+#endif
     if (!g_flow.pending() || game_row != jgt::kGameRestart) return;
     say("the game's Restart was declined: nothing changes");
     if (g_time_was >= 0) set_time(g_time_was, nullptr);
@@ -925,6 +1473,10 @@ extern "C" void jsp_ghost_menu_opened(int game_row)
 extern "C" void jsp_ghost_menu_closed(void)
 {
     g_consent.forget_ask(); g_online.forget_ask(); g_del.forget(); g_rec_files = -1;
+#if JSP_GT_CC
+    g_cc_note.clear();
+    if (model().active()) model().close();   // the pause closed with the Workshop open: a match asks its restart once (lane 5's close)
+#endif
     if (g_explain_shown) { g_explain_shown = false; read_progress(); if (!jgt::explainer_seen(g_prog)) { jgt::mark_explainer_seen(&g_prog); save_progress(); } }
 }
 
@@ -934,7 +1486,12 @@ extern "C" void jsp_gt_pad(uint32_t port, uint16_t* b)
 {
     jgt::BoxNudge& nudge = g_nudge;
     if (port != 0) return;
+#if JSP_GT_CC
+    g_p1_buttons = *b;   // lane 1's support-call count reads Player 1's buttons (the default layout's L1)
+    if (!g_flow.pending() && !g_cc_req) { nudge.reset(); return; }
+#else
     if (!g_flow.pending()) { nudge.reset(); return; }
+#endif
     int depth = -1, row = 0;
     const bool box = jsp_tr_pause_info(&depth, &row) && depth >= 1;
     const bool was_done = nudge.done;
@@ -962,6 +1519,13 @@ extern "C++" bool jsp_ghost_gt_panel2(jgt::Panel* p)
     p->go_to = jgt::goto_value(panel_report()); p->go_to_help = jgt::goto_help(panel_report());
     p->drill = g_flow.drill(); p->drill_spot = jgt::drill_of(panel_report());
     p->result = g_last_result; p->end_state = g_last_end;
+#if JSP_GT_CC
+    {   // creative control (lane 5's Panel fields): the advice from the player's own matches, what still waits for data, Still you, the preset
+        const jgt::Panel c = cc_panel();
+        p->advice = c.advice; p->waiting = c.waiting; p->like = c.like; p->preset = c.preset;
+        if (g_flow.drill() && g_drill_cc) p->drill_spot.text = jgd::words(g_drill_spec);
+    }
+#endif
     return p->match;
 }
 
