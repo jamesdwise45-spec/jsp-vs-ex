@@ -20,6 +20,7 @@
 #define JSP_TRAIN_SKIN_H
 
 #include "jsp_pick_skin.h"
+#include "jsp_label_face.h"
 
 #include <algorithm>
 #include <cmath>
@@ -162,6 +163,11 @@ struct Set {
     const jpart::Art* art = nullptr;
     Extra extra;
     std::map<std::string, std::string> words;
+    // STYLE A (lane menu-a): the Main Menu's screen parts and the cut-out faces. Optional: without the frame the menu keeps the two-window
+    // look above; without a face a row is written in SpFt (never blank).
+    const jpart::MenuA* menu = nullptr;
+    const jlface::Faces* faces = nullptr;
+    bool style_a() const { return menu && menu->frame_ok() && faces && usable(); }
     bool usable() const
     {
         return art && art->panel_ok() && art->cursor.ok() && art->cursorline.ok() && art->rule.ok() && art->band.ok() && art->guide_ok() && art->pad_ok() &&
@@ -253,6 +259,10 @@ struct View {
     std::string rtitle; std::vector<Row> rows; int sel = 0, scroll = 0;
     std::string about;                                          // a category with no rows (one of the game's): its line
     std::string help;                                           // the help line of the selected row (focus 1)
+    int comic = 0;                                              // STYLE A: the comic strips' colour (0 red: Training, 5 purple: Ghost)
+    std::string gold;                                           // STYLE A: the screen title in the gold face ("" = the game's "Pause Menu" plate)
+    std::string tags;                                           // STYLE A: the ghost's style tags (GT1), right of the panel header
+    std::string key_back() const { return std::to_string(comic) + "|" + gold; }
     std::vector<jpskin::Guide> guide;
     std::string key_left() const
     {
@@ -262,7 +272,7 @@ struct View {
     }
     std::string key_right() const
     {
-        std::string k = rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
+        std::string k = tags + "|" + rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
         for (const Row& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) + (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "");
         return k;
     }
@@ -285,6 +295,28 @@ struct Resume {
     // the focus window to show with: the kept one within the keep time, else the left window
     int show(unsigned long long now) { const int f = now < until ? focus : 0; until = 0; return f; }
 };
+
+// FIX (gt0 run g15): after a match's Results the game shows its after-match list (its row 3 is View Replay, not Restart) on the same pause
+// object as its pause list, so the skin drew its PAUSE labels over it. The same test as gt0's post_match (a counted end and no fight HUD):
+// a round decided (the result word, jsp_fight_end_state > 0) marks it, a round running again (the fight HUD up, no result) clears it; the
+// list is the after-match one while marked and no fight HUD is up. Then the list is the game's own (no windows, the pad is the game's).
+struct AfterMatch {
+    bool decided = false;
+    // end: jsp_fight_end_state (-1 unknown, 0 running, 1-3 decided); fight: the fight HUD is up (jsp_tr_fight)
+    void tick(int end, bool fight) { if (end > 0) decided = true; else if (end == 0 && fight) decided = false; }
+    bool list(bool fight) const { return decided && !fight; }
+};
+
+// Is this HUD draw (box x0, y0, x1, y1 in -1..1, y up) part of the game's pause panel under the menu? 1: wholly inside the panel's place
+// (720p x 432..848, y 192..528); 2 (wide): a thin draw (under 72 px high; the in-game log: the strip is two 64 px draws reaching y 551, under 1000 px wide) whose centre is inside it (its quad reaches
+// out: the dark strip at y ~490 of the art review); 0: drawn.
+inline int pause_hide(const float* box, bool wide)
+{
+    if (box[0] >= -0.36f && box[2] <= 0.36f && box[1] >= -0.52f && box[3] <= 0.52f) return 1;
+    if (!wide) return 0;
+    const float cx = (box[0] + box[2]) * 0.5f, cy = (box[1] + box[3]) * 0.5f, hh = box[3] - box[1], ww = box[2] - box[0];
+    return cx >= -0.36f && cx <= 0.36f && cy >= -0.52f && cy <= 0.52f && hh < 72.0f / 360.0f && ww < 1000.0f / 640.0f ? 2 : 0;
+}
 
 // ---- layout (1280 x 720 layout space; the overlay stretches it) -----------------------------------------------------------------------------
 constexpr int kLX = 130, kLW = 360, kRX = 502, kRW = 648, kWY = 92, kWH = 520;
@@ -447,7 +479,212 @@ inline Pic paint_guide(const Set& S, const View& v)
     Canvas c; c.make(int(w), 39);
     std::vector<jpskin::TextOp> none;   // never filled: the font is there (usable())
     P.guide(&c, 0, 0, 0, 0, v.guide, 1.0f, &none);
-    return finish(c, int((kLX + kRX + kRW) * 0.5f - w * 0.5f), kGuideY);
+    return finish(c, int((kLX + kRX + kRW) * 0.5f - w * 0.5f), S.style_a() ? 662 : kGuideY);
+}
+
+// ---- STYLE A (lane menu-a; the owner 2026-11-29 picked "Style A": the Battle Modes look) --------------------------------------------------
+// The pause becomes a J-Stars menu screen over the frozen fight, built like the Main Menu / Battle Modes page, from the game's own parts:
+//   comic strips top and bottom (red for Training, purple for Ghost), the dark diagonal title slab top left with the game's "Pause Menu"
+//   plate (or a gold title), the categories as the Main Menu's cascading list in the chrome face (each row a little further right), the
+//   selected one on the gold sweep with the flame and the selected (black) look, the pause panel on the right with its corner deco and a
+//   chrome header, a full-width help bar with thin gold lines, and the guide strip at the foot. Row words and values stay SpFt (as the game).
+// Pictures (each painted only when what it shows changes, then blitted): the back (strips + slab + title), the list, the panel, the help bar
+// and the guide strip.
+constexpr int kAListX = 70, kAListY = 172, kAPitch = 44, kAStep = 9, kAGameGap = 14;   // the cascade
+constexpr int kAPX = 600, kAPY = 160, kAPW = 610, kAPH = 390;                        // the right panel
+constexpr int kARowY = 78, kARowPitch = 46, kARows = 6;                               // its rows (panel coordinates)
+constexpr int kAHelpY = 560, kAHelpH = 72, kAGuideY = 662;
+constexpr float kAOffCap = 23, kAOnCap = 27, kAHeadCap = 26, kATitleCap = 40;
+inline int right_rows(const Set& S) { return S.style_a() ? kARows : kRightRows; }
+// a value that ends in a share ("Dash in 46%", "12%"): the share, else -1
+inline int share_pct(const std::string& v)
+{
+    if (v.size() < 2 || v.back() != '%') return -1;
+    size_t i = v.size() - 1; int n = 0, k = 1, d = 0;
+    while (i > 0 && v[i - 1] >= '0' && v[i - 1] <= '9' && d < 3) { n += (v[i - 1] - '0') * k; k *= 10; i--; d++; }
+    return d ? std::min(n, 100) : -1;
+}
+
+// a line in a cut-out face at (x, base line) with capital height `cap`, fitted into maxw; SpFt when the face is not there (never blank)
+inline void face_say(Canvas& c, const Set& S, const jlface::Face* f, float x, float base, const std::string& s, float cap, float maxw, float al, bool dark)
+{
+    // set lines are kept (a cursor move re-composites, it does not set the words again): keyed by face, text, size and width
+    static thread_local std::map<std::string, jlface::Label> memo;
+    jlface::Label L;
+    if (f) {
+        const std::string k = std::to_string(reinterpret_cast<uintptr_t>(f)) + "|" + std::to_string(int(cap * 4)) + "|" + std::to_string(int(maxw)) + "|" + s;
+        const auto it = memo.find(k);
+        if (it != memo.end()) L = it->second;
+        else { L = jlface::render_fit(*f, s, cap, maxw); if (memo.size() > 96) memo.clear(); memo[k] = L; }
+    }
+    if (L.ok()) { c.image(L.img, x - L.left, base - L.base, float(L.img.w), float(L.img.h), al); return; }
+    const jpart::Font& F = S.art->font; const jpskin::Painter P(S.art, nullptr);
+    float sc = F.cap > 0 ? cap / float(F.cap) : 1.0f;
+    if (P.tw(s, sc) > maxw && maxw > 0) sc *= maxw / P.tw(s, sc);
+    const uint8_t v = dark ? 20 : 255;
+    c.text(F, x, base, s, sc, v, v, v, al);
+}
+// SpFt with the game's soft dark drop (the help bar's text)
+inline void say_shadow(Canvas& c, const jpart::Art& a, float x, float base, const std::string& s, float sc)
+{
+    for (int dy = 1; dy <= 3; dy++) c.text(a.font, x + 1, base + float(dy), s, sc, 0, 0, 0, 0.35f);
+    c.text(a.font, x, base, s, sc, 255, 255, 255, 1.0f);
+}
+// The back: comic strips, the title slab and the title. Three pictures (top strip with slab and title, bottom strip).
+inline std::vector<Pic> paint_back_a(const Set& S, const View& v)
+{
+    const jpart::MenuA& m = *S.menu; const jpart::Art& a = *S.art;
+    const int ci = std::clamp(v.comic, 0, 6);
+    const jpart::Image& up = m.comic_up[ci].ok() ? m.comic_up[ci] : m.comic_up[0];
+    const jpart::Image& dn = m.comic_dn[ci].ok() ? m.comic_dn[ci] : m.comic_dn[0];
+    std::vector<Pic> out;
+    {   // top: y 0..150 (strip at -6, slab at 52)
+        Canvas c; c.make(1280, 150);
+        c.image(up, 0, -6, 1280, float(up.h), 1.0f);
+        c.image(m.title_bar, -40, 52, 760, 92, 1.0f);
+        if (!v.gold.empty() && S.faces) face_say(c, S, &S.faces->gold, 70, 112, v.gold, kATitleCap, 560, 1.0f, false);
+        else if (a.title_plate.ok()) c.image(a.title_plate, 70, 66, a.title_plate.w * (56.0f / a.title_plate.h), 56, 1.0f);
+        else face_say(c, S, &S.faces->gold, 70, 112, "Pause Menu", kATitleCap, 560, 1.0f, false);
+        out.push_back(finish(c, 0, 0));
+    }
+    {   Canvas c; c.make(1280, 58); c.image(dn, 0, 0, 1280, float(dn.h), 1.0f); out.push_back(finish(c, 0, 720 - 58)); }   // its foot below the screen is cut
+    return out;
+}
+// the list's row tops (screen y) and pitch: the Main Menu's 44 px, closer when the list is long
+inline float a_pitch(const View& v) { const int n = std::max<int>(1, int(v.cats.size())); return std::min(float(kAPitch), (kAHelpY - 16.0f - kAListY - kAGameGap) / n); }
+inline float a_row_y(const View& v, int i)
+{
+    bool gap = false; for (int k = 0; k <= i && k < int(v.cat_game.size()); k++) gap = gap || v.cat_game[size_t(k)];
+    return kAListY + i * a_pitch(v) + (gap ? kAGameGap : 0);
+}
+// The list: the categories as the Main Menu's cascade. One picture, x 0..640, y 150..560.
+inline Pic paint_list_a(const Set& S, const View& v)
+{
+    const jpart::MenuA& m = *S.menu;
+    const int X0 = 0, Y0 = 150;
+    Canvas c; c.make(640, kAHelpY - Y0);
+    const float al = v.focus != 0 ? 0.55f : 1.0f;
+    for (int i = 0; i < int(v.cats.size()); i++) {
+        const float y = a_row_y(v, i) - Y0, x = float(kAListX + i * kAStep - X0);
+        const float maxw = 600.0f - x;
+        if (i == v.cat) {
+            c.image(m.sweep, x - 40, y - 2, 560, 44, v.focus != 0 ? 0.6f : 1.0f);
+            if (m.fire.ok()) c.image(m.fire, x - 70, y - 16, 120, 72, al, jpskin::GLOW);
+            face_say(c, S, &S.faces->on, x + 18, y + 33, v.cats[size_t(i)], kAOnCap, maxw, 1.0f, true);
+        } else face_say(c, S, &S.faces->off, x + 18, y + 33, v.cats[size_t(i)], kAOffCap, maxw, al, false);
+    }
+    return finish(c, X0, Y0);
+}
+// The right panel: the pause panel, its corner deco, a chrome header, the rows (bands, cursor sweep, SpFt words and values, arrows, stars).
+inline Pic paint_panel_a(const Set& S, const View& v)
+{
+    const jpart::Art& a = *S.art; const jpart::MenuA& m = *S.menu; const Extra& e = S.extra; const jpskin::Painter P(S.art, nullptr);
+    const bool dim = v.focus != 1;
+    const float W = kAPW, H = kAPH;
+    // the part that does not move with the cursor (panel, deco, header, tags, rule, the row bands) is kept and copied (review M2: a cursor
+    // move re-composites only the rows)
+    const int nb = v.rows.empty() ? 0 : std::min(kARows, int(v.rows.size()) - v.scroll);
+    static thread_local std::string bkey; static thread_local Canvas base;
+    const std::string key = std::to_string(reinterpret_cast<uintptr_t>(&S)) + "|" + std::to_string(reinterpret_cast<uintptr_t>(S.faces)) + "|" + (dim ? "d" : "f") + "|" +
+                            std::to_string(nb);
+    if (key != bkey) {
+        base.make(kAPW, kAPH);
+        panel(base, a, 0, 0, W, H, 48, dim ? 0.7f : 1.0f);
+        if (m.deco.ok()) base.image(m.deco, W - 70, 4, 64, 64, 0.8f);
+        base.image(a.rule, 22, 58, W - 44, 8, dim ? 0.6f : 1.0f);
+        for (int k = 0; k < nb; k++) band(base, a, 18, float(kARowY + k * kARowPitch), W - 36, kBandH, dim ? 0.5f : 1.0f);
+        bkey = key;
+    }
+    Canvas c = base;
+    const float tw_ = v.tags.empty() ? 0.0f : std::min(260.0f, P.tw(v.tags, 0.62f));
+    face_say(c, S, &S.faces->off, 30, 48, v.rtitle, kAHeadCap, W - 120 - (tw_ > 0 ? tw_ + 20 : 0), dim ? 0.75f : 1.0f, false);
+    if (tw_ > 0) say(c, a, W - 84 - tw_, 46, P.fit(v.tags, 260.0f, 0.62f), 0.62f, jpskin::AMBER, dim);   // GT1 style tags
+    if (v.rows.empty()) {
+        int k = 0;
+        for (const std::string& l : wrap(P, v.about, W - 80.0f, 0.78f, 3)) say_c(c, a, P, W * 0.5f, 150.0f + 32.0f * k++, l, 0.78f, jpskin::WHITE, dim);
+        const std::string cw = S.word("BUT_000", "Confirm");
+        const float gw = 30, tw = P.tw(cw, 0.78f), x0 = W * 0.5f - (gw + 8 + tw) * 0.5f, by = 150.0f + 32.0f * k + 40.0f;
+        c.image(a.pad[jpart::PG_CROSS], x0, by - 24, gw, gw, dim ? 0.55f : 1.0f);
+        say(c, a, x0 + gw + 8, by, cw, 0.78f, jpskin::GREY, dim);
+        return finish(c, kAPX, kAPY);
+    }
+    const bool yaz = m.yaz.ok();
+    const float vcx = W - 150.0f;
+    const int n = int(v.rows.size());
+    for (int k = 0; k < kARows && v.scroll + k < n; k++) {
+        const int i = v.scroll + k; const Row& r = v.rows[size_t(i)];
+        const float y = float(kARowY + k * kARowPitch);
+        const bool on = !dim && i == v.sel;
+        if (on) cursor(c, a, 18, y, W - 36, kBandH, 1.0f);
+        say(c, a, 40, y + 29, P.fit(r.label, vcx - 120.0f - 40.0f, kRowSc), kRowSc, on ? jpskin::WHITE : jpskin::GREY, dim);
+        float vw = 0;
+        if (r.kind == K_STARS) { vw = e.star_row.w * (30.0f / e.star_row.h); stars(c, e, vcx, y + kBandH * 0.5f, 30, r.stars, dim ? 0.55f : 1.0f); }
+        else if (r.kind == K_ACTION) {
+            if (on && !r.dim_value) {
+                const std::string cw = r.value.empty() ? S.word("BUT_000", "Confirm") : r.value;
+                const float gw = 28, tw = P.tw(cw, kRowSc), x0 = vcx - (gw + 6 + tw) * 0.5f;
+                c.image(a.pad[jpart::PG_CROSS], x0, y + 6, gw, gw, 1.0f);
+                say(c, a, x0 + gw + 6, y + 29, cw, kRowSc, jpskin::WHITE, false);
+            } else if (r.dim_value || !r.value.empty()) say_c(c, a, P, vcx, y + 29, r.value, kRowSc, on ? jpskin::GREY : jpskin::DIM, dim);
+            continue;
+        } else {
+            const std::string val = P.fit(r.value, 230.0f, kRowSc);
+            vw = P.tw(val, kRowSc);
+            const int pc = share_pct(r.value);
+            float base = y + 29;
+            if (pc >= 0 && m.grade0.ok() && m.grade1.ok()) {   // a share ("Dash in 46%", "This Match" shares): Options' volume bar under the words
+                const float bx = vcx - 115, bw = 230, by = y + 27, bh = 11;
+                c.image(m.grade0, bx, by, bw, bh, dim ? 0.55f : 1.0f);
+                const float f = std::clamp(pc / 100.0f, 0.0f, 1.0f);
+                if (f > 0) c.image(m.grade1, 0, 0, m.grade1.w * f, float(m.grade1.h), bx, by, bw * f, bh, dim ? 0.55f : 1.0f);
+                base = y + 23;
+            }
+            say_c(c, a, P, vcx, base, val, pc >= 0 ? 0.76f : kRowSc, r.locked ? jpskin::DIM : (on ? jpskin::WHITE : jpskin::GREY), dim);
+            if (r.locked && m.locked.ok()) c.image(m.locked, vcx - vw * 0.5f - 34, y + 4, 29, 32, dim ? 0.55f : 1.0f);
+        }
+        if (on && !r.locked && !r.noarrows) {   // Options' value arrows either side
+            const float half = std::max(vw * 0.5f, 60.0f), gap = 12;
+            if (yaz) {
+                const float ah = 28, aw = m.yaz.w * (ah / m.yaz.h);
+                c.image(mirror_x(m.yaz), vcx - half - gap - aw, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
+                c.image(m.yaz, vcx + half + gap, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
+            } else {
+                const float ah = 21, aw = e.arrow_r.w * (ah / e.arrow_r.h);
+                c.image(e.arrow_l, vcx - half - gap - aw, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
+                c.image(e.arrow_r, vcx + half + gap, y + (kBandH - ah) * 0.5f, aw, ah, 1.0f);
+            }
+        }
+    }
+    const float ax = W - 44.0f, aw = 21, ah = e.arrow_up.h * (aw / e.arrow_up.w);
+    if (v.scroll > 0) c.image(e.arrow_up, ax, kARowY - ah - 2, aw, ah, dim ? 0.5f : 1.0f);
+    if (v.scroll + kARows < n) c.image(e.arrow_dn, ax, kARowY + kARows * kARowPitch - 4.0f, aw, ah, dim ? 0.5f : 1.0f);
+    return finish(c, kAPX, kAPY);
+}
+// The help bar across the screen (the Battle Modes help bar: main_pl_000 between two thin gold lines) with the help line in SpFt.
+inline Pic paint_help_a(const Set& S, const std::string& help)
+{
+    const jpart::Art& a = *S.art; const jpart::MenuA& m = *S.menu; const jpskin::Painter P(S.art, nullptr);
+    static thread_local std::string bkey; static thread_local Canvas base;   // the bar itself is kept; only the words change
+    const std::string key = std::to_string(reinterpret_cast<uintptr_t>(&m));
+    if (key != bkey) {
+        base.make(1280, kAHelpH + 16);
+        base.image(m.help_pl, 0, 8, 1280, kAHelpH, 0.95f);
+        base.image(m.gold_line, 0, 2, 1280, 10, 0.9f); base.image(m.gold_line, 0, kAHelpH + 4, 1280, 10, 0.9f);
+        bkey = key;
+    }
+    Canvas c = base;
+    if (help.find('\n') != std::string::npos) {   // GT1's one-card explainer: up to three lines
+        std::vector<std::string> ls; std::string cur;
+        for (char ch : help) { if (ch == '\n') { ls.push_back(cur); cur.clear(); } else cur += ch; }
+        ls.push_back(cur);
+        for (size_t k = 0; k < ls.size() && k < 3; k++) say_shadow(c, a, 120, 8 + 22.0f + 20.0f * k, P.fit(ls[k], 1100.0f, 0.6f), 0.6f);
+    } else if (!help.empty()) {
+        const float x = 120, w = 1280 - x - 60;
+        if (P.tw(help, 0.86f) <= w) say_shadow(c, a, x, 8 + 46, help, 0.86f);
+        else { int k = 0; const std::vector<std::string> ls = wrap(P, help, w, 0.72f, 2);
+               for (const std::string& l : ls) say_shadow(c, a, x, 8 + (ls.size() > 1 ? 32.0f : 46.0f) + 28.0f * k++, l, 0.72f); }
+    }
+    return finish(c, 0, kAHelpY - 8);
 }
 
 // ---- the in-fight pieces of Training (they share the one overlay layer with the menu; 1280 x 720 layout space) ---------------------------
@@ -605,6 +842,20 @@ inline std::vector<uint8_t> styled_rgba(const jpart::Font& f, const std::string&
         o[0] = uint8_t(std::clamp(R, 0.0f, 255.0f) + 0.5f); o[1] = uint8_t(std::clamp(G, 0.0f, 255.0f) + 0.5f); o[2] = uint8_t(std::clamp(B, 0.0f, 255.0f) + 0.5f);
         o[3] = uint8_t(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
     }
+    return out;
+}
+// STYLE A: the same pictures set in the game's own cut-out faces (LIGHT chrome, DARK chrome selected, TITLE gold); empty when the face is
+// not there or for MARK (the caller then uses styled_rgba).
+inline std::vector<uint8_t> face_rgba(const jlface::Faces& F, const std::string& text, int st)
+{
+    if (st == MARK) return {};
+    const jlface::Face& f = st == TITLE ? F.gold : st == DARK ? F.on : F.off;
+    const StyleSpec S = style_spec(st);
+    const jlface::Label L = jlface::render_fit(f, ascii_fold(text), S.cap, S.W - S.left - 12.0f);
+    if (!L.ok()) return {};
+    Canvas c; c.make(S.W, S.H);
+    c.image(L.img, S.left - L.left, S.base - L.base, float(L.img.w), float(L.img.h), 1.0f);
+    std::vector<uint8_t> out; c.straight(out);
     return out;
 }
 // A row label: light (not selected) or dark (selected).
