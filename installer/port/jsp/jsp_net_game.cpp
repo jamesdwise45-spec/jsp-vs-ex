@@ -3676,7 +3676,7 @@ enum class PkDrive { Off, Prompt, ToRoom, Room, Start, Manual };
 struct PkUi {
     PkDrive drive = PkDrive::Off;
     int sel = 0, prow = 0, page = 0;   // prompt row; picker row; native-page step (JSP_PICK_NATIVE_PAGE)
-    bool leave_ask = false, joined = false, start_failed = false, start_told = false;   // start_told: JSP_MENU_AUTO off, the host was told to start
+    bool leave_ask = false, joined = false, start_failed = false;
     bool room_seen = false;                    // the room page was reached in this round's drive (for the notice-box Cross when it goes by hand)
     uint64_t since = 0, press_t = 0, room_since = 0, page_t = 0, page_back = 0, start_t = 0;
     jspd::BoxCross box;                        // FIX (mapping run U4): the room page reached, then hidden (a notice box over it): since when, Crosses sent, loading seen
@@ -3758,7 +3758,7 @@ void pick_frame()
             const bool pg_open = f.postgame().on() && f.postgame().outcome() == jspg::PENDING;
             if (pg_open && u.drive != PkDrive::Prompt) { pk_drive(PkDrive::Prompt); u.sel = 0; u.leave_ask = false; }
             if (act == jspf::Act::Rematch || act == jspf::Act::CharSelect) {
-                pk_drive(PkDrive::ToRoom); u.room_since = 0; u.room_seen = false; u.page = 0; u.joined = false; u.start_failed = false; u.start_told = false; u.prow = 0;
+                pk_drive(PkDrive::ToRoom); u.room_since = 0; u.room_seen = false; u.page = 0; u.joined = false; u.start_failed = false; u.prow = 0;
                 pk_lists(u);
                 const jspk::Pick m = f.round().mine();
                 u.fi = pk_index(u.fighters, m.fighter); u.si = pk_index(u.supports, m.support); u.team = jspk::choice_of(m);   // the room's teams: Flow resets it every round
@@ -3952,16 +3952,12 @@ void pick_frame()
         pk_drive(PkDrive::Off); g_pk_capture = 0; capture = false;
     }
     if (!open && u.drive != PkDrive::Off) pk_drive(PkDrive::Off);
-    if (act == jspf::Act::Rematch || act == jspf::Act::CharSelect) {
-        u.notice = skip ? outcome_text : outcome_text + ": press Cross to go back to the room"; u.notice_until = now + (skip ? 3000 : 8000);   // JSP_MENU_AUTO off: by hand
-    }
+    if (act == jspf::Act::Rematch || act == jspf::Act::CharSelect) { u.notice = outcome_text; u.notice_until = now + 3000; }
     // presses
     if (u.drive == PkDrive::ToRoom && skip && !room_now && now - u.press_t >= 700) { pk_press(kBtnCross, now, 120); u.press_t = now; }
     if (u.drive == PkDrive::ToRoom && now - u.since > 45000) {   // TODO-MAPPING (U4): no room page seen: the player goes on by hand
         pk_drive(PkDrive::Manual); u.notice = "Press Cross to go back to the room"; u.notice_until = now + 15000;
     }
-    // JSP_MENU_AUTO off: the host's start is by hand; once every PC is in the room with the picks agreed, the host is told (the start block lets it through)
-    if (!host_start && u.drive == PkDrive::Room && host && start_ok && !u.start_failed && !u.start_told) { u.start_told = true; u.notice = "Everyone is ready: press Cross to start the fight"; u.notice_until = now + 10000; }
     if (u.drive == PkDrive::Room && host && start_ok && host_start && !u.start_failed) { pk_drive(PkDrive::Start); u.start_t = now; }
     if (jspd::join_ready(join_ready, u.drive == PkDrive::Room && !u.ps.active(), host, picking, room_now, &u.joined, now, u.press_t)) { pk_press(kBtnCross, now, 150); u.press_t = now; }   // TODO-MAPPING (U7)
     if (u.drive == PkDrive::Start) {
@@ -3997,6 +3993,10 @@ void pick_frame()
     // "Fight again" (its end-of-fight menu), "Select character", "Battle Character" / "Support Character" (the room), "Leave the room?" (its
     // own confirm). Buttons are the game's glyphs in its guide strip, not words.
     using jpskin::Guide; using jpskin::Line;
+    // JSP_MENU_AUTO off: the host's start is by hand; once every PC is in the room with the picks agreed (the start block lets its Cross through) the room
+    // band (or the locked Character Select window) says so, for as long as it holds
+    const char* const kReadyByHand = jma::kReadyByHand;
+    const bool host_ready_by_hand = jma::host_ready_by_hand(host_start, host, start_ok, u.drive == PkDrive::Room, u.ps.active());
     if (u.drive == PkDrive::Prompt) {
         if (u.leave_ask && !v.locked && v.outcome == jspg::PENDING) {
             pn.kind = jpskin::DIALOG; pn.title = "Leave the match?"; pn.rows = { { pk_word("BUT_017", "Leave"), "" } }; pn.sel = 0;
@@ -4043,8 +4043,9 @@ void pick_frame()
         pn.kind = jpskin::MENU; pn.title = "Character Select"; pn.room = true;   // the same window, settled: same place and width
         pn.lines.push_back(Line{ round_status, jpskin::WHITE });
         for (const std::string& l : who) pn.lines.push_back(Line{ l, jpskin::GREY });
-    } else if (u.drive == PkDrive::ToRoom) pn.band = (rematch ? pk_word("PAU_011", "Fight again") : pk_word("PAU_009", "Re-select character(s)")) + ": back to the room...";
-    else if (u.drive == PkDrive::Room) { pn.band = native_page == 1 && host && picking && u.page != 9 ? "Choose on the Battle settings page, then come back to the room" : round_status; pn.room = true; }
+        if (host_ready_by_hand) pn.lines.push_back(Line{ kReadyByHand, jpskin::AMBER });   // JSP_MENU_AUTO off: in the window, never under it
+    } else if (u.drive == PkDrive::ToRoom) pn.band = (rematch ? pk_word("PAU_011", "Fight again") : pk_word("PAU_009", "Re-select character(s)")) + jma::to_room_tail(skip);
+    else if (u.drive == PkDrive::Room) { pn.band = native_page == 1 && host && picking && u.page != 9 ? "Choose on the Battle settings page, then come back to the room" : host_ready_by_hand ? kReadyByHand : round_status; pn.room = true; }
     else if (u.drive == PkDrive::Start) { pn.band = "Starting the next fight..."; pn.room = true; }   // room bands: top left, under the room's header
     if (now < u.notice_until && (pn.band.empty() || u.drive == PkDrive::Off || u.drive == PkDrive::Manual)) pn.band = u.notice;
     const std::string key = pn.key();

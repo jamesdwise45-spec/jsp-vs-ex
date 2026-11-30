@@ -43,4 +43,15 @@ inline Presses presses(bool auto_on, int skip, int host_start, int join_ready)
     return p;
 }
 
+// What the players read when they press themselves (review M1 / M2: shown in the drive's own band, so no other band hides it):
+//   to the room: the ToRoom band's tail after "Fight again" / "Re-select character(s)";
+//   the host's start: once every PC is in the room with the picks agreed (the start block lets the host's Cross through), on the room band or
+//   in the locked Character Select window, for as long as it holds (never while the Battle settings page step runs).
+inline const char* to_room_tail(int skip) { return skip ? ": back to the room..." : ": press Cross to go back to the room"; }
+inline constexpr const char* kReadyByHand = "Everyone is ready: press Cross to start the fight";
+inline bool host_ready_by_hand(int host_start, bool host, bool start_ok, bool in_room, bool page_step)
+{
+    return !host_start && host && start_ok && in_room && !page_step;
+}
+
 }  // namespace jma

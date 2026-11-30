@@ -22,6 +22,13 @@ int main()
     // on: test15's presses, tuned by the per-press keys as before (defaults 1, 1, 2)
     { const jma::Presses p = jma::presses(true, 1, 1, 2); CHECK(p.skip == 1 && p.host_start == 1 && p.join_ready == 2 && p.box); }
     { const jma::Presses p = jma::presses(true, 0, 1, 0); CHECK(p.skip == 0 && p.host_start == 1 && p.join_ready == 0 && p.box); }
+    // review M1 / M2: the texts the players read when they press themselves, in the drive's own band
+    CHECK(std::strcmp(jma::to_room_tail(1), ": back to the room...") == 0 && std::strcmp(jma::to_room_tail(0), ": press Cross to go back to the room") == 0);
+    CHECK(jma::host_ready_by_hand(0, true, true, true, false));
+    CHECK(!jma::host_ready_by_hand(1, true, true, true, false) && !jma::host_ready_by_hand(0, false, true, true, false) && !jma::host_ready_by_hand(0, true, false, true, false)
+          && !jma::host_ready_by_hand(0, true, true, false, false) && !jma::host_ready_by_hand(0, true, true, true, true));
+    { const jma::Presses p = jma::presses(false, 1, 1, 2); CHECK(std::strcmp(jma::to_room_tail(p.skip), ": press Cross to go back to the room") == 0 && jma::host_ready_by_hand(p.host_start, true, true, true, false)); }
+    { const jma::Presses p = jma::presses(true, 1, 1, 2); CHECK(std::strcmp(jma::to_room_tail(p.skip), ": back to the room...") == 0 && !jma::host_ready_by_hand(p.host_start, true, true, true, false)); }
     // local only: no peer reads it, it is never a synchronized field
     CHECK(jpsm::is_local_only("JSP_MENU_AUTO"));
     if (fails) { std::printf("menu_auto_test: %d failure(s)\n", fails); return 1; }
