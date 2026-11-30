@@ -525,7 +525,7 @@ namespace JStarsLauncher
         // The one place for its address: the release tag is set by the integration lane for each release. The release step must
         // attach the pack to that release, or the "Download..." link opens a release page without it.
         const string HdPackRepo = "jamesdwise45-spec/jsp-vs-ex";
-        const string HdPackTag = "test-0.7.1-test16";
+        const string HdPackTag = "test-0.7.1-test17";
         static string HdPackPage() { return "https://github.com/" + HdPackRepo + "/releases/tag/" + HdPackTag; }
         CheckBox menuBox;   // MENU_PAGES for the game: the two-page Main Menu (and 3v3 with it), on by default; only the off choice is written
         CheckBox viewerBox; // MODEL_PREVIEW for the game: the 3D model on 1 Player Character Select, off by default
