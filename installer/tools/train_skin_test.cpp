@@ -1265,7 +1265,7 @@ static void checks(const Set& S)
     CHECK(same(f3, f3b));
     CHECK(!same(f3, card_with_meter(S, sp, w, ws_ease_value(0, 0.86f, 10, 10))));
     // the fallback: without the game's card art (Player Info card, frame, mask, label bar, digits, gauge) the card still draws
-    Set bare = S; bare.extra.ws = WsArt();
+    Set bare = S; bare.extra.ws = WsArt(); bare.extra.ws5d.clear();
     const Pic fb = paint_ws_card(bare, w);
     CHECK(fb.w == kWsCardW && ink(fb) > fb.w * fb.h / 2);
     // a frame's window: a closed ring gives its inside; an empty picture gives none
@@ -1302,7 +1302,14 @@ static void shots(const Set& S, const std::string& d, const std::string& tag)
     std::vector<Pic> mt;
     for (int f = 0; f <= 10; f += 2) mt.push_back(card_with_meter(S, sp, v, ws_ease_value(0, float(v.still), f, 10)));
     ws5b::strip(dir, tag + "_card_meter_anim", mt, 420, 420);
-    Set bare = S; bare.extra.ws = WsArt();
+    {   // the finished setup flips the card (scale X 1 -> 0 -> 1), the meter riding with it
+        WsView nv = v; nv.tags = "Zoner, Combos long"; nv.still = 0.91;
+        const Pic c1 = card_with_meter(S, sp, v, float(v.still)), c2 = card_with_meter(S, sp, nv, float(nv.still));
+        std::vector<Pic> fr;
+        for (int f = 0; f <= 10; f += 2) { bool back = false; const float k = ws_flip_scale(f, 10, &back); fr.push_back(scale_pic_x(back ? c2 : c1, k)); }
+        ws5b::strip(dir, tag + "_card_flip", fr, 420, 420);
+    }
+    Set bare = S; bare.extra.ws = WsArt(); bare.extra.ws5d.clear();
     const WsSprites sb = ws_sprites(bare);
     ws5b::strip(dir, tag + "_card_fallback", { card_with_meter(bare, sb, v, 0.86f) }, 420, 420);
     { ws5b::Frame F; ws5b::compose(F, S, ws5b::simple_view(4), sp, 1, -1, 0.86f, 1); ws5b::shot(dir, tag + "_screen", F); }

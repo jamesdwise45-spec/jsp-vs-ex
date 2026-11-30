@@ -124,6 +124,7 @@ struct Extra {
     std::map<int, Image> portrait;   // character id -> _rgb8_256_chara_ico_NNN (optional)
     Image chip_frame;                // _rgb8_chip_waku_006 (optional)
     WsArt ws;                        // GHOST WORKSHOP (lane 5b): frames, gauges, digits (load_ws_art)
+    std::map<std::string, Image> ws5d;   // GHOST WORKSHOP (lane 5d): the ghost card's extra art by texture name (optional; load_extra's 5d loads)
     bool keys_ok() const { return btn_select.ok() && btn_triangle.ok() && btn_square.ok() && btn_r1.ok(); }
     bool stars_ok() const { return star_on.ok() && star_row.ok() && slot.size() == 5; }
     bool arrows_ok() const { return arrow_r.ok() && arrow_l.ok() && arrow_up.ok() && arrow_dn.ok(); }
@@ -207,6 +208,19 @@ inline Extra load_extra(jmods::Io& io, std::vector<std::string>& log)
         if (!e.btn_l1.ok()) log.push_back("shougou (L1 glyph): not found");
     }
     load_ws_art(io, e.ws, log);   // GHOST WORKSHOP (lane 5b)
+    {   // GHOST WORKSHOP, lane 5d loads: the online search results' page bar, page digits and '/', and its gold tab light (the ghost card's page
+        // tabs); optional (missing: the card's page tabs keep the plainer look)
+        Bytes om, ov, im, iv, ss, ssv;
+        if (jpart::cpk_get(io, p, "progress/online/battle/progress_scene_online_battle_US_m.pak", om) &&
+            jpart::cpk_get(io, p, "progress/online/battle/progress_scene_online_battle_US_v.pak", ov) && jpart::stpk_get(om, "online_kensaku_kekka_US_m.pak", im) &&
+            jpart::stpk_get(ov, "online_kensaku_kekka_US_v.pak", iv) && jpart::stpk_get(im, "online_kensaku_kekka_US.srd", ss) &&
+            jpart::stpk_get(iv, "online_kensaku_kekka_US.srdv", ssv)) {
+            std::vector<std::string> names = { "page_pl_000", "tab_light_000", "tab_000", "page_kugiri_000" };
+            for (int i = 0; i < 10; i++) { char n[16]; std::snprintf(n, sizeof n, "page_%03d", i); names.push_back(n); }
+            for (const std::string& n : names) { Image im5 = srd_image16(ss, ssv, n + ".png"); if (im5.ok()) e.ws5d[n] = std::move(im5); }
+        }
+        if (e.ws5d.empty()) log.push_back("online_kensaku_kekka_US (page tabs): not found");
+    }
     return e;
 }
 // The game's strings the menu shows, beyond the ones jsp_pick_art.h reads (V_Pause and I_Button, US). Same message tables as load_art.
@@ -1262,7 +1276,7 @@ inline Ws5dWords ws5d_card_words(const WsView& v)
     if (!v.tags.empty()) w.style = ws5d_lower(v.tags);   // only the model's own tags (read from the recorded fights); none -> no Style line
     w.level = v.level_word.empty() ? std::string("Normal") : v.level_word;
     w.label = "ORIGINAL PLAY";
-    w.floor = "min " + std::to_string(int(std::lround(kWsFloor * 100))) + "%";
+    w.floor = "min " + std::to_string(int(std::lround(kWsFloor * 100))) + "%";   // as the panel's kWsFloorWords
     return w;
 }
 // "Key value" in lettered SpFt: the key small and grey, the value white, cut with "..." to the width left
@@ -1309,16 +1323,69 @@ inline Image ws5d_masked(const Image& pic, const Image& mask, int w, int h, floa
     }
     return o;
 }
+// a lane 5d piece by texture name (empty when the disc did not give it)
+inline const Image& ws5d_art(const Extra& e, const char* n) { static const Image none; const auto it = e.ws5d.find(n); return it == e.ws5d.end() ? none : it->second; }
+// The Workshop's pages as the online search results' page bar (page_pl_000): L1 at its left, R1 at its right (the keys that turn the page),
+// the page names between them (the open one in the gold face with the gold tab light at its left, the others in chrome, dimmed) and the
+// page count "1/2" in the results' page digits. The pages list in use (v.focus 0): full strength; else the window not in use (55 %).
+// Fallbacks per piece: the pause band for the bar, the game's gold line for the tab light, lettered SpFt for the count, words for the keys.
+inline void ws5d_pages(Canvas& c, const Set& S, const WsView& v, float x, float y, float w, float h)
+{
+    const int n = std::min<int>(int(v.cats.size()), kWsPagesMax);
+    if (n <= 0) return;
+    const Extra& e = S.extra; const jpart::MenuA& m = *S.menu;
+    const float al = v.focus == 0 ? 1.0f : kWsDimAlpha + 0.15f;
+    const Image& bar = ws5d_art(e, "page_pl_000");
+    if (bar.ok()) {   // the bar's gold rims kept, its middle deepened (the pause panel's centre over it) so gold words read on it
+        c.image(bar, 0, 0, float(bar.w), float(bar.h), x, y, w, h, 1.0f);
+        const Image& pc = S.art->pl[4];
+        if (pc.ok()) c.image(pc, 0, 0, float(pc.w), float(pc.h), x + 4, y + h * 0.22f, w - 8, h * 0.56f, 0.7f, jpskin::OVER, 0.4f, 0.4f, 0.4f);
+    }
+    else band(c, *S.art, x, y + 4, w, h - 8, 1.0f);
+    // L1 / R1
+    const float gs = 30, gy = y + (h - gs) * 0.5f;
+    auto key = [&](const Image& g, float gx, const char* word) {
+        if (g.ok()) c.image(g, 0, 0, float(g.w), float(g.h), gx, gy, gs * g.w / float(g.h), gs, al);
+        else ws_text_oc(c, S, gx + gs * 0.5f, y + h * 0.5f + 7, word, 0.56f, kWsInkGrey, al, 1.4f);
+    };
+    key(e.btn_l1, x + 8, "L1");
+    const float rw = e.btn_r1.ok() ? gs * e.btn_r1.w / float(e.btn_r1.h) : gs;
+    key(e.btn_r1, x + w - 8 - rw, "R1");
+    // the page count, right of the names: "1/2"
+    const std::string cnt = std::to_string(std::clamp(v.cat, 0, n - 1) + 1) + "/" + std::to_string(n);
+    Image dig[11]; bool dok = true;
+    for (int i = 0; i < 10; i++) { char nm[16]; std::snprintf(nm, sizeof nm, "page_%03d", i); dig[i] = ws5d_art(e, nm); dok = dok && dig[i].ok(); }
+    dig[10] = ws5d_art(e, "page_kugiri_000"); dok = dok && dig[10].ok();
+    const float right = x + w - 16 - rw, base = y + h * 0.5f + 9;
+    const float cw = ws_number(nullptr, S, dig, dok, cnt, right, base, 17, kWsInkWhite, true);
+    ws_number(&c, S, dig, dok, cnt, right, base - 1, 17, kWsInkWhite, true, al);
+    // the names, evenly between L1 and the count
+    const float nx0 = x + 8 + gs + 6, nx1 = right - cw - 6, cell = (nx1 - nx0) / float(n);
+    const Image& tl = ws5d_art(e, "tab_light_000");
+    for (int i = 0; i < n; i++) {
+        const bool on = i == v.cat;
+        const std::string& s = v.cats[size_t(i)];
+        const float cap = on ? 21.0f : 18.0f, maxw = cell - 14, cx = nx0 + cell * (float(i) + 0.5f);
+        const std::string t = ws_face_fit(S, s, cap * 0.7f, maxw);   // cut only past what the face can shrink to (70 %)
+        const float sc = S.art->font.cap > 0 ? cap / float(S.art->font.cap) : 1.0f;
+        const float tw = std::min(maxw, jlface::advance(on ? S.faces->gold : S.faces->off, t, cap) > 0 ? jlface::advance(on ? S.faces->gold : S.faces->off, t, cap) : ws_tw(S, t, sc)), tx = cx - tw * 0.5f, tb = y + h * 0.5f + 10.0f;
+        if (on) {
+            if (tl.ok()) c.image(tl, 0, 0, float(tl.w), float(tl.h) * 0.6f, tx - 14, y + 9, 7, h - 18, al);
+            else if (m.gold_line.ok()) c.image(m.gold_line, 0, 0, float(m.gold_line.w), float(m.gold_line.h), tx, y + h - 9, tw, 3, al);
+            face_say(c, S, &S.faces->gold, tx, tb, t, cap, maxw, al, false);
+        } else face_say(c, S, &S.faces->off, tx, tb, t, cap, maxw, al * 0.7f, false);
+    }
+}
 // card layout (card coordinates)
 constexpr int kWs5dTabX = 22, kWs5dTabBase = 21;          // the Player Info card's black tab: whose ghost
 constexpr int kWs5dNameX = 24, kWs5dNameBase = 50;        // the name on its gold band
-constexpr int kWs5dLabelY = 228;                          // ORIGINAL PLAY's label bar (pl_ar_long_000) top
+constexpr int kWs5dLabelY = 228, kWs5dPagesY = 330;                          // ORIGINAL PLAY's label bar (pl_ar_long_000) top
 constexpr int kWs5dPortX = 14, kWs5dPortY = 76, kWs5dPortW = 146, kWs5dPortH = 98;   // the portrait frame, centred in the card's body
 constexpr int kWs5dColX = 168, kWs5dColW = kWsCardW - kWs5dColX - 18;                   // Style and Level beside it
 inline Pic paint_ws_card(const Set& S, const WsView& v)
 {
     if (!ws_ok(S)) return Pic();
-    const jpart::Art& a = *S.art; const jpart::MenuA& m = *S.menu; const Extra& e = S.extra; const WsArt& A = e.ws;
+    const jpart::Art& a = *S.art; const Extra& e = S.extra; const WsArt& A = e.ws;
     const Ws5dWords W = ws5d_card_words(v);
     Canvas c; c.make(kWsCardW, kWsCardH);
     panel(c, a, 0, 0, kWsCardW, kWsCardH, 48, 1.0f);
@@ -1373,16 +1440,7 @@ inline Pic paint_ws_card(const Set& S, const WsView& v)
     ws_text_o(c, S, kWsMeterX, kWs5dLabelY + 22.0f, W.label, 0.64f, kWsInkWhite, 1.0f, 1.6f);
     ws_number(&c, S, A.time, A.time_ok(), ws_pct(v.still), kWsMeterX + kWsMeterW, kWsMeterY - 6.0f, 36, kWsInkGold, true, 1.0f, '.');
     ws_text_oc(c, S, kWsMeterX + float(kWsMeterW * kWsFloor), kWsMeterY + kWsMeterH + 15.0f, W.floor, 0.5f, kWsInkGrey, 1.0f, 1.4f);
-    // the Workshop's pages: the Main Menu's cascade, small; the selected one on the gold sweep with the flame and the chrome ON letters
-    const float al = v.focus != 0 ? kWsDimAlpha : 1.0f;
-    for (int i = 0; i < int(v.cats.size()) && i < kWsPagesMax; i++) {
-        const float y = float(kWsPagesY + i * kWsPagesPitch), x = 30.0f + i * kAStep, maxw = kWsCardW - 40 - x;
-        if (i == v.cat) {
-            c.image(m.sweep, x - 30, y - 2, kWsCardW - x + 10, 36, v.focus != 0 ? 0.6f : 1.0f);
-            if (m.fire.ok()) c.image(m.fire, x - 60, y - 14, 100, 60, al, jpskin::GLOW);
-            face_say(c, S, &S.faces->on, x + 16, y + 27, ws_face_fit(S, v.cats[size_t(i)], 22, maxw), 22, maxw, 1.0f, true);
-        } else face_say(c, S, &S.faces->off, x + 16, y + 27, ws_face_fit(S, v.cats[size_t(i)], 20, maxw), 20, maxw, al, false);
-    }
+    ws5d_pages(c, S, v, 12, float(kWs5dPagesY), kWsCardW - 24.0f, 50);
     return finish(c, kWsCardX, kWsCardY);
 }
 // ---- the right panel: rows (words, values, arrows), the "Your ghost here" block's words ---------------------------------------------------
