@@ -469,7 +469,8 @@ int main(int argc, char** argv)
         CHECK(rebuild_change_words(0.02).rfind("It hardly changed: 2%", 0) == 0 && rebuild_change_words(0.12).rfind("It changed a little: 12%", 0) == 0);
         CHECK(rebuild_change_words(0.3).rfind("It changed a fair bit", 0) == 0 && rebuild_change_words(0.7).rfind("It changed a lot: 70%", 0) == 0);
         CHECK(rebuild_change_words(-1).find("no old one") != std::string::npos);
-        CHECK(rebuild_since_words(25, 31) == "Since the last build: +6 matches." && rebuild_since_words(31, 30) == "Since the last build: -1 match.");
+        CHECK(rebuild_since_words(25, 31) == "6 more matches than the last build." && rebuild_since_words(31, 30) == "1 fewer match than the last build."
+              && rebuild_since_words(30, 31) == "1 more match than the last build." && rebuild_since_words(37, 31) == "6 fewer matches than the last build.");
         CHECK(rebuild_since_words(0, 31).empty() && rebuild_since_words(31, 31).find("same number") != std::string::npos);
         CHECK(rebuild_cover_words(0.93, 0.04) == "It answers 93% of situations itself. The CPU fills in 4%." && rebuild_cover_words(0, 0).empty());
         CHECK(rebuild_fail_words("") == "Your ghost could not be rebuilt." && rebuild_fail_words("no recordings of this character") == "Not rebuilt: no recordings of this character.");

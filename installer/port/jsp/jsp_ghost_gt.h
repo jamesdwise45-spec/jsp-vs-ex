@@ -1042,13 +1042,14 @@ inline std::string rebuild_change_words(double changed)
     if (changed < 0.45) return "It changed a fair bit: " + p + " of its choices are new.";
     return "It changed a lot: " + p + " of its choices are new.";
 }
-// "Since the last build: +6 matches." ("" when the old ghost's count is not known)
+// "6 more matches than the last build." / "1 fewer match than the last build." ("" when the old ghost's count is not known)
 inline std::string rebuild_since_words(uint32_t before, uint32_t after)
 {
     if (!before) return "";
     const int d = int(after) - int(before);
     if (!d) return "The same number of matches as the last build.";
-    return "Since the last build: " + std::string(d > 0 ? "+" : "-") + count_word(std::abs(d), "match", "matches") + ".";
+    const int n = d > 0 ? d : -d;
+    return std::to_string(n) + (d > 0 ? " more " : " fewer ") + (n == 1 ? "match" : "matches") + " than the last build.";
 }
 // design 2.4's eval line (coverage / cpu_fill 0..1; both 0 = the builder gave none: no line)
 inline std::string rebuild_cover_words(double coverage, double cpu_fill)

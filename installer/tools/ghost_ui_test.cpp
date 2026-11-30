@@ -566,7 +566,7 @@ int main(int argc, char** argv)
             const Model::Card& c = m.card();
             CHECK(m.screen() == kScrWhy && c.kind == 4 && c.title == "Your ghost is rebuilt" && card_ok(m) && c.act1 == "OK");
             CHECK(c.lines.size() == 5 && c.lines[0] == "Learned from 31 of your matches, 12 of them online." && c.lines[1].rfind("It changed a little: 12%", 0) == 0);
-            CHECK(c.lines[2] == "Since the last build: +6 matches." && c.lines[3] == "It answers 93% of situations itself. The CPU fills in 4%.");
+            CHECK(c.lines[2] == "6 more matches than the last build." && c.lines[3] == "It answers 93% of situations itself. The CPU fills in 4%.");
             CHECK(m.toast_text().rfind("Your ghost is rebuilt from 31 matches. Original play ", 0) == 0 && m.toast_text().find("Still you") == std::string::npos
                   && m.toast_text().find('%') != std::string::npos);   // the meter word is Original play (owner 2026-11-30)
             m.close(); CHECK(!m.is_open());
