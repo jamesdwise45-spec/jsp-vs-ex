@@ -1113,7 +1113,8 @@ static void test_lane5c()
     using namespace jptskin;
     // the scrub (owner 2026-11-30: no win / loss data)
     CHECK(ws5c_no_record("Guard up close in your 4 wins") == "Guard up close in your stronger matches");
-    CHECK(ws5c_no_record("3 losses to Goku.") == "your tougher matches to Goku.");
+    CHECK(ws5c_no_record("3 losses to Goku.") == "Your tougher matches to Goku.");
+    CHECK(ws5c_no_record("70% in the matches you won") == "70% in your stronger matches" && ws5c_no_record("In matches you lost (36 of 120)") == "In tougher matches (36 of 120)");
     CHECK(ws5c_no_record("You won 4 of 9 and lost 5.") == "You won and lost.");
     CHECK(ws5c_no_record("Record: 3W-2L vs Goku") == "vs Goku");
     CHECK(ws5c_no_record("A 3-2 record here") == "A here");
@@ -1137,6 +1138,14 @@ static void test_lane5c()
     CHECK(has(sink, "0 of 0") && has(sink, ws_count_word("41 of 340", 0.5f)) && has(sink, "41 of 340"));   // the samples count up with the share
     CHECK(has(sink, "Practice: close guard drill") && has(sink, "Ghost: Defence +2") && has(sink, "Close"));
     for (const std::string& s : sink) CHECK(!has_record(s));
+    // owner 2026-11-30 "i dont want the win vs loss data on the ghost showing": no won / lost / win / loss word on the Why? card, even when
+    // the model hands over "the matches you won / lost" (the old wording of jga's non-best sides)
+    { WsView wl = cv; wl.card.label_a = "the matches you lost"; wl.card.label_b = "matches you won"; wl.card.lines = { "In matches you lost (36 of 120). In matches you won: 70%." };
+      std::vector<std::string> sk; ws5c_sink() = &sk; (void)paint_ws_dialog(S, wl, 1.0f); (void)paint_ws_dialog(S, cv, 0.4f); ws5c_sink() = nullptr;
+      for (const std::string& s : sk) { std::string l = ws5c_lower(s); for (char& ch : l) if (!std::isalpha((unsigned char)ch)) ch = ' ';
+          l = " " + l + " "; bool bad = false;
+          for (const char* wd : { " won ", " lost ", " win ", " wins ", " loss ", " losses " }) bad = bad || l.find(wd) != std::string::npos;
+          CHECK(!bad); if (bad) std::printf("  win / loss word shown: %s\n", s.c_str()); } }
     // a card carrying win / loss counts (a model that forgot no_record): none reaches the screen
     { WsView bad = cv; bad.card.lines = { "In your 4 wins you guard more; in your 3 losses less.", "Record: 4W-3L." }; bad.card.from = "(your 7 ghost matches, 4-3)";
       bad.card.label_b = "your 4 wins"; std::vector<std::string> sk; ws5c_sink() = &sk; (void)paint_ws_dialog(S, bad, 1.0f); ws5c_sink() = nullptr;
@@ -1225,7 +1234,7 @@ static void shots(const jptskin::Set& S, const std::string& d, const char* tag)
                       "Your ghost's name and icon", "Training data: pick your matches, rebuild in game", "Your own drills: pick the spot, the goal, save them", "Wake-up and punish choices" };
     one("coming_next", nx, 1.0f, "What the next version adds. Cross: OK");
     for (int st = 1; st <= 4; st++) { one("setup" + std::to_string(st) + "_c0", setup_view(st), 0.0f, ""); one("setup" + std::to_string(st), setup_view(st), 1.0f, ""); }
-    for (int kd = 2; kd <= 4; kd++) one("rebuild_kind" + std::to_string(kd), kind_view(kd), 1.0f, kd == 3 ? "Rebuilding. Circle: cancel (your ghost stays as it was)." : "");
+    for (int kd = 2; kd <= 4; kd++) one("rebuild_kind" + std::to_string(kd), kind_view(kd), 1.0f, kd == 3 ? "Rebuilding your ghost from your picked matches." : "");
     one("rebuild_kind3_stopping", kind_view(3, true), 1.0f, "");
     std::vector<Pic> hs; for (size_t i = 0; i < sizeof(kTips) / sizeof(kTips[0]); i++) { Pic p = paint_ws_help(S, kTips[i]); p.y = int(i) * 84; hs.push_back(p); }
     std::vector<const Pic*> hp2; for (const Pic& p : hs) hp2.push_back(&p);
