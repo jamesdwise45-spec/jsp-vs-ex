@@ -117,6 +117,8 @@ windows | installer/tools/fiber_stale_test.sh {toolkit} {scratch}
 windows | installer/tools/sys_net_test.sh {toolkit} {scratch}
 # toolkit patch 7936 on Winsock: the same test_np_nat.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/np_nat_test.sh {toolkit} {scratch}
+windows | installer/tools/present_pass_test.py {toolkit} {scratch}
+exclude | installer/tools/present_pass_test.c | compiled and run by present_pass_test.py
 exclude | installer/tools/matching2_context_test.c | compiled and run by matching2_context_test.py
 exclude | installer/tools/matching2_stale_test.c | optional baseline fixture compiled and run by matching2_context_test.py only with --baseline-sdk; not run by regular CI
 exclude | installer/tools/online_settings_test.cpp | compiled and run by online_settings_test.sh
