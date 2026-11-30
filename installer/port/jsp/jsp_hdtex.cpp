@@ -9,6 +9,9 @@
 // Status: one "[hdtex] ..." line in play_stderr.txt and game\run\hdtex_status.txt (line 1 = the line `jsp-launcher.exe
 // --hdtex-status` prints, then state=, pack=, textures=, title=).
 #ifdef _WIN32
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include "jsp_hdpak.h"
 
 extern "C" {
