@@ -464,8 +464,8 @@ int main(int argc, char** argv)
             f.pr.total = 6; f.pr.done = 3; m.poll();
             CHECK(m.gen() != g0 && m.card().lines[0] == "Reading 3 of 6 matches" && std::fabs(m.rebuild_fill() - 0.3) < 1e-9 && std::fabs(m.card().pa - 0.3) < 1e-9);
             const int g1 = m.gen(); m.poll(); CHECK(m.gen() == g1);   // nothing moved: no repaint
-            f.pr.step = 1; m.poll(); CHECK(m.card().lines[0] == "Counting your choices" && m.rebuild_fill() >= 0.6);
-            f.pr.step = 2; m.poll(); CHECK(m.card().lines[0] == "Checking your ghost");
+            f.pr.step = 1; m.poll(); CHECK(m.card().lines[0] == "Counting what you do in each spot" && m.rebuild_fill() >= 0.6);
+            f.pr.step = 2; m.poll(); CHECK(m.card().lines[0] == "Checking the new ghost plays like you");
             for (Key k : { kCross, kSquare, kTriangle, kStart, kUp, kDown, kL1, kR1, kLeft, kRight, kSelect }) m.press(k);
             m.close(); CHECK(m.screen() == kScrProgress && m.is_open() && !f.pr.cancel.load());   // nothing but Circle leaves it
             m.press(kCircle); CHECK(f.pr.cancel.load() && m.card().lines[0] == "Stopping..." && m.screen() == kScrProgress);

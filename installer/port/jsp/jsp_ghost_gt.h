@@ -987,8 +987,8 @@ inline std::string rebuild_step_words(int step, int done, int total, bool stoppi
     if (stopping && step >= 0 && step < 3) return "Stopping...";
     switch (step) {
     case 0: return total > 0 ? "Reading " + std::to_string(std::clamp(done, 0, total)) + " of " + count_word(total, "match", "matches") : std::string("Reading your matches");
-    case 1: return "Counting your choices";
-    case 2: return "Checking your ghost";
+    case 1: return "Counting what you do in each spot";
+    case 2: return "Checking the new ghost plays like you";
     case 3: return "Done";
     default: return "Stopped";
     }

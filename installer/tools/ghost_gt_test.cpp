@@ -437,8 +437,8 @@ int main(int argc, char** argv)
         CHECK(rebuild_help(12, 0, false, "Goku", true).find("online") == std::string::npos);
         CHECK(rebuild_help(2, 1, false, "Goku", false) == rebuild_need_words(2, "Goku", false) && rebuild_help(30, 0, true, "", true).find("between matches") != std::string::npos);
         CHECK(rebuild_step_words(0, 12, 31, false) == "Reading 12 of 31 matches" && rebuild_step_words(0, 0, 0, false) == "Reading your matches");
-        CHECK(rebuild_step_words(0, 40, 1, false) == "Reading 1 of 1 match" && rebuild_step_words(1, 0, 0, false) == "Counting your choices");
-        CHECK(rebuild_step_words(2, 0, 0, false) == "Checking your ghost" && rebuild_step_words(3, 0, 0, true) == "Done" && rebuild_step_words(-1, 0, 0, false) == "Stopped");
+        CHECK(rebuild_step_words(0, 40, 1, false) == "Reading 1 of 1 match" && rebuild_step_words(1, 0, 0, false) == "Counting what you do in each spot");
+        CHECK(rebuild_step_words(2, 0, 0, false) == "Checking the new ghost plays like you" && rebuild_step_words(3, 0, 0, true) == "Done" && rebuild_step_words(-1, 0, 0, false) == "Stopped");
         CHECK(rebuild_step_words(0, 3, 9, true) == "Stopping..." && rebuild_step_words(2, 3, 9, true) == "Stopping...");
         double last = -1; bool mono = true;   // the bar never goes back while the steps go forward
         for (int st = 0; st <= 3; st++) for (int d = 0; d <= 10; d++) { const double v = rebuild_fill(st, d, 10); if (v + 1e-12 < last || v < 0 || v > 1) mono = false; last = v; }
