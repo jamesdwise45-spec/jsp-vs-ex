@@ -194,6 +194,11 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 7999 | anchor | end of the hdtex range 7990-7999: its rows go above this line |  |  |  | - |
 | 8001 | fix | a filtered downsample to the window instead of the DXGI stretch, and a swap chain that follows the window (DOWNSAMPLE). | rsx_d3d12_backend.c | waitable_sc_n, init_d3d12, rsx_d3d12_backend_init, rsx_d3d12_backend_shutdown | DOWNSAMPLE | J-Stars |
 | 8002 | fix | Patch 8002 (after 8001): FXK_LOG=1, a diagnostic that lists the fixed-resolution sampling constants of the effect passes. | rsx_d3d12_backend.c | __attribute__ | FXK_LOG | J-Stars |
+| 8003 | fix | Patch 8003 (after 8001, 8002): GRADE, a colour grade in the present pass (the whole picture, after everything the game drew). | rsx_d3d12_backend.c | ds_init, ds_present, rsx_d3d12_backend_init | GRADE | J-Stars |
+| 8004 | fix | Patch 8004 (after 8003): BLOOM, a soft glow added in the present pass (off by default). | rsx_d3d12_backend.c | ds_init, ds_present, ds_shutdown, rsx_d3d12_backend_init | BLOOM, BLOOM_STRENGTH, BLOOM_THRESHOLD | J-Stars |
+| 8005 | fix | Patch 8005 (after 8004): LIGHT, lighting / exposure shaping in the present pass (off by default). | rsx_d3d12_backend.c | ds_init, ds_present, rsx_d3d12_backend_init | LIGHT, LIGHT_SHADOWS, LIGHT_SHOULDER | J-Stars |
+| 8006 | fix | Patch 8006 (after 8005): FXK_LOG reports what a texel-step fix needs (diagnostic, off by default). | rsx_d3d12_backend.c | fxk_log |  | J-Stars |
+| 8007 | fix | Patch 8007 (after 8006): HDR10 output in the present pass (off by default). | rsx_d3d12_backend.c | ds_init, ds_resize, ds_present, init_d3d12, rsx_d3d12_backend_init | HDR, HDR_PAPER_WHITE, HDR_PEAK | J-Stars |
 | 8009 | anchor | end of the gfx-renderer range 8001-8009: its rows go above this line |  |  |  | - |
 | 8011 | fix | Patch 8011 (after 8002): CEL_LOG=1, a diagnostic that finds the toon passes (the outline hulls and the two-tone lighting programs). | rsx_d3d12_backend.c | vp_get_vs, vp_get_vs_lookup, vp_record_cb | CEL_LOG | J-Stars |
 | 8012 | fix | Patch 8012 (after 8011): CEL_SMOOTH=<w>, a smooth two-tone terminator (presentation only, off by default). | rsx_d3d12_backend.c | vp_shadow_pack, vp_fp_compile_blob | CEL_SMOOTH | J-Stars |

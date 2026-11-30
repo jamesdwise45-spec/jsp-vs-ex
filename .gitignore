@@ -176,6 +176,7 @@ __pycache__/
 /installer/tools/*
 !/installer/tools/*.py
 !/installer/tools/fake_tool.c
+!/installer/tools/present_pass_test.c
 !/installer/music/
 /installer/music/*
 !/installer/music/*.js
