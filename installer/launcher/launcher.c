@@ -272,6 +272,45 @@ static void mods_env(const char *here, char *line, size_t n)
     snprintf(line, n, "mods: %d listed (%s)", count, show);
 }
 
+/* ENHANCEMENT (HD textures P3): `jsp-launcher.exe --hdtex-status [--disc <folder>]` prints one line about the disc-locked HD texture
+ * pack in <install folder>\hdtex\ and exits (0 = on, else the reader's state number): "HD textures: on (pack 1.0.0, 2x, N textures,
+ * disc BLUS31519)", "not installed", "off (...)" (HD_TEXTURES=0 in the settings file that wins), "disc not matched (...)", "region
+ * missing (...)", "pack damaged (...)", "pack not readable (...)". The settings window (launcher/JStarsLauncher.cs) shows that line
+ * under its "HD textures" box. The check is the game's own (installer/port/jsp/jsp_hdpak.h: the disc's files keyed through CNG). */
+#include "../port/jsp/jsp_hdpak.h"
+static int flag_value(const char *cmd, const char *flag, char *out, size_t n)
+{
+    const char *p = strstr(cmd, flag), *e;
+    if (!p) return 0;
+    p += strlen(flag);
+    while (*p == ' ' || *p == '=') p++;
+    if (*p == '"') { p++; e = strchr(p, '"'); if (!e) e = p + strlen(p); }
+    else { e = p; while (*e && *e != ' ') e++; }
+    snprintf(out, n, "%.*s", (int)(e - p), p);
+    return out[0] != 0;
+}
+static int hdtex_status(const char *here, const char *cmd)
+{
+    char disc[MAX_PATH * 2] = "", dir[MAX_PATH * 2], v[16] = "", line[400];
+    jhp_pack pk;
+    int st;
+    DWORD w;
+    HANDLE o;
+    memset(&pk, 0, sizeof pk);
+    if (!flag_value(cmd, "--disc", disc, sizeof disc)) GetEnvironmentVariableA("PS3_VFS_ROOT", disc, sizeof disc);
+    snprintf(dir, sizeof dir, "%s\\hdtex", here);
+    if (GetEnvironmentVariableA("HD_TEXTURES", v, sizeof v) && v[0] == '0') st = JHP_OFF;
+    else { st = jhp_open(&pk, dir, disc, NULL); jhp_close(&pk); }
+    jhp_status_line(&pk, st, line, sizeof line - 2);
+    strcat(line, "\r\n");
+    o = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!o || o == INVALID_HANDLE_VALUE || GetFileType(o) == FILE_TYPE_UNKNOWN) {
+        o = AttachConsole(ATTACH_PARENT_PROCESS) ? CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL) : NULL;
+    }
+    if (o && o != INVALID_HANDLE_VALUE) WriteFile(o, line, (DWORD)strlen(line), &w, NULL);
+    return st;
+}
+
 static void fail(const char *msg)
 {
     MessageBoxA(NULL, msg, "J-Stars Victory VS-EX: Fan Revival", MB_OK | MB_ICONWARNING);
@@ -300,6 +339,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
     load_env(path, exe, sizeof exe, elf, sizeof elf);
     load_settings(here, cmd, exe, sizeof exe, elf, sizeof elf, why, sizeof why);
     mods_env(here, mods, sizeof mods);
+    if (strstr(cmd, "--hdtex-status")) return hdtex_status(here, cmd);   /* HD textures P3: print the pack status, start nothing */
 
     /* The disc folder: gone (a mounted image under another drive letter, a moved folder) means the game would run on without
      * data and flood its log. Check it here and say where the path is kept. */

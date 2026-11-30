@@ -1,0 +1,397 @@
+Patch 7996: the disc-locked HD texture pack (HD textures P3): a pack provider for the 7995 loader, two loader threads and a RAM cache.
+
+The port (installer/port/jsp/jsp_hdtex.cpp) sets g_hdtex_provider before the first texture when HD_TEXTURES is not 0 and
+<install>\hdtex\ holds a pack. The replacements then come from the pack instead of a folder (TEX_HD_DIR, when set, still wins and the
+pack is not opened). The first loader thread waits for the port's disc check (provider wait_open), lists the pack's keys, starts a
+second loader, and both read and decrypt keys through the provider (load: the .dds bytes); the render thread draws the original
+until a key is ready, as in 7995. The queue wakes the loaders through a semaphore (was an event). A pack that did not open lists no
+key, and the upload path then stops hashing (hdtex_any_on is 0 unless TEX_DUMP is on). Ready images stay in a RAM cache of
+HDTEX_RAM_MB MB (default 1024, at least 64): past it, the least recently used ready images are freed on the render thread (the only
+reader of an image; its slot already holds the GPU copy) down to 7/8 of the budget, and read again from the pack when a slot needs
+them. A key whose blob fails (bad tag) or whose resource cannot be created is never offered again (its image is freed). Display
+only, as 7995: guest memory is never written, nothing waits for a load. Without a provider and without TEX_HD_DIR nothing changes.
+Code: libs/video/rsx_texpack.h only; host test libs/video/tests/test_texpack.c (`<tmp> provider` and `<tmp> deadpack` modes).
+
+diff --git a/libs/video/rsx_texpack.h b/libs/video/rsx_texpack.h
+index 40ee79d..4d0883f 100644
+--- a/libs/video/rsx_texpack.h
++++ b/libs/video/rsx_texpack.h
+@@ -19,8 +19,17 @@
+  * BC1/BC2/BC3/BC4/BC7, with the file's mips) and keeps the guest w/h/fmt as the slot's cache key. Guest memory is never
+  * written. Files are read and parsed on a loader thread; the first frames of a new texture show the original.
+  *
++ * Patch 7996 (HD textures P3): the disc-locked HD texture pack. The port (jsp_hdtex.cpp) sets g_hdtex_provider before the
++ * first texture when HD_TEXTURES is not 0 and <install>\hdtex\ holds a pack; then the replacements come from the pack instead of a
++ * folder (TEX_HD_DIR, when set, still wins). The first loader thread waits for the port's disc check (wait_open), lists the pack's
++ * keys, and a second loader thread joins it; both read and decrypt through the provider (load). A pack that did not open lists no
++ * key, and the texture path then stops hashing (hdtex_any_on). Decrypted images stay in a RAM cache of HDTEX_RAM_MB (default
++ * 1024) MB: past it, the least recently used ready images are freed on the render thread (the only reader of an image) and
++ * read again from the pack when a slot needs them. Same display-only rules as 7995: guest memory is never written, the original
++ * is drawn until a replacement is ready.
++ *
+  * Included once by rsx_d3d12_backend.c, and by libs/video/tests/test_texpack.c (host test of the key, skip rules and
+- * DDS parsing). Static functions only. The threads and the file system parts are Windows-only.
++ * DDS parsing). Static functions only, plus the one hook g_hdtex_provider. The threads and the file system parts are Windows-only.
+  */
+ #ifndef RSX_TEXPACK_H
+ #define RSX_TEXPACK_H
+@@ -325,6 +334,19 @@ typedef struct { int unit; uint32_t fp, addr, ctrl1; } hdt_ctx_t;
+ static hdt_ctx_t s_hdt_ctx;
+ static hdt_loc* s_hdt_loc;   /* HDT_LOCS entries, allocated when a switch is on */
+ 
++/* Patch 7996: the HD texture pack's reader, set by the port (jsp_hdtex.cpp) before the first texture, or 0. */
++typedef struct hdtex_provider {
++    int (*wait_open)(void);                                                        /* loader thread: blocks until the
++                                                                                      pack check ends; -> keys (0 = none) */
++    void (*entry)(int i, uint64_t* hash, uint32_t* w, uint32_t* h, uint32_t* fmt); /* key i (sorted like hdt_ent_cmp) */
++    uint8_t* (*load)(int i, size_t* n, const char** why);                          /* loader threads: key i's .dds bytes
++                                                                                      (malloc), or NULL and *why */
++    const char* name;
++} hdtex_provider;
++const hdtex_provider* g_hdtex_provider = 0;
++static int s_hdt_pack;                 /* the replacements come from g_hdtex_provider */
++static volatile LONG s_hdt_dead;       /* the pack lists no key (did not open): stop hashing */
++
+ static int hdtex_dump_on(void)
+ {
+     static int on = -1;
+@@ -334,7 +356,10 @@ static int hdtex_dump_on(void)
+ static const char* hdtex_dir(void)
+ {
+     static int rd = 0; static const char* d = NULL;
+-    if (!rd) { rd = 1; const char* e = getenv("TEX_HD_DIR"); d = (e && *e) ? e : NULL; }
++    if (!rd) {
++        rd = 1; const char* e = getenv("TEX_HD_DIR"); d = (e && *e) ? e : NULL;
++        if (!d && g_hdtex_provider) { d = "(HD texture pack)"; s_hdt_pack = 1; }   /* patch 7996 */
++    }
+     return d;
+ }
+ static int hdtex_any_on(void)
+@@ -344,7 +369,7 @@ static int hdtex_any_on(void)
+         on = (hdtex_dump_on() || hdtex_dir()) ? 1 : 0;
+         if (on && !s_hdt_loc) { s_hdt_loc = (hdt_loc*)calloc(HDT_LOCS, sizeof(hdt_loc)); }
+     }
+-    return on;
++    return on && !(s_hdt_dead && !hdtex_dump_on());   /* patch 7996: a pack that did not open costs nothing */
+ }
+ 
+ /* ---- dump writer ---- */
+@@ -546,14 +571,20 @@ static void hdtex_dump_drop(int row, int overlay)
+ 
+ /* ---- replacement folder ---- */
+ 
+-typedef struct { uint64_t hash; uint32_t w, h, fmt; volatile LONG state; hdtex_img* img; } hdt_ent;  /* state: 0 idle,
++typedef struct { uint64_t hash; uint32_t w, h, fmt; volatile LONG state; hdtex_img* img;
++                 int src; size_t bytes; uint64_t last; } hdt_ent;   /* 7996: pack key, image bytes, last use (render thread) */  /* state: 0 idle,
+                                                                        1 queued, 2 ready, 3 failed (logged once) */
+ static hdt_ent* s_hdt_ents; static int s_hdt_nents;
+ static volatile LONG s_hdt_ready;          /* the folder index is built */
+ static SRWLOCK s_hdt_llock = SRWLOCK_INIT;
+ static int s_hdt_lq[256]; static int s_hdt_lqn;
+-static HANDLE s_hdt_lev;
++static HANDLE s_hdt_lev;               /* patch 7996: a semaphore, one count per queued key */
+ static volatile LONG s_hdt_loaded, s_hdt_failed;
++static volatile LONG64 s_hdt_ram;      /* patch 7996: bytes of ready images */
++static LONG64 s_hdt_ram_max;
++static uint64_t s_hdt_tick;
++static LONG s_hdt_evicted;
++#define HDT_LOADERS 2                  /* patch 7996: loader threads for the pack (the folder keeps one) */
+ 
+ static int hdt_ent_cmp(const void* a, const void* b)
+ {
+@@ -580,14 +611,58 @@ static int hdtex_load_file(const char* path, hdtex_img* img, const char** why)
+     return 1;
+ }
+ 
++/* Patch 7996: load queued keys until the process ends (one or more threads). */
++static DWORD WINAPI hdt_load_loop(LPVOID arg)
++{
++    const char* dir = (const char*)arg;
++    for (;;) {
++        WaitForSingleObject(s_hdt_lev, INFINITE);
++        int idx = -1;
++        AcquireSRWLockExclusive(&s_hdt_llock);
++        if (s_hdt_lqn) { idx = s_hdt_lq[0]; memmove(s_hdt_lq, s_hdt_lq + 1, sizeof(int) * (size_t)(s_hdt_lqn - 1)); s_hdt_lqn--; }
++        ReleaseSRWLockExclusive(&s_hdt_llock);
++        if (idx < 0) continue;
++        hdt_ent* e = &s_hdt_ents[idx];
++        char nm[64]; hdtex_name(nm, sizeof nm, e->hash, e->w, e->h, e->fmt);
++        hdtex_img* im = (hdtex_img*)calloc(1, sizeof *im);
++        const char* why = "out of memory";
++        int ok = 0; size_t bytes = 0;
++        if (im && s_hdt_pack) {
++            size_t n = 0; uint8_t* b = g_hdtex_provider->load(e->src, &n, &why);
++            if (b && hdtex_dds_parse(b, n, im, &why)) { im->owner = b; ok = 1; bytes = n; } else free(b);
++        } else if (im) {
++            char pn[700]; snprintf(pn, sizeof pn, "%s\\%s.dds", dir, nm);
++            ok = hdtex_load_file(pn, im, &why);
++            if (ok) bytes = (size_t)(im->data - im->owner) + im->lofs[im->levels - 1] + (size_t)im->lrow[im->levels - 1] * im->lrows[im->levels - 1];
++        }
++        if (ok) {
++            e->img = im; e->bytes = bytes; InterlockedAdd64(&s_hdt_ram, (LONG64)bytes);
++            MemoryBarrier(); InterlockedExchange(&e->state, 2); InterlockedIncrement(&s_hdt_loaded);
++        } else {
++            free(im);
++            if (InterlockedIncrement(&s_hdt_failed) <= 16) fprintf(stderr, "[hdtex] %s.dds not used: %s%c", nm, why, 10);
++            InterlockedExchange(&e->state, 3);
++        }
++    }
++    return 0;
++}
++
+ static DWORD WINAPI hdt_loader_main(LPVOID arg)
+ {
+     const char* dir = (const char*)arg;
+-    /* 1. index the folder: every *.dds whose name is a key */
+-    char pat[700]; snprintf(pat, sizeof pat, "%s\\*.dds", dir);
+     int cap = 256, n = 0;
+     hdt_ent* v = (hdt_ent*)calloc((size_t)cap, sizeof *v);
+-    WIN32_FIND_DATAA fd; HANDLE fh = FindFirstFileA(pat, &fd);
++    if (s_hdt_pack) {   /* patch 7996: 1. the pack's keys, once the port's disc check has ended */
++        int k = g_hdtex_provider->wait_open();
++        if (k > cap) { hdt_ent* nv = v ? (hdt_ent*)realloc(v, sizeof *v * (size_t)k) : NULL; if (nv) { v = nv; cap = k; } else k = cap; }
++        for (int i = 0; v && i < k; i++) {
++            memset(&v[n], 0, sizeof v[n]); v[n].src = i;
++            g_hdtex_provider->entry(i, &v[n].hash, &v[n].w, &v[n].h, &v[n].fmt); v[n].fmt &= 0x9Fu; n++;
++        }
++    }
++    /* 1. index the folder: every *.dds whose name is a key */
++    char pat[700]; snprintf(pat, sizeof pat, "%s\\*.dds", dir);
++    WIN32_FIND_DATAA fd; HANDLE fh = s_hdt_pack ? INVALID_HANDLE_VALUE : FindFirstFileA(pat, &fd);
+     if (fh != INVALID_HANDLE_VALUE) {
+         do {
+             uint64_t hs; uint32_t w, h, fm;
+@@ -600,33 +675,21 @@ static DWORD WINAPI hdt_loader_main(LPVOID arg)
+     }
+     if (v && n) qsort(v, (size_t)n, sizeof *v, hdt_ent_cmp);
+     s_hdt_ents = v; s_hdt_nents = v ? n : 0;
++    if (s_hdt_pack && !s_hdt_nents) InterlockedExchange(&s_hdt_dead, 1);   /* patch 7996: the pack did not open */
+     MemoryBarrier();
+     InterlockedExchange(&s_hdt_ready, 1);
+-    fprintf(stderr, "[hdtex] TEX_HD_DIR %s: %d replacement file(s) (dev-only, display only)%c", dir, s_hdt_nents, 10);
+-    /* 2. load on request */
+-    for (;;) {
+-        WaitForSingleObject(s_hdt_lev, INFINITE);
+-        for (;;) {
+-            int idx = -1;
+-            AcquireSRWLockExclusive(&s_hdt_llock);
+-            if (s_hdt_lqn) { idx = s_hdt_lq[0]; memmove(s_hdt_lq, s_hdt_lq + 1, sizeof(int) * (size_t)(s_hdt_lqn - 1)); s_hdt_lqn--; }
+-            ReleaseSRWLockExclusive(&s_hdt_llock);
+-            if (idx < 0) break;
+-            hdt_ent* e = &s_hdt_ents[idx];
+-            char nm[64]; hdtex_name(nm, sizeof nm, e->hash, e->w, e->h, e->fmt);
+-            char pn[700]; snprintf(pn, sizeof pn, "%s\\%s.dds", dir, nm);
+-            hdtex_img* im = (hdtex_img*)calloc(1, sizeof *im);
+-            const char* why = "out of memory";
+-            if (im && hdtex_load_file(pn, im, &why)) {
+-                e->img = im; MemoryBarrier(); InterlockedExchange(&e->state, 2); InterlockedIncrement(&s_hdt_loaded);
+-            } else {
+-                free(im);
+-                fprintf(stderr, "[hdtex] %s.dds not used: %s%c", nm, why, 10);
+-                InterlockedExchange(&e->state, 3); InterlockedIncrement(&s_hdt_failed);
+-            }
+-        }
++    if (s_hdt_pack)
++        fprintf(stderr, "[hdtex] %s: %d texture(s) (display only), RAM cache %lld MB%c", g_hdtex_provider->name ? g_hdtex_provider->name : "pack",
++                s_hdt_nents, (long long)(s_hdt_ram_max >> 20), 10);
++    else
++        fprintf(stderr, "[hdtex] TEX_HD_DIR %s: %d replacement file(s) (dev-only, display only)%c", dir, s_hdt_nents, 10);
++    if (!s_hdt_nents) return 0;
++    /* 2. load on request (patch 7996: a second loader thread for the pack) */
++    for (int t = 1; s_hdt_pack && t < HDT_LOADERS; t++) {
++        HANDLE th = CreateThread(NULL, 0, hdt_load_loop, (LPVOID)dir, 0, NULL);
++        if (th) { SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(th); }
+     }
+-    return 0;
++    return hdt_load_loop(arg);
+ }
+ 
+ static int hdt_dir_init(void)
+@@ -636,8 +699,10 @@ static int hdt_dir_init(void)
+     st = -1;
+     const char* d = hdtex_dir();
+     if (!d) return 0;
+-    s_hdt_lev = CreateEventA(NULL, FALSE, FALSE, NULL);
++    s_hdt_lev = CreateSemaphoreA(NULL, 0, 0x7FFFFFFF, NULL);   /* patch 7996: a semaphore (was an event) for several loaders */
+     if (!s_hdt_lev) return 0;
++    { const char* e = getenv("HDTEX_RAM_MB"); long mb = e && *e ? atol(e) : 1024; if (mb < 64) mb = 64;
++      if (!s_hdt_ram_max) s_hdt_ram_max = (LONG64)mb << 20; }
+     HANDLE th = CreateThread(NULL, 0, hdt_loader_main, (LPVOID)d, 0, NULL);
+     if (!th) return 0;
+     SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
+@@ -652,6 +717,34 @@ static hdt_ent* hdt_find_ent(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt
+     return (hdt_ent*)bsearch(&k, s_hdt_ents, (size_t)s_hdt_nents, sizeof k, hdt_ent_cmp);
+ }
+ 
++/* Patch 7996, render thread only (the only reader of a ready image): free one ready image (no longer needed: its slot holds the
++ * GPU copy) and set its key back to idle, so a later query reads it again. */
++static void hdt_release_img(hdt_ent* e, LONG to)
++{
++    hdtex_img* im = e->img;
++    e->img = NULL;
++    InterlockedAdd64(&s_hdt_ram, -(LONG64)e->bytes); e->bytes = 0;
++    MemoryBarrier();
++    InterlockedExchange(&e->state, to);
++    if (im) { free(im->owner); free(im); }
++}
++/* Patch 7996: the RAM cache is over HDTEX_RAM_MB: free the least recently used ready images (never `keep`) down to 7/8 of it. */
++static void hdt_evict(const hdt_ent* keep)
++{
++    while (s_hdt_ram > s_hdt_ram_max - (s_hdt_ram_max >> 3)) {
++        hdt_ent* old = NULL;
++        for (int i = 0; i < s_hdt_nents; i++) {
++            hdt_ent* c = &s_hdt_ents[i];
++            if (c != keep && c->state == 2 && (!old || c->last < old->last)) old = c;
++        }
++        if (!old) break;
++        hdt_release_img(old, 0);
++        if (InterlockedIncrement(&s_hdt_evicted) == 1)
++            fprintf(stderr, "[hdtex] RAM cache full (%lld MB): the oldest HD textures are read again when needed%c",
++                    (long long)(s_hdt_ram_max >> 20), 10);
++    }
++}
++
+ /* Render thread. -> 0 no replacement (none listed, or it failed), 1 pending (draw the original; ask again later),
+  * 2 ready (*img). A listed key is queued for loading on its first query. */
+ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const hdtex_img** img)
+@@ -662,14 +755,15 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
+     hdt_ent* e = hdt_find_ent(hash, w, h, fmt);
+     if (!e) return 0;
+     const LONG st = e->state;
+-    if (st == 2) { MemoryBarrier(); *img = e->img; return 2; }
++    if (st == 2) { MemoryBarrier(); *img = e->img; e->last = ++s_hdt_tick; if (s_hdt_ram > s_hdt_ram_max) hdt_evict(e); return 2; }
+     if (st == 3) return 0;
+     if (st == 0 && InterlockedCompareExchange(&e->state, 1, 0) == 0) {
++        int queued = 0;
+         AcquireSRWLockExclusive(&s_hdt_llock);
+-        if (s_hdt_lqn < (int)(sizeof s_hdt_lq / sizeof s_hdt_lq[0])) s_hdt_lq[s_hdt_lqn++] = (int)(e - s_hdt_ents);
++        if (s_hdt_lqn < (int)(sizeof s_hdt_lq / sizeof s_hdt_lq[0])) { s_hdt_lq[s_hdt_lqn++] = (int)(e - s_hdt_ents); queued = 1; }
+         else InterlockedExchange(&e->state, 0);   /* queue full: asked again at a later upload */
+         ReleaseSRWLockExclusive(&s_hdt_llock);
+-        SetEvent(s_hdt_lev);
++        if (queued) ReleaseSemaphore(s_hdt_lev, 1, NULL);
+     }
+     return 1;
+ }
+@@ -678,7 +772,8 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
+ static void hdtex_mark_failed(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt)
+ {
+     hdt_ent* e = (s_hdt_ready && s_hdt_nents) ? hdt_find_ent(hash, w, h, fmt) : NULL;
+-    if (e) InterlockedExchange(&e->state, 3);
++    if (e && e->state == 2) hdt_release_img(e, 3);   /* patch 7996: its image is freed too */
++    else if (e) InterlockedExchange(&e->state, 3);
+ }
+ 
+ #endif /* _WIN32 */
+diff --git a/libs/video/tests/test_texpack.c b/libs/video/tests/test_texpack.c
+index 9284192..d324bc7 100644
+--- a/libs/video/tests/test_texpack.c
++++ b/libs/video/tests/test_texpack.c
+@@ -1,6 +1,10 @@
+ /*
+  * Host test of rsx_texpack.h (toolkit patch 7995): the texture key, the skip rules, the dynamic-location filter, the
+  * DDS reader and writer, and on Windows the replacement-folder loader and the dump writer threads end to end.
++ * Patch 7996: `test_texpack.exe <tmp> provider` tests the HD texture pack path instead (a fake g_hdtex_provider: the loader waits
++ * for the disc check, lists the keys, two loaders read them, the RAM cache frees the least recently used images and reads them
++ * again, a key whose blob fails is not offered again), and `test_texpack.exe <tmp> deadpack` a pack that did not open (no key:
++ * the texture path stops hashing). One mode per process: the switches are read once.
+  *
+  *   clang -std=gnu17 -Wall -Wextra -I libs/video -o test_texpack.exe libs/video/tests/test_texpack.c && test_texpack.exe
+  */
+@@ -243,10 +247,96 @@ static void test_threads(const char* tmp)
+     hdtex_mark_failed(0x1111222233334444ull, 16, 16, 0x86);
+     CHECK(hdtex_find(0x1111222233334444ull, 16, 16, 0x86, &im) == 0);
+ }
++
++/* ---- patch 7996: the pack provider ---- */
++#define FP_N 6
++static uint8_t s_fp_dds[1 << 17]; static size_t s_fp_n;
++static volatile LONG s_fp_loads[FP_N], s_fp_open_called;
++static DWORD s_fp_tid[2];
++static HANDLE s_fp_gate;
++static int s_fp_keys = FP_N;
++static uint64_t fp_hash(int i) { return 0x1000ull * (uint64_t)(i + 1); }   /* ascending, like the pack's sorted index */
++static int fp_wait_open(void) { InterlockedIncrement(&s_fp_open_called); WaitForSingleObject(s_fp_gate, INFINITE); return s_fp_keys; }
++static void fp_entry(int i, uint64_t* h, uint32_t* w, uint32_t* hh, uint32_t* f) { *h = fp_hash(i); *w = 32; *hh = 32; *f = 0x88; }
++static uint8_t* fp_load(int i, size_t* n, const char** why)
++{
++    InterlockedIncrement(&s_fp_loads[i]);
++    const DWORD t = GetCurrentThreadId();
++    if (InterlockedCompareExchange((volatile LONG*)&s_fp_tid[0], (LONG)t, 0) != 0 && s_fp_tid[0] != t) s_fp_tid[1] = t;
++    Sleep(20);   /* long enough that a burst spreads over both loaders */
++    if (i == 3) { *why = "bad tag (damaged download)"; return NULL; }
++    uint8_t* b = (uint8_t*)malloc(s_fp_n); memcpy(b, s_fp_dds, s_fp_n); *n = s_fp_n; return b;
++}
++static const hdtex_provider s_fp = { fp_wait_open, fp_entry, fp_load, "fake pack" };
++
++static int fp_wait(uint64_t h, const hdtex_img** im)
++{
++    int st = 1;
++    for (int i = 0; i < 500 && st == 1; i++) { st = hdtex_find(h, 32, 32, 0x88, im); if (st == 1) Sleep(5); }
++    return st;
++}
++static void test_provider(int dead)
++{
++    s_fp_n = make_dds(s_fp_dds, sizeof s_fp_dds, 128, 128, 1, HDT_FOURCC('D', 'X', '1', '0'), 28, 4, 0, 0, 0, 0, 0, 0, 128 * 128 * 4);
++    s_fp_gate = CreateEventA(NULL, TRUE, FALSE, NULL);
++    if (dead) s_fp_keys = 0;
++    g_hdtex_provider = &s_fp;
++    s_hdt_ram_max = (LONG64)(3 * s_fp_n);   /* room for 3 images: the cache must evict */
++    CHECK(hdtex_any_on() && hdtex_dir() && s_hdt_pack && !hdtex_dump_on());
++    const hdtex_img* im = NULL;
++    CHECK(hdtex_find(fp_hash(0), 32, 32, 0x88, &im) == 1);   /* the disc check has not ended: draw the original */
++    for (int i = 0; i < 100 && !s_fp_open_called; i++) Sleep(5);
++    CHECK(s_fp_open_called == 1);
++    CHECK(hdtex_find(fp_hash(0), 32, 32, 0x88, &im) == 1 && !s_hdt_ready);
++    SetEvent(s_fp_gate);
++    if (dead) {
++        for (int i = 0; i < 200 && !s_hdt_ready; i++) Sleep(5);
++        CHECK(s_hdt_ready && s_hdt_dead && s_hdt_nents == 0);
++        CHECK(!hdtex_any_on());                                   /* no hashing from now on */
++        CHECK(hdtex_find(fp_hash(0), 32, 32, 0x88, &im) == 0);
++        return;
++    }
++    for (int i = 0; i < 200 && !s_hdt_ready; i++) Sleep(5);
++    CHECK(s_hdt_ready && s_hdt_nents == FP_N && !s_hdt_dead && hdtex_any_on());
++    /* a burst: every key asked at once is loaded once, by two loader threads */
++    for (int i = 0; i < FP_N; i++) hdtex_find(fp_hash(i), 32, 32, 0x88, &im);
++    for (int i = 0; i < FP_N; i++) if (i != 3 && i > 2) { int st = fp_wait(fp_hash(i), &im); CHECK(st == 2 && im && im->w == 128 && im->kind == HDT_K_RGBA8); }
++    CHECK(s_fp_tid[0] && s_fp_tid[1] && s_fp_tid[0] != s_fp_tid[1]);
++    CHECK(fp_wait(fp_hash(3), &im) == 0 && s_fp_loads[3] == 1);  /* bad blob: original, never asked again */
++    CHECK(hdtex_find(fp_hash(3), 32, 32, 0x88, &im) == 0 && s_fp_loads[3] == 1);
++    CHECK(hdtex_find(0x77ull, 32, 32, 0x88, &im) == 0);          /* not in the pack */
++    /* RAM cache: 5 images ready (keys 0,1,2,4,5) in a 3-image budget: the oldest are freed, newest kept, RAM under the budget */
++    for (int i = 0; i < FP_N; i++) if (i != 3) fp_wait(fp_hash(i), &im);
++    CHECK(s_hdt_ram <= s_hdt_ram_max && s_hdt_evicted > 0);
++    CHECK(fp_wait(fp_hash(5), &im) == 2);
++    int idle = 0, ready = 0;
++    for (int i = 0; i < s_hdt_nents; i++) { if (s_hdt_ents[i].state == 0) idle++; if (s_hdt_ents[i].state == 2) ready++; }
++    CHECK(idle >= 2 && ready >= 1 && ready <= 3);
++    /* an evicted key is read again from the pack on its next query */
++    int evicted = -1; for (int i = 0; i < FP_N; i++) if (s_hdt_ents[i].state == 0) { evicted = i; break; }
++    CHECK(evicted >= 0);
++    if (evicted >= 0) {
++        const LONG before = s_fp_loads[evicted];
++        CHECK(fp_wait(s_hdt_ents[evicted].hash, &im) == 2 && s_fp_loads[evicted] == before + 1 && im && im->w == 128);
++    }
++    /* a replacement the backend could not create: its image is freed and it is not offered again */
++    const LONG64 ram = s_hdt_ram;
++    CHECK(fp_wait(fp_hash(5), &im) == 2);
++    hdtex_mark_failed(fp_hash(5), 32, 32, 0x88);
++    CHECK(hdtex_find(fp_hash(5), 32, 32, 0x88, &im) == 0 && s_hdt_ram < ram + 1);
++}
++
+ #endif
+ 
+ int main(int argc, char** argv)
+ {
++#ifdef _WIN32
++    if (argc > 2 && (!strcmp(argv[2], "provider") || !strcmp(argv[2], "deadpack"))) {
++        test_provider(!strcmp(argv[2], "deadpack"));
++        printf("test_texpack %s: %d/%d checks passed\n", argv[2], g_n - g_fail, g_n);
++        return g_fail ? 1 : 0;
++    }
++#endif
+     test_hash(); test_names(); test_skip(); test_dynamic(); test_rep_states(); test_dds();
+ #ifdef _WIN32
+     char tmp[600];
