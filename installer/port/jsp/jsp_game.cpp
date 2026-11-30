@@ -131,7 +131,7 @@ extern "C" __attribute__((weak)) int jsp_gt_cs_can(void);       /* the opponent 
 extern "C" __attribute__((weak)) int jsp_gt_cs_on(void);
 extern "C" __attribute__((weak)) void jsp_gt_cs_set(int on);
 extern "C" __attribute__((weak)) void jsp_gt_tick(void);
-extern "C" __attribute__((weak)) void jsp_gt_pad(uint16_t* b);   /* GT1: moves the game's Restart box to Yes once for a ghost request */
+extern "C" __attribute__((weak)) void jsp_gt_pad(uint32_t port, uint16_t* b);   /* GT1: moves the game's Restart box to Yes once for a ghost request */
 /* feat_3v3.cpp (3v3 Free Battle; weak: absent = no 3v3) */
 __attribute__((weak)) void six_pad_lock(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly);
 __attribute__((weak)) void six_pad_watch(uint32_t port, uint16_t* b);
@@ -4602,7 +4602,7 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
             }
         }
         if (jsp_gt_tick) jsp_gt_tick();   /* GT0: the ghost match's rules and requests (feat_ghost_training.cpp; nothing without a ghost) */
-        if (jsp_gt_pad) jsp_gt_pad(b);
+        if (jsp_gt_pad) jsp_gt_pad(port, b);
         imp_mode_tick(port, b, lx, ly);
         impossible_charsel(b, lx);
         if (training_active()) {

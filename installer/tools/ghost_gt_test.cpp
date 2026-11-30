@@ -207,8 +207,14 @@ int main(int argc, char** argv)
         mark_explainer_seen(&p); mark_explainer_seen(&p); CHECK(explainer_seen(p) && p.other.size() == 1);
         CHECK(explainer_seen(Progress::parse(p.text())));                   // kept in ghost_progress.txt
         for (const char* l : kExplain) CHECK(ascii(l) && std::strlen(l) < 90);
-        int ups = 0; for (int i = 0; i < 40; i++) if (box_nudge(i)) { ups++; CHECK(box_nudge(i) == 0x0010); }
-        CHECK(ups == 2 && !box_nudge(0) && !box_nudge(1));                  // one Up, held two polls, then nothing
+        {   // the box nudge: nothing before the box or before 250 ms; Up until the cursor moves; then never again
+            BoxNudge n;
+            CHECK(!n.poll(0, false, 0) && !n.poll(10, true, 1) && !n.poll(100, true, 1));
+            CHECK(n.poll(300, true, 1) == 0x0010 && n.poll(316, true, 1) == 0x0010);
+            CHECK(!n.poll(333, true, 0) && n.done && !n.poll(400, true, 0) && !n.poll(500, true, 1));
+            BoxNudge m; m.poll(0, true, 1); CHECK(m.poll(1400, true, 1) == 0x0010 && !m.poll(1600, true, 1) && m.done);   // gives up
+            m.reset(); CHECK(!m.done && !m.seen);
+        }
         CHECK(fight_label("synth test", 2) == std::string("Fight synth test (") + level_name(2) + ")");
         CHECK(fight_label("a very long alias name", 1).find("a very long ") != std::string::npos && fight_label("a very long alias name", 1).find("alias") == std::string::npos);
         CHECK(record_name_help("").find("JSP_GHOST_NAME_P1") != std::string::npos && record_name_help("ace").find("saved as ace.") != std::string::npos);

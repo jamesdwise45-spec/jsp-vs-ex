@@ -599,13 +599,16 @@ extern "C" void jsp_ghost_menu_closed(void)
 
 // GT1: the first-time flow's third press. While a ghost row's Restart request waits for the game's Yes / No box (pause depth 1), its cursor
 // is moved from No to Yes once (jgt::box_nudge), so Cross starts the match. jsp_game.cpp game_pad_filter, port 0, after jsp_gt_tick.
-extern "C" void jsp_gt_pad(uint16_t* b)
+extern "C" void jsp_gt_pad(uint32_t port, uint16_t* b)
 {
-    static int seen = 0;
+    static jgt::BoxNudge nudge;
+    if (port != 0) return;
+    if (!g_flow.pending()) { nudge.reset(); return; }
     int depth = -1, row = 0;
-    if (!g_flow.pending() || !jsp_tr_pause_info(&depth, &row) || depth < 1) { if (!g_flow.pending()) seen = 0; return; }
-    seen++;
-    if (const uint16_t add = jgt::box_nudge(seen)) *b = (uint16_t)((*b & ~0x0050u) | add);   // Up alone (no Down) for those polls
+    const bool box = jsp_tr_pause_info(&depth, &row) && depth >= 1;
+    const bool was_done = nudge.done;
+    if (const uint16_t add = nudge.poll((unsigned)GetTickCount64(), box, row)) *b = (uint16_t)((*b & ~0x0050u) | add);   // Up alone, no Down
+    if (nudge.done && !was_done) { std::printf("[ghostgt] the game's box: cursor %s\n", row != nudge.row0 ? "moved to Yes" : "left as it was (time)"); std::fflush(stdout); }
 }
 
 // GT1: everything the ghost screens show, in one struct (jgt::Panel), for the menu painter (lane menu-a)

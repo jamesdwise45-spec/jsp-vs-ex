@@ -528,8 +528,23 @@ inline std::string fight_label(const std::string& alias, int level)
     std::string a = alias.substr(0, 12);
     return "Fight " + a + " (" + level_name(level) + ")";
 }
-// polls of the game's box seen so far -> the button to add this poll (0x0010 Up once, on the 3rd and 4th poll the box is up)
-inline uint16_t box_nudge(int polls_seen) { return (polls_seen == 3 || polls_seen == 4) ? uint16_t(0x0010) : uint16_t(0); }
+// The box is watched through its own cursor (the pause layer's row): Up is held from kNudgeFromMs after the box shows until the cursor
+// leaves the row it opened on (No), then never again for this request. Run g6 showed that a fixed poll count misses the box.
+inline constexpr unsigned kNudgeFromMs = 250, kNudgeToMs = 1500;
+struct BoxNudge {
+    bool seen = false, done = false; int row0 = 0; unsigned t0 = 0;
+    void reset() { *this = BoxNudge(); }
+    // now_ms: a clock; box_up: the game's Yes / No box is the top layer; row: its cursor. Returns the button to add (0x0010 Up) or 0.
+    uint16_t poll(unsigned now_ms, bool box_up, int row)
+    {
+        if (!box_up || done) return 0;
+        if (!seen) { seen = true; row0 = row; t0 = now_ms; return 0; }
+        if (row != row0) { done = true; return 0; }
+        const unsigned dt = now_ms - t0;
+        if (dt > kNudgeToMs) { done = true; return 0; }
+        return dt >= kNudgeFromMs ? uint16_t(0x0010) : uint16_t(0);
+    }
+};
 
 // ---- GT1: the ghost screens' data in one place, for the menu painter (lane menu-a) ----------------------------------------------------------
 struct Panel {
