@@ -29,7 +29,7 @@ namespace jgr {
 
 inline constexpr const char* kKey = "JSP_GHOST_RECORD";
 inline constexpr const char* kFeedKey = "JSP_GHOST_FEED";   // TEST: <csv> (feed format) drives Player 1 in a recorded fight (offline only)
-inline constexpr int kFormat = 1;
+inline constexpr int kFormat = 2;   // 2 (P2): + f0_aw..f3_aw at the end of the row, "# keyconfig" (format 1 rows still parse)
 inline constexpr int kFighters = 4;
 inline constexpr unsigned kMinFreeMB = 200;   // no new recording with less free space on its drive (review G3)
 
@@ -52,6 +52,7 @@ struct Fighter {
     float x = 0, y = 0, z = 0, yaw = 0;
     int32_t hp = 0, hp_max = 0, hp_rec = 0, st = 0, st_max = 0;
     int32_t act = -1, mot = -1;
+    int64_t aw = -1;   // format 2: the fighter's mapped action word (its input block +0x18 = pad +0x204, under its mask), -1 unknown
 };
 
 struct Row {
@@ -70,7 +71,21 @@ struct Meta {
     int team[kFighters] = { -1, -1, -1, -1 };    // setup slot +0x10
     int local_slot = 0;            // the slot whose pad is recorded (Player 1)
     int time_limit = -1;           // seconds, 0 = unlimited, -1 unknown
+    std::string names[kFighters];  // format 2: the player tag of a pad-driven slot (JSP_GHOST_NAME_P1 / _P2, clean_name), "" = none
 };
+
+// A player tag (JSP_GHOST_NAME_P1 / _P2, a local presentation setting): A-Z a-z 0-9 _ - only (spaces become _), at most 31 characters.
+// The ghost builder groups recordings by tag and character, so a friend's ghost grows from every match they play on that pad.
+inline std::string clean_name(const char* v)
+{
+    std::string s;
+    for (const char* p = v; p && *p && s.size() < 31; p++) {
+        const char c = *p;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') s += c;
+        else if (c == ' ') s += '_';
+    }
+    return s;
+}
 
 // <date>_<c0>-<c1>-<c2>-<c3>.csv, a missing slot as "x"; only digits, '-', '_' and 'x' (safe on every file system).
 inline std::string file_name(const Meta& m)
@@ -92,9 +107,19 @@ inline std::string columns()
     static const char* f[] = { "ok", "x", "y", "z", "yaw", "hp", "hpmax", "hprec", "st", "stmax", "act", "mot" };
     for (int k = 0; k < kFighters; k++)
         for (const char* n : f) { s += ",f"; s += std::to_string(k); s += '_'; s += n; }
+    for (int k = 0; k < kFighters; k++) { s += ",f"; s += std::to_string(k); s += "_aw"; }   // format 2: at the end, so format-1 readers by position still work
     return s;
 }
-inline constexpr int kColumns = 10 + kFighters * 12;
+inline constexpr int kColumns1 = 10 + kFighters * 12;           // format 1
+inline constexpr int kColumns = kColumns1 + kFighters;          // format 2
+// "# keyconfig <29 hex words>": the recorded player's key table (input block +0x2F4; the default is jgh::kKeyTable), once per fight
+inline std::string keyconfig_line(const uint32_t* t, int n)
+{
+    std::string s = "# keyconfig";
+    char b[16];
+    for (int i = 0; i < n; i++) { std::snprintf(b, sizeof b, " %X", t[i]); s += b; }
+    return s + "\n";
+}
 
 inline std::string header(const Meta& m)
 {
@@ -105,7 +130,9 @@ inline std::string header(const Meta& m)
     s += b;
     s += "# slots char/ctl/team:";
     for (int k = 0; k < kFighters; k++) { std::snprintf(b, sizeof b, " %d/%d/%d", m.chars[k], m.ctl[k], m.team[k]); s += b; }
-    s += "\n" + columns() + "\n";
+    s += "\n";
+    for (int k = 0; k < kFighters; k++) if (!m.names[k].empty()) s += "# player " + std::to_string(k) + " " + m.names[k] + "\n";   // format 2
+    s += columns() + "\n";
     return s;
 }
 
@@ -120,6 +147,7 @@ inline int format_row(const Row& r, char* out, size_t n)
         w += std::snprintf(out + w, n - w, ",1,%.3f,%.3f,%.3f,%.1f,%d,%d,%d,%d,%d,%d,%d", f.x, f.y, f.z, f.yaw, (int)f.hp, (int)f.hp_max,
                            (int)f.hp_rec, (int)f.st, (int)f.st_max, (int)f.act, (int)f.mot);
     }
+    for (int k = 0; k < kFighters && w > 0 && (size_t)w < n; k++) w += std::snprintf(out + w, n - w, ",%lld", (long long)r.f[k].aw);
     if (w <= 0 || (size_t)w + 1 >= n) return -1;
     out[w++] = '\n'; out[w] = 0;
     return w;
@@ -135,7 +163,7 @@ inline bool parse_row(const char* line, Row* r)
         if (*p == ',' || !*p || *p == '\n' || *p == '\r') { c.push_back(cur); cur.clear(); if (*p != ',') break; }
         else cur += *p;
     }
-    if ((int)c.size() != kColumns) return false;
+    if ((int)c.size() != kColumns && (int)c.size() != kColumns1) return false;
     auto u = [&](int i) { return std::strtoul(c[i].c_str(), nullptr, 10); };
     auto s = [&](int i) { return (int32_t)std::strtol(c[i].c_str(), nullptr, 10); };
     auto f = [&](int i) { return std::strtof(c[i].c_str(), nullptr); };
@@ -150,6 +178,7 @@ inline bool parse_row(const char* line, Row* r)
         x.ok = u(b) != 0;
         x.x = f(b + 1); x.y = f(b + 2); x.z = f(b + 3); x.yaw = f(b + 4);
         x.hp = s(b + 5); x.hp_max = s(b + 6); x.hp_rec = s(b + 7); x.st = s(b + 8); x.st_max = s(b + 9); x.act = s(b + 10); x.mot = s(b + 11);
+        if ((int)c.size() == kColumns) x.aw = std::strtoll(c[kColumns1 + k].c_str(), nullptr, 10);
     }
     return true;
 }

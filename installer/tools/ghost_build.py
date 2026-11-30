@@ -52,6 +52,43 @@ BAND = dict(dist=[2.5, 5.0, 9.0, 15.0, 25.0], h_lo=-1.5, h_hi=1.5, a_front=60.0,
 LEVELS = [(1.8, 10, 0, 250, 0), (1.4, 6, 0, 120, 70), (1.15, 3, 0, 50, 60), (1.0, 0, 0, 0, 50)]
 
 # ---------------------------------------------------------------- recordings
+# ---------------------------------------------------------------- format 2: the mapped action word (keymap-proof pads)
+# The recorder writes each fighter's action word (jsp_ghost_core.h kKeyTable: what the game made of the pad through the player's own key
+# config). The builder turns the recorded player's word back into the DEFAULT layout's buttons, so a ghost recorded with a custom layout
+# (the owner's L1 = guard swap) replays the same moves: the runtime maps those buttons through the default table again.
+AW_BUTTONS = [(4, SQ), (13, SQ), (5, TRI), (15, TRI), (6, CIR), (17, CIR), (7, X), (8, R1), (9, R2), (10, L2), (12, L1),
+              (14, R1 | SQ), (16, R1 | TRI), (19, R1 | CIR), (22, R1 | X), (23, 0x0002), (11, 0x0004), (24, 0x0004)]
+STICK_BITS = 0xF | (1 << 20)   # the stick's own bits (0-3 directions, 20 tilted): no key config touches them
+
+def aw_buttons(w):
+    b = 0
+    for bit, m in AW_BUTTONS:
+        if w >> bit & 1: b |= m
+    if w >> 18 & 1: b |= CIR   # stick up + Circle: the stick is in lx / ly already
+    return b & FIGHT_BUTTONS
+
+def stick_bits(lx, ly):
+    x, y = (lx - 128) / 127.5, (ly - 128) / 127.5; w = 0
+    if y < -0.5: w |= 1
+    if y > 0.5: w |= 2
+    if x < -0.5: w |= 4
+    if x > 0.5: w |= 8
+    if w: w |= 1 << 20
+    return w
+
+def pad_from_action_words(pad, aw):
+    """-> (pad rows with buttons from the action word, shift): the block word is read one frame late or not, the shift (0 or 1) whose
+    stick bits agree best with the recorded stick is used. Rows without a word (-1) keep their raw buttons."""
+    n = len(pad); best, shift = -1, 0
+    for sh in (0, 1):
+        agree = sum(1 for t in range(n - sh) if aw[t + sh] >= 0 and (aw[t + sh] & STICK_BITS) == stick_bits(pad[t][1], pad[t][2]))
+        if agree > best: best, shift = agree, sh
+    out = []
+    for t in range(n):
+        w = aw[t + shift] if t + shift < n else -1
+        out.append((aw_buttons(w), pad[t][1], pad[t][2]) if w >= 0 else pad[t])
+    return out, shift
+
 class Rec:
     def __init__(self, path):
         self.path = path; self.meta = {}; self.rows = []
@@ -76,6 +113,14 @@ class Rec:
         if ":" in s:
             for t in s.split(":", 1)[1].split():
                 a = t.split("/"); self.slots.append(tuple(int(v) for v in a))
+        # format 2: player tags ("# player <slot> <tag>", several lines: collected separately) and the action word columns
+        self.players = {}
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("# player "):
+                    q = line.split()
+                    if len(q) == 4 and q[2].isdigit(): self.players[int(q[2])] = q[3]
+                elif not line.startswith("#"): break
         self.build = self.meta.get("build", "00000000")
         self.local = int(self.meta.get("local_slot", "0"))
         self.n = len(self.rows)
@@ -85,7 +130,10 @@ class Rec:
             g = lambda n, conv=float: [conv(r[self.ix[f"f{k}_{n}"]]) for r in self.rows]
             self.f.append(dict(ok=g("ok", int), x=g("x"), y=g("y"), z=g("z"), yaw=g("yaw"), hp=g("hp", int), hpmax=g("hpmax", int),
                                act=g("act", int), mot=g("mot", int)))
+        self.aw = [[int(r[self.ix[f"f{k}_aw"]]) for r in self.rows] if f"f{k}_aw" in self.ix else None for k in range(4)]
         self.pad = [(int(r[1]), int(r[2]), int(r[3])) for r in self.rows]
+        self.aw_shift = 0
+        if self.aw[self.local] is not None: self.pad, self.aw_shift = pad_from_action_words(self.pad, self.aw[self.local])
         self.vg = [(int(r[8]), int(r[9])) for r in self.rows]
         # the match can end with the fight HUD still up (result): everything stands still. Cut the rows after the last change of any
         # fighter's place, action or health (+30 ticks)
@@ -98,6 +146,7 @@ class Rec:
         self.trimmed = self.n - cut
         if self.trimmed > 0:
             self.n = cut; self.rows = self.rows[:cut]; self.pad = self.pad[:cut]; self.vg = self.vg[:cut]
+            self.aw = [w[:cut] if w is not None else None for w in self.aw]
             for F in self.f:
                 for k in F: F[k] = F[k][:cut]
 
@@ -533,9 +582,11 @@ def collect(a):
         for k in range(4):
             if rec.char(k) != a.char or k >= len(rec.slots): continue
             if a.slots and k not in a.slots: continue
+            if getattr(a, "player", None) and rec.players.get(k) != a.player: continue   # format 2: this player's fighters only
             ctl = rec.slots[k][1]
             padsrc = ctl == 0 and k == rec.local
-            if a.source == "cpu" and padsrc: continue
+            human = ctl == 0   # a local 2 Players' second pad: not on the recorded pad, learnt from its state like a CPU fighter
+            if a.source == "cpu" and (padsrc or (human and not getattr(a, "player", None))): continue
             if a.source == "pad" and not padsrc: continue
             nact = len(act_changes(rec.f[k])); nok = max(1, sum(rec.f[k]["ok"]))
             if not padsrc and nact * 1000 < 8 * nok:   # a "CPU" slot that hardly acts (a ghost or a dummy held it): not the CPU's play
@@ -813,6 +864,7 @@ def main(argv=None):
     b.add_argument("--movemap"); b.add_argument("--level", type=int, default=4); b.add_argument("--no-eval", dest="eval", action="store_false")
     b.add_argument("--report"); b.add_argument("--style", help="JSON {source, class_mult[8], band_mult[6]}: the optional STYL block")
     b.add_argument("--no-strings", dest="strings", action="store_false", help="P1 chunks: no attack strings joined")
+    b.add_argument("--player", help="format 2: only the fighters tagged with this player tag (# player lines), any slot")
     b.add_argument("--walk-piece", type=int, default=30, help="ticks per walk piece of the neutral action (P1: 30)")
     b.add_argument("recs", nargs="+")
     d = sp.add_parser("dict"); d.add_argument("--out", required=True); d.add_argument("recs", nargs="+")
