@@ -534,4 +534,53 @@ inline void stick_for(double wx, double wz, double crx, double crz, double clx, 
     *sx = (uint8_t)(ix < 0 ? 0 : ix > 255 ? 255 : ix); *sy = (uint8_t)(iy < 0 ? 0 : iy > 255 ? 255 : iy);
 }
 
+// ---- Phase 2: the CPU slot's input, at the AI driver (P2_RESULTS.md section 2) ----
+// Every fighter reads an input block (pad object + 0x1EC; +0x0C unit, +0x10 driver: 1 pad, 3 AI). Each frame its driver fills
+// {u32 action word, u8 lx, ly, rx, ry}; the block keeps the word at +0x18 (pad +0x204, what the fighter's getters read). The pad driver
+// (func_000BDB7C) makes the word from the device's button word (func_0053AABC, below) through the 29-entry key table at block +0x2F4
+// (func_000BE884): action bit i is set when ALL bits of table[i] are held. The AI driver (func_000BDD48) makes the same word from the
+// AI's virtual pad. The ghost replaces the AI driver's output with the word a human pad would have made: the CPU fighter then reads the
+// ghost exactly as it reads a player, and the AI keeps thinking underneath (the fallback is the AI's own output, untouched).
+inline constexpr uint32_t kKeyTable[29] = {   // func_000BE884: bit i of the action word <- these device bits (all held)
+    0x1000, 0x2000, 0x4000, 0x8000, 0x80, 0x10, 0x20, 0x40, 0x200, 0x800, 0x400, 0x200000, 0x100, 0x80, 0x280, 0x10,
+    0x210, 0x20, 0x1020, 0x220, 0xF000, 0x400000, 0x240, 0x100000, 0x200000, 0x1, 0x2, 0x4, 0x8 };
+// The device word (func_0053AABC) from a cellPad pad (buttons = DIGITAL2 << 8 | DIGITAL1; sticks 0..255, 128 the middle):
+//   d-pad up 0x1, down 0x2, left 0x4, right 0x8; Tri 0x10, Cir 0x20, Cross 0x40, Sq 0x80; L1 0x100, R1 0x200; L2 0x400, R2 0x800
+//   (analog: past a threshold); left stick up 0x1000, down 0x2000, left 0x4000, right 0x8000 (past kStickBit); right stick 0x10000..
+//   0x80000 (camera, not made here); L3 0x100000, R3 0x200000, Start 0x400000, Select 0x800000.
+inline constexpr double kStickBit = 0.5;   // ASSUMPTION: the device's direction threshold (its +0x78 at run time); checked in the game
+inline uint32_t device_word(uint16_t b, uint8_t lx, uint8_t ly)
+{
+    uint32_t w = 0;
+    const unsigned d1 = b & 0xFFu, d2 = (unsigned)(b >> 8);
+    if (d1 & 0x10) w |= 0x1;      if (d1 & 0x40) w |= 0x2;      if (d1 & 0x80) w |= 0x4;      if (d1 & 0x20) w |= 0x8;
+    if (d1 & 0x08) w |= 0x400000; if (d1 & 0x01) w |= 0x800000; if (d1 & 0x04) w |= 0x200000; if (d1 & 0x02) w |= 0x100000;
+    if (d2 & 0x80) w |= 0x80;     if (d2 & 0x40) w |= 0x40;     if (d2 & 0x20) w |= 0x20;     if (d2 & 0x10) w |= 0x10;
+    if (d2 & 0x08) w |= 0x200;    if (d2 & 0x04) w |= 0x100;    if (d2 & 0x01) w |= 0x400;    if (d2 & 0x02) w |= 0x800;
+    const double x = (lx - 128) / 127.5, y = (ly - 128) / 127.5;   // PS3 sticks: y grows downward
+    if (y < -kStickBit) w |= 0x1000;
+    if (y > kStickBit) w |= 0x2000;
+    if (x < -kStickBit) w |= 0x4000;
+    if (x > kStickBit) w |= 0x8000;
+    return w;
+}
+inline uint32_t action_word(uint32_t dev, const uint32_t* table = kKeyTable)
+{
+    uint32_t w = 0;
+    for (int i = 0; i < 29; i++) if (table[i] && (dev & table[i]) == table[i]) w |= 1u << i;
+    return w;
+}
+// The driver's stick bytes (func_00056610 of the device's -1..1 values: 0..254, 127 the middle; y turned so that up is high).
+inline uint8_t stick_byte(double v) { if (v < -1.0) return 0; if (v > 1.0) return 0xFE; return (uint8_t)(int)((v + 1.0) * 127.0); }
+struct DriverOut { uint32_t word = 0; uint8_t lx = 127, ly = 127, rx = 127, ry = 127; };
+inline DriverOut driver_out(uint16_t b, uint8_t lx, uint8_t ly)
+{
+    DriverOut o;
+    o.word = action_word(device_word(b, lx, ly));
+    double x = (lx - 128) / 127.5, y = (ly - 128) / 127.5;
+    if (x * x + y * y < 0.2 * 0.2) x = y = 0;   // ASSUMPTION: a small dead zone, as the device has
+    o.lx = stick_byte(x); o.ly = stick_byte(-y); o.rx = o.ry = stick_byte(0);
+    return o;
+}
+
 }  // namespace jgh

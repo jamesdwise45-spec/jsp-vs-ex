@@ -1,14 +1,17 @@
-/* ENHANCEMENT (opt-in, off by default): the ghost CPU, Phase 1. With JSP_GHOST_PLAY=<file.jghost>, a ghost built from recordings
+/* ENHANCEMENT (opt-in, off by default): the ghost CPU, Phases 1-2. With JSP_GHOST_PLAY=<file.jghost>, a ghost built from recordings
  * (D:\jsp-audit\ghost\tools\p1\ghost_build.py) plays one CPU slot of an OFFLINE fight -- by default setup slot 2, the human's opponent --
  * for the whole match. Pure part (file, key, policy): jsp_ghost_core.h, host-tested by installer/tools/ghost_core_test.cpp.
  *
  * Settings (play_settings.txt or the environment): JSP_GHOST_PLAY=<file>, JSP_GHOST_LEVEL=1..4 (Easy, Normal, Hard, Full; default the
  * file's), JSP_GHOST_HOUSE=<file> (asked when the ghost has no answer), JSP_GHOST_SLOT=<0..3> (default 2), JSP_GHOST_TRACE=1.
  *
- * How it plays: the slot's pad object (vtable 0x00875858, the training dummy's mechanism) is handed from the CPU driver to the human one
- * (+0x18 and +0x1FC 3 -> 1) and the ghost's pad goes in through port 1, the way Turn-based Training drives its opponent. When the ghost
- * (and the house ghost) has no trusted answer for the situation, the pad goes back to the CPU driver for 30 ticks: the game's own CPU
- * plays, then the ghost asks again. Sticks are made from the fighter's own camera (its right / look rows, as tb_stick_to).
+ * How it plays (Phase 2): the slot stays on the game's AI driver and the AI keeps thinking. Each frame the AI driver (func_000BDD48,
+ * enter jsp_six_aipad_enter / leave jsp_six_noop in feat_3v3.cpp) makes the slot's input {action word, sticks}; on leave the ghost puts
+ * in the word a human pad would have made from the ghost's buttons and stick (jgh::driver_out, jsp_ghost_core.h). The fighter then reads
+ * the ghost as it reads a player. When the ghost (and the house ghost) has no trusted answer, the AI's own output is left alone for 30
+ * ticks: the game's CPU plays, then the ghost asks again. Sticks are made from the fighter's own camera (its right / look rows).
+ * Phase 1's port-1 route (the pad handed to the human driver) never reached the slot (P1_RESULTS.md section 4) and is gone.
+ * Slot 0 (TEST layout) still plays Player 1's pad through port 0.
  *
  * Offline only: it acts only while the recorder's gate holds (no rollback / online session, the battle mode is not the online one), the
  * fight HUD is up and the slot is a CPU of the ghost's character; the instant the gate closes the pad goes back to the CPU driver. A
@@ -73,8 +76,13 @@ struct Live {
     bool on = false;            // the ghost plays this fight
     bool refused = false;       // this fight was checked and the ghost does not play it
     uint32_t pad = 0;           // the slot's pad object
-    bool flipped = false;       // the pad is on the human driver (the ghost's)
-    uint16_t b = 0; uint8_t lx = 128, ly = 128;   // the pad served on port 1
+    bool flipped = false;       // slot-0 test mode: the pad is on the human driver (the ghost's)
+    uint16_t b = 0; uint8_t lx = 128, ly = 128;   // the ghost's pad this tick
+    bool serve = false;         // a CPU slot: the ghost's word replaces the AI driver's output this tick
+    jgh::DriverOut out;         // that word and sticks
+    uint32_t unit = 1;          // the slot's battle unit (the AI driver's r4)
+    uint32_t ai_calls = 0, ai_served = 0, ai_other = 0;   // AI driver calls for the unit, of them replaced; calls for other units
+    uint32_t p1pad = 0, chk_n = 0, chk_cur = 0, chk_prev = 0, chk_said = 0, exp_prev = 0; double stick_err = 0; uint32_t stick_n = 0;
     jgh::Policy pol;
     jgh::Obs me_o, op_o; int32_t vg_o = -1; bool have_o = false;   // the last tick's situation (the pause panel reads it)
     uint32_t fight = 0, ticks = 0, cam_miss = 0, served = 0, still = 0;
@@ -118,17 +126,21 @@ void set_driver(uint32_t pad, uint32_t d)
 
 void release(const char* why)
 {
-    if (g.flipped || (g.pad && g_home == 1)) { set_driver(g.pad, g_home); g.flipped = false; }
-    g.b = 0; g.lx = g.ly = 128;
+    if (g_slot == 0 && (g.flipped || (g.pad && g_home == 1))) { set_driver(g.pad, g_home); g.flipped = false; }
+    g.b = 0; g.lx = g.ly = 128; g.serve = false;
     if (g.on) {
         const jgh::Stats& s = g.pol.stats();
         g_gt_last = s;
         const double n = s.decisions ? s.decisions : 1;
         std::printf("[ghost] fight %u over (%s): %u ticks, decisions %u, L0 %.0f%% L1 %.0f%% L2 %.0f%% L3 %.0f%% house %.0f%% cpu %.0f%% mistakes %.0f%%, "
-                    "interrupts %u, punished %u, cpu ticks %u, classes n%u m%u l%u h%u s%u a%u g%u, no camera %u ticks, port 1 served %u, us avg %.1f max %.1f\n",
+                    "interrupts %u, punished %u, cpu ticks %u, classes n%u m%u l%u h%u s%u a%u g%u, no camera %u ticks, served %u, AI driver calls %u (replaced %u, "
+                    "other units %u), us avg %.1f max %.1f\n",
                     g.fight, why, s.ticks, s.decisions, 100 * s.src[0] / n, 100 * s.src[1] / n, 100 * s.src[2] / n, 100 * s.src[3] / n, 100 * s.src[4] / n,
                     100 * s.src[5] / n, 100 * s.src[6] / n, s.interrupts, s.punished, s.cpu_ticks, s.cls[0], s.cls[1], s.cls[2], s.cls[3], s.cls[4], s.cls[5],
-                    s.cls[6], g.cam_miss, g.served, g.ticks ? g.us_sum / g.ticks : 0.0, g.us_max);
+                    s.cls[6], g.cam_miss, g.served, g.ai_calls, g.ai_served, g.ai_other, g.ticks ? g.us_sum / g.ticks : 0.0, g.us_max);
+        if (g.chk_n) std::printf("[ghost] fight %u: key map check on Player 1's input block (%u ticks): the block's word matched the mapped pad "
+                                 "%.1f%% (same tick) / %.1f%% (tick before); stick mean error %.3f over %u ticks\n", g.fight, g.chk_n,
+                                 100.0 * g.chk_cur / g.chk_n, 100.0 * g.chk_prev / g.chk_n, g.stick_n ? g.stick_err / g.stick_n : 0.0, g.stick_n);
         std::fflush(stdout);
     }
     if (g.trace) { std::fclose(g.trace); g.trace = nullptr; }
@@ -167,19 +179,24 @@ std::string run_dir()
 #endif
 }
 
+int unit_of_slot(int s);
+uint32_t find_pad_of(uint32_t unit);
+
 // a new fight: is this fight the ghost's? (the slot takes part, is a CPU and plays the ghost's character; 1 Player: port 1 is free)
 void start(uint32_t fight_no)
 {
     if (g_gt_next_ready) { g_ghost = std::move(g_gt_next); g_gt_next = jgh::Ghost(); g_gt_next_ready = false; }   // GT0: the menu's choice
     g.have_o = false;
     g.refused = true; g.on = false; g.fight = fight_no; g.ticks = 0; g.cam_miss = 0; g.served = 0; g.us_sum = g.us_max = 0; g.pad = 0; g.flipped = false;
+    g.serve = false; g.ai_calls = g.ai_served = g.ai_other = 0; g.p1pad = 0; g.chk_n = g.chk_cur = g.chk_prev = g.chk_said = 0; g.exp_prev = 0;
+    g.stick_err = 0; g.stick_n = 0; g.unit = (uint32_t)unit_of_slot(g_slot);
     { const int kind = jgh::mode_kind(jsp_ghost_mode_vt(), jsp_ghost_training());
       const unsigned modes = g_gt_armed ? (g_modes | jgh::kAllowTraining) : g_modes;   // GT0: Ghost Match in Training
       if (!jgh::mode_allowed(kind, modes)) { std::printf("[ghost] fight %u: %s (mode class %08X) is not in the ghost's modes (%s): off\n", fight_no, jgh::mode_name(kind),
                                                          jsp_ghost_mode_vt(), (g_modes & jgh::kAllowTraining) ? ((g_modes & jgh::kAllowFreeBattle) ? "Free Battle, Training" : "Training") : "Free Battle"); std::fflush(stdout); return; } }
     if (vm_read32(setup_field(g_slot, 0x08)) == 2) { std::printf("[ghost] fight %u: slot %d does not take part: off\n", fight_no, g_slot); std::fflush(stdout); return; }
     // slot 0 (TEST, JSP_GHOST_SLOT=0): the ghost plays Player 1's pad through port 0, against the game's CPU (unattended checks; port 0 always
-    // exists, port 1 only with a second device: cellPad.c). Any other slot must be a CPU: its pad goes from the CPU driver to the human one.
+    // exists, port 1 only with a second device: cellPad.c). Any other slot must be a CPU: the ghost goes into its AI driver's output.
     if (g_slot == 0 ? vm_read32(setup_field(0, 0x00)) != 0 : vm_read32(setup_field(g_slot, 0x00)) != 2) {
         std::printf("[ghost] fight %u: slot %d is not %s: off\n", fight_no, g_slot, g_slot == 0 ? "on the pad" : "a CPU"); std::fflush(stdout); return; }
     g_home = g_slot == 0 ? 1u : 3u;
@@ -202,8 +219,8 @@ void start(uint32_t fight_no)
         g.trace = std::fopen(p.c_str(), "wb");
         if (g.trace) std::fprintf(g.trace, "# ghost trace, fight %u, level %d, slot %d, seed %08X\ntick,src,level,delay,cls,key,action,weight,why,buttons,lx,ly,my_act,opp_act\n", fight_no, g_level, g_slot, seed);
     }
-    std::printf("[ghost] fight %u: the ghost (%s, level %d%s) plays slot %d, character %u, fight seed %08X\n", fight_no, g_ghost.alias.c_str(), g_level,
-                g_have_house ? ", house ghost behind it" : "", g_slot, ch, seed);
+    std::printf("[ghost] fight %u: the ghost (%s, level %d%s) plays slot %d (unit %u%s), character %u, fight seed %08X\n", fight_no, g_ghost.alias.c_str(),
+                g_level, g_have_house ? ", house ghost behind it" : "", g_slot, g.unit, g_slot ? ", through its AI driver" : ", Player 1's pad", ch, seed);
     std::fflush(stdout);
 }
 
@@ -212,9 +229,9 @@ void start(uint32_t fight_no)
 // (class 0x00876538). In a 1 vs 1 the units are 0 and 1 (slot 2 = unit 1 again).
 constexpr uint32_t kOwnerVt = 0x00876538u;
 int unit_of_slot(int s) { return s == 0 ? 0 : s == 1 ? 2 : s == 2 ? 1 : 3; }
-uint32_t find_pad()
+uint32_t find_pad() { return find_pad_of((uint32_t)unit_of_slot(g_slot)); }
+uint32_t find_pad_of(uint32_t unit)
 {
-    const uint32_t unit = (uint32_t)unit_of_slot(g_slot);
     std::lock_guard<std::mutex> lk(g_mu);
     for (uint32_t p : g_pads) {
         if (vm_read32(p) != kPadVt || vm_read32(p + 0x14) != unit) continue;
@@ -222,6 +239,32 @@ uint32_t find_pad()
         if (plausible(o) && vm_read32(o) == kOwnerVt) return p;
     }
     return 0;
+}
+
+// Key map check (CPU-slot layout, every tick): Player 1's own input block (the pad driver's word, +0x204, under its mask +0x214, and its
+// left stick floats +0x4D0/+0x4D4) against jgh::driver_out of Player 1's pad. It proves the map the ghost uses on its CPU slot with the
+// game's own pad driver. The block is filled after the pad read, so this tick's block is compared with the tick before's pad too.
+void check_keymap(const jgr::Row& r)
+{
+    if (!g.p1pad) g.p1pad = find_pad_of(0);
+    const uint32_t p = g.p1pad;
+    const jgh::DriverOut e = jgh::driver_out(r.pad.buttons, r.pad.lx, r.pad.ly);
+    if (p && vm_read32(p) == kPadVt && vm_read32(p + 0x1FC) == 1) {
+        const uint32_t mask = vm_read32(p + 0x214), w = vm_read32(p + 0x204);
+        g.chk_n++;
+        const bool cur = (e.word & mask) == w, prev = (g.exp_prev & mask) == w;
+        if (cur) g.chk_cur++;
+        if (prev) g.chk_prev++;
+        if (!cur && !prev && g.chk_said < 12) {
+            g.chk_said++;
+            std::printf("[ghost] key map check: tick %u pad %04X %u %u: block word %08X (mask %08X), mapped %08X now / %08X before\n", r.tick,
+                        r.pad.buttons, r.pad.lx, r.pad.ly, w, mask, e.word & mask, g.exp_prev & mask);
+            std::fflush(stdout);
+        }
+        const double sx = fget(p + 0x4D0), sy = fget(p + 0x4D4), ex = e.lx * (2.0 / 254.0) - 1.0, ey = e.ly * (2.0 / 254.0) - 1.0;
+        if (std::isfinite(sx) && std::isfinite(sy)) { g.stick_err += std::fabs(sx - ex) + std::fabs(sy - ey); g.stick_n++; }
+    }
+    g.exp_prev = e.word;
 }
 
 }  // namespace
@@ -276,7 +319,7 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
     }
     if (closed) { if (g.on || g.flipped) release("the fight ended or the offline gate closed"); g.refused = false; return; }
     if (!g.on) return;
-    if (!live || jsp_tr_two_players()) { g.b = 0; g.lx = g.ly = 128; return; }   // a cut: neutral, the ghost waits
+    if (!live || jsp_tr_two_players()) { g.b = 0; g.lx = g.ly = 128; g.serve = false; return; }   // a cut: the AI's own output, the ghost waits
     // the match is over (result) or frozen: nobody moved, acted or lost health for 45 ticks -> the game's CPU driver, a neutral pad
     { bool chg = false;
       for (int k = 0; k < jgr::kFighters; k++) {
@@ -287,7 +330,8 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
       if (chg) { if (g.still >= kStill) { std::printf("[ghost] fight %u: moving again after %u still ticks: the ghost plays on\n", g.fight, g.still); std::fflush(stdout); } g.still = 0; g.moved = true; }
       else g.still++;
       if (g.moved && g.still >= kStill) {   // only after the fight has moved once (the intros stand still too)
-          if (g.flipped || g_home == 1) { set_driver(g.pad, 3); g.flipped = false; }
+          if (g_slot == 0 && (g.flipped || g_home == 1)) { set_driver(g.pad, 3); g.flipped = false; }
+          g.serve = false;
           if (g.still == kStill) { std::printf("[ghost] fight %u: the match looks over (everything stood still %u ticks): the CPU driver until it moves again\n", g.fight, kStill); std::fflush(stdout); }
           g.b = 0; g.lx = g.ly = 128; return;
       } }
@@ -321,11 +365,13 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
     const jgh::Out o = g.pol.tick(me, op, r.vg[team], g.trace ? &tr : nullptr, &decided);
     g.ticks++;
     uint16_t b = 0; uint8_t lx = 128, ly = 128;
-    if (o.cpu || !g.pad) {
-        if (g.pad && (g.flipped || g_home == 1)) set_driver(g.pad, 3);   // the game's CPU plays the slot meanwhile
-        g.flipped = false;
+    if (g_slot != 0) check_keymap(r);
+    const bool ghost_plays = !o.cpu && (g_slot != 0 || g.pad);   // a CPU slot needs no pad object: its AI driver is found by unit
+    if (!ghost_plays) {
+        if (g_slot == 0 && g.pad && (g.flipped || g_home == 1)) set_driver(g.pad, 3);   // the game's CPU plays the slot meanwhile
+        g.flipped = false; g.serve = false;
     } else {
-        if (!g.flipped) { set_driver(g.pad, 1); g.flipped = true; }
+        if (g_slot == 0 && !g.flipped) { set_driver(g.pad, 1); g.flipped = true; }
         b = o.buttons & jgh::kFightButtons;
         if (o.dir && opp >= 0) {
             const double dx = op.x - me.x, dz = op.z - me.z, l = std::sqrt(dx * dx + dz * dz);
@@ -338,14 +384,15 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
         }
     }
     g.b = b; g.lx = lx; g.ly = ly;
+    if (ghost_plays && g_slot != 0) { g.out = jgh::driver_out(b, lx, ly); g.serve = true; }
     if (decided && g.trace)
         std::fprintf(g.trace, "%u,%u,%u,%u,%u,%016llX,%d,%.3f,%s,%u,%u,%u,%d,%d\n", r.tick, tr.src, tr.level, tr.delay, tr.cls, (unsigned long long)tr.key, tr.action,
                      tr.weight, tr.why, b, lx, ly, (int)me.act, opp >= 0 ? (int)op.act : -1);
     if (decided && g.trace && (g.pol.stats().decisions % 8) == 0) std::fflush(g.trace);   // a killed copy keeps its trace
     if (g.ticks % 900 == 0) {   // every 30 s: is the ghost playing?
         const jgh::Stats& s = g.pol.stats();
-        std::printf("[ghost] fight %u: %u ticks, decisions %u, cpu ticks %u, port 1 served %u, pad %08X driver %u, my action %d\n", g.fight, g.ticks, s.decisions,
-                    s.cpu_ticks, g.served, g.pad, g.pad ? vm_read32(g.pad + 0x18) : 0u, (int)me.act);
+        std::printf("[ghost] fight %u: %u ticks, decisions %u, cpu ticks %u, served %u, AI driver calls %u replaced %u, pad %08X driver %u, my action %d\n",
+                    g.fight, g.ticks, s.decisions, s.cpu_ticks, g.served, g.ai_calls, g.ai_served, g.pad, g.pad ? vm_read32(g.pad + 0x1FC) : 0u, (int)me.act);
         std::fflush(stdout);
     }
 #ifdef _WIN32
@@ -355,13 +402,30 @@ extern "C++" void jsp_ghost_play_row(const jgr::Row& r, bool live, bool opened, 
 #endif
 }
 
-// jsp_game.cpp game_pad_filter, port 1 in a 1 Player game: 1 = the ghost's pad was served (the ghost plays and holds the slot now).
-extern "C" int jsp_ghost_play_pad1(uint16_t* b, uint16_t* lx, uint16_t* ly)
+// func_000BDD48(out, unit, ...), the AI driver: enter (from jsp_six_aipad_enter) notes the output and the stack pointer when the call
+// is for the ghost's unit; leave (from jsp_six_noop, the leave of many hooks: the stack pointer picks this call's own leave) writes the
+// ghost's word and sticks over the AI's. Nothing is written while the ghost has no answer (the AI's output stands), in a cut, after the
+// match, or with the ghost off (feat_3v3.cpp calls these only while g_ghost_play_on).
+namespace { thread_local uint32_t t_ai_out = 0; thread_local uint64_t t_ai_sp = 0; }
+extern "C" void jsp_ghost_aipad_enter(ppu_context* ctx)
 {
-    if (!g.on || !g.flipped || g_slot == 0) return 0;
-    *b = g.b; *lx = g.lx; *ly = g.ly;
-    g.served++;
-    return 1;
+    if (!g.on || g_slot == 0) return;
+    const uint32_t unit = (uint32_t)ctx->gpr[4];
+    if (unit != g.unit) { g.ai_other++; return; }
+    g.ai_calls++;
+    if (!g.serve) return;
+    t_ai_out = (uint32_t)ctx->gpr[3]; t_ai_sp = ctx->gpr[1];
+}
+extern "C" void jsp_ghost_aipad_leave(ppu_context* ctx)
+{
+    if (!t_ai_out || ctx->gpr[1] != t_ai_sp) return;
+    const uint32_t o = t_ai_out; t_ai_out = 0; t_ai_sp = 0;
+    if (!g.on || !g.serve || !plausible(o)) return;
+    vm_write32(o, g.out.word);
+    vm_write8(o + 4, g.out.lx); vm_write8(o + 5, g.out.ly); vm_write8(o + 6, g.out.rx); vm_write8(o + 7, g.out.ry);
+    g.ai_served++; g.served++;
+    static int said = 0;
+    if (said < 3) { said++; std::printf("[ghost] the ghost's input went into unit %u's AI driver output (word %08X, stick %u %u)\n", g.unit, g.out.word, g.out.lx, g.out.ly); std::fflush(stdout); }
 }
 
 // jsp_ghost_rec.cpp, port 0's read after jsp_ghost_play_row (slot-0 test mode only): 1 = the ghost's pad replaced Player 1's.
@@ -378,10 +442,8 @@ extern "C" int jsp_ghost_play_pad0(uint16_t* b, uint16_t* lx, uint16_t* ly)
 extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on);   // jsp_ghost_rec.cpp: 0 = not this disc (US 1.00 only)
 extern "C" int jsp_ghost_rec_span_open(void);
 
-// THE DRIVER SEAM (GT0): the slot a Training ghost plays. The product layout is slot 2, the human's opponent; Phase 1's driver cannot
-// drive a CPU slot yet (P1_RESULTS.md section 4: the CPU slot's pad does not read port 1), so until feat/ghost-p2 lands the in-game dev
-// checks set JSP_GHOST_SLOT=0: the ghost plays Player 1's pad against the game's CPU. Only this function and the pad served below change
-// when ghost-p2 lands.
+// THE DRIVER SEAM (GT0): the slot a Training ghost plays: slot 2, the human's opponent, through its AI driver's output (feat/ghost-p2).
+// JSP_GHOST_SLOT=0 (test only) keeps Phase 1's layout: the ghost on Player 1's pad against the game's CPU.
 extern "C" int jsp_ghost_gt_slot(void)
 {
     char v[8] = {};

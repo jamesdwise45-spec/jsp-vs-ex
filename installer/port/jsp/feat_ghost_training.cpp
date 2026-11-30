@@ -52,6 +52,7 @@ extern "C" int jsp_tr_flag(int which, int set);       // 0 Unlimited Stamina, 1 
 extern "C" int train_opt_value(int what, int set);    // feat_training_opts.cpp: 0 CPU Level, 1 CPU Behavior, 2 Support cooldown off, 3 Burst
 extern "C" uint32_t jsp_ghost_mode_vt(void);          // jsp_ghost_rec.cpp: the battle mode object's class
 extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on);
+extern "C" int jsp_tr_undummy(void);                // jsp_game.cpp: the dummy's pads back on the CPU driver
 extern "C" int jsp_setting_get(const char* key, char* out, int n);
 extern "C" void jsp_setting_set_live(const char* key, const char* value);
 extern "C" __attribute__((weak)) int jsp_net_lobby_phase(void);
@@ -342,6 +343,8 @@ extern "C" void jsp_gt_tick(void)
     if (g_flow.live()) {
         const jgt::TrainState want = g_rules.enter(state_now(), g_flow.level());
         if (!(state_now() == want)) state_set(want);
+        // CPU: Fight, never the dummy (ghost-p2: the ghost rides the CPU slot's AI driver, which a Stand dummy's pad on driver 1 never calls)
+        if (const int k = jsp_tr_undummy()) { char b[16]; std::snprintf(b, sizeof b, "%d", k); say("the dummy's pad back on the CPU driver (%s)", b); }
     } else if (g_rules.active()) { state_set(g_rules.leave()); say("practice settings put back"); }
     if (!g_flow.live() && !g_flow.armed() && !g_flow.pending()) restore_time("ghost mode is off");
     // the match's end: the local win / loss count (no J-Points or records)

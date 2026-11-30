@@ -122,9 +122,8 @@ extern "C" volatile int g_ghost_rec_on;
 extern "C" __attribute__((weak)) void jsp_ghost_rec_install(void);
 extern "C" __attribute__((weak)) void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr);
 extern "C" __attribute__((weak)) void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint16_t rx, uint16_t ry);
-/* jsp_ghost.cpp (ENHANCEMENT, opt-in JSP_GHOST_PLAY=<file>: a ghost plays a CPU slot through port 1, offline fights only); weak: absent = none */
+/* jsp_ghost.cpp (ENHANCEMENT, opt-in JSP_GHOST_PLAY=<file>: a ghost plays a CPU slot through its AI driver, offline fights only) */
 extern "C" volatile int g_ghost_play_on;
-extern "C" __attribute__((weak)) int jsp_ghost_play_pad1(uint16_t* b, uint16_t* lx, uint16_t* ly);
 /* feat_ghost_training.cpp (GT0, offline only): a ghost match in Training is a standard match; weak: absent = no ghost match */
 extern "C" __attribute__((weak)) int jsp_gt_match(void);        /* 1: this fight is a ghost match (Training's practice rules are off) */
 extern "C" __attribute__((weak)) int jsp_gt_stage_time(void);   /* the time limit Stage Select locks: 0 Unlimited, 300 a ghost match */
@@ -2898,7 +2897,7 @@ int training_icall(uint32_t target, uint64_t* gpr)
             g_pads[g_npads++] = o;
             const uint32_t slot = vm_read32(o + 0x14);
             const int mask = dummy_mask | g_dummy_live | (g_tb_mode ? 0xE : 0);   /* Turn-based: no AI, whatever the stars */
-            if (training_active() && vm_read32(o + 0x18) == 3 && slot < 4 && ((mask >> slot) & 1) && g_ndummy < 4) {
+            if (training_practice_rules() && vm_read32(o + 0x18) == 3 && slot < 4 && ((mask >> slot) & 1) && g_ndummy < 4) {   /* GT0: never in a ghost match */
                 g_dummy_pads[g_ndummy++] = o;
                 vm_write32(o + 0x18, 1);
                 vm_write32(o + 0x1FC, 1);
@@ -4007,6 +4006,8 @@ void auto_fight(uint16_t* b, uint16_t* lx, uint16_t* ly)
                 vm_write32(setup_field(2, 0x08), 0); vm_write32(setup_field(2, 0x0C), (uint32_t)force_opp);
                 if (pa >= 0) { vm_write32(setup_field(1, 0x08), 0); vm_write32(setup_field(1, 0x0C), (uint32_t)pa); }
                 if (pb >= 0) { vm_write32(setup_field(3, 0x08), 0); vm_write32(setup_field(3, 0x0C), (uint32_t)pb); }
+                /* AUTO_FB="none none" (test only, ghost P2): a 1 vs 1 Free Battle (with the supports): the partner slots take no part */
+                if (std::strncmp(fb, "none", 4) == 0) { vm_write32(setup_field(1, 0x08), 2); vm_write32(setup_field(3, 0x08), 2); }
                 if (force_sup >= 0) { vm_write32(setup_field(4, 0x08), 0); vm_write32(setup_field(4, 0x0C), (uint32_t)force_sup); }
                 /* Player 1 is a CPU too, so all four fight (AUTO_FB_P1=1 keeps Player 1 on the pad) */
                 { const char* p1 = std::getenv("AUTO_FB_P1"); if (!(p1 && p1[0] == '1')) vm_write32(setup_field(0, 0x00), 2); }
@@ -4332,7 +4333,6 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
      * viewer's list must see (and keep from the hidden grid) those presses too */
     if (model_preview_pad) model_preview_pad(port, b, lx, ly);   /* feat_model_preview.cpp */
     if (port == 1 && g_tb_running && !pause_up()) { *b = g_tb_buttons[1]; *lx = g_tb_lx[1]; *ly = g_tb_ly[1]; }
-    else if (port == 1 && g_ghost_play_on && !g_two_players && jsp_ghost_play_pad1 && !pause_up() && jsp_ghost_play_pad1(b, lx, ly)) {}   /* the ghost's pad (jsp_ghost.cpp; 0 = off, the default) */
     else if (port == 1 && !g_two_players) {
         static const bool always = [] { const char* e = std::getenv("PAD_P2_ALWAYS"); return e && *e == '1'; }();
         if (!always) { *b = 0; *lx = 128; *ly = 128; return; }
@@ -4780,6 +4780,19 @@ extern "C" int jsp_tr_fighters(uint32_t* health, uint32_t* place, int* slot, int
     return n;
 }
 extern "C" int jsp_tr_dummy_pads(uint32_t* pads, int max) { int n = 0; for (; n < g_ndummy && n < max; n++) pads[n] = g_dummy_pads[n]; return n; }
+/* GT0 (feat_ghost_training.cpp, every tick of a ghost match): the opponent is never the training dummy. A pad the dummy rule handed to the
+ * human driver (Stand: +0x18 / +0x1FC = 1) goes back to the CPU driver (3), so the AI driver keeps being called for that unit (the ghost's
+ * route on its CPU slot, feat/ghost-p2); the list is cleared so its getters answer again. Returns how many pads were put back. */
+extern "C" int jsp_tr_undummy(void)
+{
+    int n = 0;
+    for (int k = 0; k < g_ndummy; k++) {
+        const uint32_t o = g_dummy_pads[k];
+        if (o >= 0x10000u && o < 0xF0000000u && vm_read32(o) == 0x00875858u && vm_read32(o + 0x18) != 3) { vm_write32(o + 0x18, 3); vm_write32(o + 0x1FC, 3); n++; }
+    }
+    g_ndummy = 0;
+    return n;
+}
 /* The battle numbers its fighters differently from the setup slots: unit 0 Player 1, unit 1 the other team's first fighter (slot 2),
  * unit 2 Player 1's partner (slot 1), unit 3 the other team's second (slot 3). */
 extern "C" int jsp_tr_unit_of_slot(int slot) { return slot == 0 ? 0 : slot == 2 ? 1 : slot == 1 ? 2 : 3; }
