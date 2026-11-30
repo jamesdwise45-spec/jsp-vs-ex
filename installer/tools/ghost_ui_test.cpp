@@ -3,6 +3,7 @@
 // rows), the 60 % floor, the restart ask in a match, and every string: each row has a label, a value and a help line, all ASCII, help and
 // toasts at most 90 letters. A fake Host stands in for the glue (lane 4). No game, no GPU, nothing written.
 //   bash installer/tools/ghost_ui_test.sh
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -120,7 +121,8 @@ int main(int argc, char** argv)
         CHECK(m.is_open() && m.active() && m.screen() == kScrSetup && m.setup_step() == 1);
         Model::Setup s = m.setup();
         CHECK(s.title == "Step 1 of 4: Name and icon" && s.body.find("Jim") != std::string::npos && s.body.find("Goku") != std::string::npos);
-        m.press(kSquare); CHECK(m.setup().body != s.body);                     // another name
+        CHECK(s.change == "Another name" && s.body2 == "Square: another name for your ghost.");
+        m.press(kSquare); CHECK(m.setup().body != s.body && m.setup().body.find("called ") != std::string::npos);   // another name, no other screen
         m.press(kSquare); m.press(kSquare); m.press(kSquare); m.press(kSquare); m.press(kSquare);
         for (int i = 0; i < 12; i++) { CHECK(m.setup().body.size() <= 90); m.press(kSquare); }
         while (m.setup().body.find("called Jim,") == std::string::npos) m.press(kSquare);
@@ -380,6 +382,14 @@ int main(int argc, char** argv)
         }
         CHECK(keys > 0 && same == keys && guard_up == guard_keys);
         std::printf("  synth ghost: %d situations; most-used reply first in all; Defence +3 guard share up or equal in %d of %d attacked spots\n", keys, guard_up, guard_keys);
+    }
+    // in-game words never advertise what is not built (13.S): "next version" only on the Coming next row and card
+    {
+        Fake f; f.res.my_best_ok = false; Model m(&f); m.open();
+        auto later = [](std::string s) { for (char& c : s) c = char(std::tolower((unsigned char)c)); return s.find("next version") != std::string::npos || s.find("coming later") != std::string::npos || s.find("next build") != std::string::npos; };
+        for (int st = 1; st <= 4 && m.setup_step(); st++) { const Model::Setup s = m.setup(); CHECK(!later(s.body) && !later(s.body2) && !later(s.title)); m.press(kCross); if (st == 4) break; }
+        Fake g; g.setup = true; Model n(&g); n.open();
+        for (int r = 0; r < n.rows(); r++) if (n.row_type(r) != R_NEXT) CHECK(!later(n.label(r)) && !later(n.value(r)) && !later(n.help(r)));
     }
     std::printf("ghost_ui_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
