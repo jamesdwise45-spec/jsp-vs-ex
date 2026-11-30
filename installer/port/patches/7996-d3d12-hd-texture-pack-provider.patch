@@ -7,13 +7,13 @@ second loader, and both read and decrypt keys through the provider (load: the .d
 until a key is ready, as in 7995. The queue wakes the loaders through a semaphore (was an event). A pack that did not open lists no
 key, and the upload path then stops hashing (hdtex_any_on is 0 unless TEX_DUMP is on). Ready images stay in a RAM cache of
 HDTEX_RAM_MB MB (default 1024, at least 64): past it, the least recently used ready images are freed on the render thread (the only
-reader of an image; its slot already holds the GPU copy) down to 7/8 of the budget, and read again from the pack when a slot needs
+reader of an image; its slot already holds the GPU copy; an image not yet uploaded is never freed) down to 7/8 of the budget, and read again from the pack when a slot needs
 them. A key whose blob fails (bad tag) or whose resource cannot be created is never offered again (its image is freed). Display
 only, as 7995: guest memory is never written, nothing waits for a load. Without a provider and without TEX_HD_DIR nothing changes.
 Code: libs/video/rsx_texpack.h only; host test libs/video/tests/test_texpack.c (`<tmp> provider` and `<tmp> deadpack` modes).
 
 diff --git a/libs/video/rsx_texpack.h b/libs/video/rsx_texpack.h
-index 40ee79d..aabeace 100644
+index 40ee79d..e6c6ab2 100644
 --- a/libs/video/rsx_texpack.h
 +++ b/libs/video/rsx_texpack.h
 @@ -19,8 +19,17 @@
@@ -219,7 +219,7 @@ index 40ee79d..aabeace 100644
      HANDLE th = CreateThread(NULL, 0, hdt_loader_main, (LPVOID)d, 0, NULL);
      if (!th) return 0;
      SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
-@@ -652,6 +717,40 @@ static hdt_ent* hdt_find_ent(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt
+@@ -652,6 +717,43 @@ static hdt_ent* hdt_find_ent(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt
      return (hdt_ent*)bsearch(&k, s_hdt_ents, (size_t)s_hdt_nents, sizeof k, hdt_ent_cmp);
  }
  
@@ -230,6 +230,7 @@ index 40ee79d..aabeace 100644
 +    hdtex_img* im = e->img;
 +    e->img = NULL;
 +    InterlockedAdd64(&s_hdt_ram, -(LONG64)e->bytes); e->bytes = 0;
++    e->last = 0;   /* a reload starts as not yet uploaded */
 +    MemoryBarrier();
 +    InterlockedExchange(&e->state, to);
 +    if (im) { free(im->owner); free(im); }
@@ -248,7 +249,9 @@ index 40ee79d..aabeace 100644
 +    hdt_ent** v = (hdt_ent**)malloc(sizeof *v * (size_t)(s_hdt_nents ? s_hdt_nents : 1));
 +    if (!v) return;
 +    int n = 0;
-+    for (int i = 0; i < s_hdt_nents; i++) if (&s_hdt_ents[i] != keep && s_hdt_ents[i].state == 2) v[n++] = &s_hdt_ents[i];
++    /* only images the backend has already taken (last != 0): a ready image not yet uploaded is never freed before its first use */
++    for (int i = 0; i < s_hdt_nents; i++)
++        if (&s_hdt_ents[i] != keep && s_hdt_ents[i].state == 2 && s_hdt_ents[i].last) v[n++] = &s_hdt_ents[i];
 +    qsort(v, (size_t)n, sizeof *v, hdt_last_cmp);
 +    for (int i = 0; i < n && s_hdt_ram > goal; i++) hdt_release_img(v[i], 0);
 +    free(v);
@@ -260,7 +263,7 @@ index 40ee79d..aabeace 100644
  /* Render thread. -> 0 no replacement (none listed, or it failed), 1 pending (draw the original; ask again later),
   * 2 ready (*img). A listed key is queued for loading on its first query. */
  static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const hdtex_img** img)
-@@ -662,14 +761,15 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
+@@ -662,14 +764,15 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
      hdt_ent* e = hdt_find_ent(hash, w, h, fmt);
      if (!e) return 0;
      const LONG st = e->state;
@@ -279,7 +282,7 @@ index 40ee79d..aabeace 100644
      }
      return 1;
  }
-@@ -678,7 +778,8 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
+@@ -678,7 +781,8 @@ static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const
  static void hdtex_mark_failed(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt)
  {
      hdt_ent* e = (s_hdt_ready && s_hdt_nents) ? hdt_find_ent(hash, w, h, fmt) : NULL;
@@ -290,7 +293,7 @@ index 40ee79d..aabeace 100644
  
  #endif /* _WIN32 */
 diff --git a/libs/video/tests/test_texpack.c b/libs/video/tests/test_texpack.c
-index 9284192..d324bc7 100644
+index 9284192..573aeb3 100644
 --- a/libs/video/tests/test_texpack.c
 +++ b/libs/video/tests/test_texpack.c
 @@ -1,6 +1,10 @@
@@ -304,7 +307,7 @@ index 9284192..d324bc7 100644
   *
   *   clang -std=gnu17 -Wall -Wextra -I libs/video -o test_texpack.exe libs/video/tests/test_texpack.c && test_texpack.exe
   */
-@@ -243,10 +247,96 @@ static void test_threads(const char* tmp)
+@@ -243,10 +247,98 @@ static void test_threads(const char* tmp)
      hdtex_mark_failed(0x1111222233334444ull, 16, 16, 0x86);
      CHECK(hdtex_find(0x1111222233334444ull, 16, 16, 0x86, &im) == 0);
  }
@@ -363,6 +366,8 @@ index 9284192..d324bc7 100644
 +    for (int i = 0; i < FP_N; i++) hdtex_find(fp_hash(i), 32, 32, 0x88, &im);
 +    for (int i = 0; i < FP_N; i++) if (i != 3 && i > 2) { int st = fp_wait(fp_hash(i), &im); CHECK(st == 2 && im && im->w == 128 && im->kind == HDT_K_RGBA8); }
 +    CHECK(s_fp_tid[0] && s_fp_tid[1] && s_fp_tid[0] != s_fp_tid[1]);
++    /* keys 0-2 were loaded but never handed to the backend (last == 0): over budget, they must not be the ones freed */
++    for (int i = 0; i < 3; i++) CHECK(s_hdt_ents[i].state == 2 && s_hdt_ents[i].last == 0 && s_hdt_ents[i].img);
 +    CHECK(fp_wait(fp_hash(3), &im) == 0 && s_fp_loads[3] == 1);  /* bad blob: original, never asked again */
 +    CHECK(hdtex_find(fp_hash(3), 32, 32, 0x88, &im) == 0 && s_fp_loads[3] == 1);
 +    CHECK(hdtex_find(0x77ull, 32, 32, 0x88, &im) == 0);          /* not in the pack */
