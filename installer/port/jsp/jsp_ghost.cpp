@@ -502,6 +502,14 @@ extern "C++" bool jsp_ghost_gt_now(const jgh::Ghost** gh, const jgh::Ghost** hou
     *me = g.me_o; *opp = g.op_o; *vg = g.vg_o; *prev = g.pol.prev_cls();
     return true;
 }
+// GT1 (lane gt0, the after-match panel): a copy of the action the ghost plays now; false = none (the CPU fills in, hit-stun, not on)
+extern "C++" bool jsp_ghost_gt_act(jgh::Action* out)
+{
+    const jgh::Action* a = g.on ? g.pol.now_action() : nullptr;
+    if (!a) return false;
+    *out = *a;
+    return true;
+}
 // The fight was restarted by the game's Restart (no reload, so the recorder's fight span may stay open): the ghost begins this match
 // afresh (new policy, new seed, the armed ghost and level). 0 = no ghost armed.
 extern "C" int jsp_ghost_gt_begin(void)

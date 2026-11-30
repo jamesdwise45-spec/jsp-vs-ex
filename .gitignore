@@ -183,8 +183,11 @@ __pycache__/
 !/installer/tools/online_settings_test.sh
 !/installer/tools/port_menu_test.cpp
 !/installer/tools/port_menu_test.sh
+!/installer/tools/hdtex_texpack_test.sh
 !/installer/tools/version_line_test.cpp
 !/installer/tools/version_line_test.sh
+!/installer/tools/safemode_test.cpp
+!/installer/tools/safemode_test.sh
 !/installer/tools/net_badge_test.cpp
 !/installer/tools/net_badge_test.sh
 !/installer/tools/net_delay_rule_test.cpp

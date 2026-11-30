@@ -82,11 +82,57 @@ class Rules {
 public:
     bool active() const { return on_; }
     TrainState enter(const TrainState& now, int level) { if (!on_) { saved_ = now; on_ = true; } return standard_state(now, level); }
+    // GT1: a "Practice this" drill: the player's own practice settings, but the CPU slot fights (the ghost rides its AI driver)
+    TrainState enter_drill(const TrainState& now, int level) { if (!on_) { saved_ = now; on_ = true; } TrainState m = saved_; m.stars = fallback_stars(level); return m; }
     TrainState leave() { on_ = false; return saved_; }
     const TrainState& saved() const { return saved_; }
 private:
     bool on_ = false;
     TrainState saved_;
+};
+
+// ---- GT1: the live fight timer (run g8: the battle settings said 300 but the HUD showed TIME infinity: the game's Restart keeps the
+// fight's own timer). The fight's time rule is an object of class 0x00879730 (made by the battle world's rule factory 0x0003018C,
+// constructor 0x00101564; its update 0x001015E4 is vtable slot 0x10). func_00101434 sets it up from the world's time limit (world + 8)
+// through func_00100E98: R+0x14 / R+0x18 the limit in ticks, R+0x1C the limit in seconds, R+0x28 1 = unlimited. The update
+// func_00100F80 compares the counter at R+0x2C (+0 / +4, one a tick) with R+0x18; when it is reached it writes time up into the round
+// result (M+0 = 4, M+4 = 2) and ends the round; every tick it sends the HUD timer the seconds left and the unlimited flag, so the HUD
+// follows the flag. Ticks a second: *(0x0094B790 + 4) (func_00717C9C; 60 expected). ASSUMPTION: static analysis of the US 1.00 code.
+inline constexpr uint32_t kRuleVt = 0x00879730u, kRuleUpdate = 0x001015E4u;
+struct RuleTime { uint32_t t0 = 0, t1 = 0, secs = 0, unlimited = 1, c0 = 0, c1 = 0; };   // R+0x14, +0x18, +0x1C, +0x28, +0x2C, +0x30
+struct TimerWrite { bool write = false; RuleTime v; const char* why = ""; };
+class TimerFix {
+public:
+    // want: the seconds this fight must run (0 = Training's unlimited); rate: the game's ticks a second; rule: the rule object (its address,
+    // only to see a new fight's object); r: its fields now. Returns what to write (write false: nothing).
+    TimerWrite step(int want, uint32_t rate, uint32_t rule, const RuleTime& r)
+    {
+        TimerWrite w; w.v = r;
+        if (rule != rule_) { rule_ = rule; ours_ = false; last_c1_ = r.c1; }
+        if (rate < 1 || rate > 240) rate = 60;
+        const bool back = r.c1 + rate < last_c1_;   // the counter went back by more than a second: the game restarted the round
+        last_c1_ = r.c1;
+        if (want > 0) {
+            const bool need = r.unlimited != 0 || (ours_ && (back || r.secs != (uint32_t)want));
+            if (!need) return w;
+            w.v.unlimited = 0; w.v.secs = (uint32_t)want;
+            w.v.t1 = r.c1 + rate * (uint32_t)want; w.v.t0 = r.c0 + rate * (uint32_t)want;
+            w.write = true; w.why = r.unlimited ? "the fight had no time limit" : back ? "the round restarted" : "another limit";
+            ours_ = true;
+            return w;
+        }
+        if (ours_ && r.unlimited == 0) {   // practice again: the fight's own Unlimited back (as func_00100E98 sets it for 0)
+            w.v.unlimited = 1; w.v.t0 = w.v.t1 = w.v.secs = 0;
+            w.write = true; w.why = "practice rules: unlimited again";
+        }
+        ours_ = false;
+        return w;
+    }
+    bool ours() const { return ours_; }
+    void forget() { rule_ = 0; ours_ = false; last_c1_ = 0; }
+private:
+    uint32_t rule_ = 0, last_c1_ = 0;
+    bool ours_ = false;
 };
 
 inline std::vector<std::string> style_tags(const jgh::Ghost& g);   // below (GT1)
@@ -118,7 +164,10 @@ inline bool is_ghost_name(const std::string& n)
 }
 
 // ---- "What would they do here?" ---------------------------------------------------------------------------------------------------------
-struct Reply { int action = -1; int cls = jgh::kU; uint8_t dir = 0; uint16_t count = 0; double share = 0; };
+// GT1 (g8: three different actions all read "Wait"): the reply also keeps what the action does: its presses, its length (ticks, 30 a
+// second) and the modifier held with its presses (R1 / L1 / L2 / R2, the default layout's keys).
+struct Reply { int action = -1; int cls = jgh::kU; uint8_t dir = 0; uint16_t count = 0; double share = 0;
+               int presses = 0; int ticks = 0; uint16_t mod = 0; bool attack_btn = false; };
 struct Think {
     bool ok = false;             // a trusted entry was found (else the game's own CPU would answer)
     bool house = false;          // ... in the house ghost
@@ -145,6 +194,20 @@ inline uint8_t main_dir(const jgh::Action& a)
     for (int i = 0; i < a.steps && i < jgh::kMaxSteps; i++) if (a.s[i].dir && a.s[i].ticks > best) { best = a.s[i].ticks; d = a.s[i].dir; }
     return d;
 }
+// GT1: what an action does, for the reply words: press edges of the attack buttons (Square Triangle Circle Cross), its length, the
+// modifier held with them (R1 0x0800, L1 0x0400, L2 0x0100, R2 0x0200)
+inline constexpr uint16_t kAttackBtns = 0x8000u | 0x1000u | 0x2000u | 0x4000u, kModBtns = 0x0800u | 0x0400u | 0x0100u | 0x0200u;
+inline void describe(const jgh::Action& a, Reply* r)
+{
+    uint16_t prev = 0; int presses = 0, ticks = 0; uint16_t mod = 0; bool atk = false;
+    for (int i = 0; i < a.steps && i < jgh::kMaxSteps; i++) {
+        const uint16_t b = a.s[i].buttons;
+        if ((b & kAttackBtns) & ~(prev & kAttackBtns)) presses++;
+        if (b & kAttackBtns) { atk = true; if (!mod) mod = b & kModBtns; }
+        prev = b; ticks += a.s[i].ticks;
+    }
+    r->presses = presses; r->ticks = a.ticks ? a.ticks : ticks; r->mod = mod; r->attack_btn = atk;
+}
 // me = the ghost's fighter, opp = the player now, vg = the ghost's team gauge (-1 unknown), prev = the class of its last chunk (kU none).
 // No reaction delay: the situation as it stands while paused (opp_then = opp).
 inline Think what_would(const jgh::Ghost& g, const jgh::Ghost* house, const jgh::Obs& me, const jgh::Obs& opp, int32_t vg, int prev)
@@ -165,6 +228,7 @@ inline Think what_would(const jgh::Ghost& g, const jgh::Ghost* house, const jgh:
     for (unsigned j = 0; j < e->n; j++) {
         const jgh::Choice& c = src->choi[e->first + j];
         Reply r; r.action = c.action; r.count = c.count; r.cls = src->act[c.action].cls; r.dir = main_dir(src->act[c.action]);
+        describe(src->act[c.action], &r);
         all.push_back(r); sum += c.count;
     }
     t.total = e->total;
@@ -173,17 +237,23 @@ inline Think what_would(const jgh::Ghost& g, const jgh::Ghost* house, const jgh:
     return t;
 }
 // A reply in plain words, from its class and its stick (relative to the line to the opponent: 1 toward, 5 away, 3 / 7 the sides)
+// GT1: the move itself, not only its class (g8 showed "Wait" three times): a walk and its way, how long a wait or guard lasts, how many
+// presses a string has, the modifier of a special, a jump with or without an attack. Short: the value column holds about 22 letters.
+inline std::string secs_text(int ticks) { char b[16]; std::snprintf(b, sizeof b, "%.1fs", (ticks < 0 ? 0 : ticks) / 30.0); return b; }
+inline const char* mod_name(uint16_t m) { return (m & 0x0800u) ? "R1" : (m & 0x0400u) ? "L1" : (m & 0x0200u) ? "R2" : (m & 0x0100u) ? "L2" : ""; }
 inline std::string reply_words(const Reply& r)
 {
     const bool in = r.dir == 1 || r.dir == 2 || r.dir == 8, out = r.dir >= 4 && r.dir <= 6, side = r.dir == 3 || r.dir == 7;
+    const char* way = in ? " in" : out ? " back" : side ? " around" : "";
+    const std::string n = r.presses > 1 ? " x" + std::to_string(r.presses) : std::string();
     switch (r.cls) {
-    case jgh::kNeutral: return "Wait";
-    case jgh::kMove: return in ? "Dash in" : out ? "Back off" : side ? "Circle" : "Move";
-    case jgh::kLight: return in ? "Rush light" : "Light attack";
-    case jgh::kHeavy: return "Heavy attack";
-    case jgh::kSpecial: return "Special";
-    case jgh::kAir: return "Jump";
-    case jgh::kGuard: return "Guard";
+    case jgh::kNeutral: return (r.dir ? std::string("Walk") + way : std::string("Wait")) + " " + secs_text(r.ticks);
+    case jgh::kMove: return std::string(in ? "Dash in" : out ? "Back off" : side ? "Circle" : "Move") + " " + secs_text(r.ticks);
+    case jgh::kLight: return "Light" + n + way;
+    case jgh::kHeavy: return "Heavy" + n + way;
+    case jgh::kSpecial: { const char* m = mod_name(r.mod); return std::string("Special") + (*m ? std::string(" ") + m : std::string()) + n + way; }
+    case jgh::kAir: return std::string(r.attack_btn ? "Jump attack" : "Jump") + way;
+    case jgh::kGuard: return "Guard " + secs_text(r.ticks);
     default: return "Something else";
     }
 }
@@ -245,11 +315,19 @@ inline std::string summary_line(const jgh::Stats& s, int level)
 }
 // The local win / loss count (no J-Points, records or trophies: the owner 2026-11-29, "1v1, no rewards"). From the last situation of a
 // match: the side still standing won. 0 = not known.
-inline int winner_of(const jgh::Obs& ghost, const jgh::Obs& player)
+// GT1: end = the game's round result (jsp_fight_hash.cpp jsp_fight_end_state: 1 red = the player's team won, 2 blue = the ghost's,
+// 3 time up with no winner written yet, else -1 / 0). A time-up goes to the side with more health left (a share of its own maximum).
+inline int winner_of(const jgh::Obs& ghost, const jgh::Obs& player, int end = -1)
 {
+    if (end == 1) return 1;
+    if (end == 2) return 2;
     if (!ghost.ok || !player.ok) return 0;
     if (player.hp <= 0 && ghost.hp > 0) return 2;    // the ghost won
     if (ghost.hp <= 0 && player.hp > 0) return 1;    // the player won
+    if (end == 3 && ghost.hp_max > 0 && player.hp_max > 0) {
+        const double g = double(ghost.hp) / ghost.hp_max, p = double(player.hp) / player.hp_max;
+        return p > g ? 1 : g > p ? 2 : 0;
+    }
     return 0;
 }
 
@@ -277,39 +355,54 @@ private:
     State st_;
 };
 
+// ---- GT1: the player tag the recorder writes (recorder v2: JSP_GHOST_NAME_P1, a play_settings.txt line); shown on the Record row once on
+inline std::string record_name_help(const std::string& tag)
+{
+    if (tag.empty()) return "On. Saved as Player 1. Name yourself: JSP_GHOST_NAME_P1=<name> in play_settings.txt.";
+    return "On. Your fights are saved as " + tag.substr(0, 31) + ". Left: off.";
+}
+
 // ---- the flow: a ghost match always starts as a new standard match --------------------------------------------------------------------
 // The owner 2026-11-29: "Start Ghost Match" restarts the fight in play right away as a standard match (same fighters and stage); a level
 // change in a match asks "Restart the match at <level>?"; "Back to Training" restarts it with the practice rules. All three go through the
 // game's own Restart row and its Yes / No box: Yes ends the pause (the request is done: commit), No brings the pause list back (dropped:
 // revert). The COM row of Training's Character Select arms the ghost for the fight Stage Select starts.
-enum Req { kReqNone = 0, kReqStart = 1, kReqLevel = 2, kReqBack = 3 };
+// GT1, the owner's ruling: "Practice this" drills use PRACTICE rules (no KO, refill, no timer, the player's settings) while the ghost keeps
+// playing slot 2, the fighters placed where the player lost; the ghost match itself stays standard. kReqDrill goes through the same Restart.
+enum Req { kReqNone = 0, kReqStart = 1, kReqLevel = 2, kReqBack = 3, kReqDrill = 4 };
 inline constexpr int kGameRestart = 3, kGameReselect = 4;   // the game's pause rows (Close 1, Skill table 2, Restart 3, Re-select 4, Return 5)
 class Flow {
 public:
     bool armed() const { return armed_; }          // a ghost is chosen for the coming fight
     bool live() const { return live_; }            // this fight is a ghost match (standard rules)
+    bool drill() const { return drill_; }          // GT1: this fight is a "Practice this" drill (practice rules, the ghost plays)
     int level() const { return level_; }           // the level in play
     int next_level() const { return next_; }       // the Level row's choice
     int pending() const { return req_; }
     // the time limit the next fight must start with (seconds, 0 = Training's unlimited)
     int next_time() const
     {
-        const bool ghost = req_ == kReqBack ? false : (req_ == kReqStart || req_ == kReqLevel) ? true : armed_;
+        const bool ghost = (req_ == kReqBack || req_ == kReqDrill) ? false : (req_ == kReqStart || req_ == kReqLevel) ? true : armed_ && !drill_;
         return ghost ? kStandardTime : 0;
     }
     void set_next(int l) { next_ = l < 1 ? 1 : l > 4 ? 4 : l; if (!live_) level_ = next_; }
-    // practice: "Start Ghost Match" (returns the game row to do, 0 = refused)
+    // practice (or a drill): "Start Ghost Match" (returns the game row to do, 0 = refused)
     int start() { if (live_ || req_) return 0; req_ = kReqStart; return kGameRestart; }
     // a match: Cross on Level with another level chosen
     int restart_at() { if (!live_ || req_ || next_ == level_) return 0; req_ = kReqLevel; return kGameRestart; }
     // a match: "Back to Training"
     int back() { if (!live_ || req_) return 0; req_ = kReqBack; return kGameRestart; }
+    // GT1: "Practice this" (in a match or after one; the caller checks that a report exists)
+    int drill_req() { if (req_ || drill_) return 0; req_ = kReqDrill; return kGameRestart; }
+    // GT1: "End drill": practice as before, no restart (the rules are practice already); true = a drill was on
+    bool end_drill() { if (!drill_ || req_) return false; drill_ = false; armed_ = false; return true; }
     // the game said Yes (the pause ended after the request): the fight restarts under the new rules
     void commit()
     {
-        if (req_ == kReqStart) { armed_ = true; live_ = true; level_ = next_; }
+        if (req_ == kReqStart) { armed_ = true; live_ = true; drill_ = false; level_ = next_; }
         else if (req_ == kReqLevel) level_ = next_;
         else if (req_ == kReqBack) { armed_ = false; live_ = false; }
+        else if (req_ == kReqDrill) { armed_ = true; live_ = false; drill_ = true; }
         req_ = kReqNone;
     }
     // the game said No (its pause list is back): nothing changes; a level choice goes back to the level in play
@@ -317,28 +410,38 @@ public:
     // Character Select's COM row: Ghost on / off for the fight Stage Select starts
     void cs_arm(bool on) { armed_ = on; if (on) level_ = next_; }
     // a new fight opened from Stage Select (or the game's Fight again): a ghost match when armed
-    void fight_open() { if (!req_) live_ = armed_; }
+    void fight_open() { if (!req_) live_ = armed_ && !drill_; }
     // Training left (the main menu) or ghost mode refused (offline gate, 2 Players, no ghost): everything off
-    void off() { armed_ = false; live_ = false; req_ = kReqNone; }
+    void off() { armed_ = false; live_ = false; drill_ = false; req_ = kReqNone; }
 private:
-    bool armed_ = false, live_ = false;
+    bool armed_ = false, live_ = false, drill_ = false;
     int level_ = kDefaultLevel, next_ = kDefaultLevel, req_ = kReqNone;
 };
 
 // ---- the menu rows ----------------------------------------------------------------------------------------------------------------------
 // Practice (a Training fight): one "Ghost" category. A ghost match: "Ghost", "What would they do?" (entered on purpose), "This Match".
 enum RowId { G_GHOST = 0, G_LEVEL, G_START, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS,
-             G_VS, G_DELETE, kRowIds };   // GT1: G_VS your record against this ghost (ghost_progress.txt), G_DELETE "Delete my recordings"
+             G_VS, G_DELETE, G_LOST, G_GOTO, G_DRILL, kRowIds };   // GT1: G_VS your record against this ghost (ghost_progress.txt), G_DELETE
+             // "Delete my recordings"; the after-match panel: G_LOST where you lost, G_GOTO their go-to punish, G_DRILL "Practice this"
 enum Kind { kValue = 0, kAction = 1, kInfo = 2, kLocked = 3 };
-inline std::vector<int> rows_for(bool match)
+// match: a ghost match is on; drill: a "Practice this" drill is on; report: a finished ghost match left its after-match panel
+inline std::vector<int> rows_for(bool match, bool drill, bool report)
 {
-    if (match) return { G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, G_VS };
+    if (match) {
+        std::vector<int> v{ G_GHOST, G_LEVEL, G_RECORD, G_BACK, G_THINK1, G_THINK2, G_THINK3, G_SURE, G_PLAYED, G_HOUSE, G_CPU, G_PUNISH, G_WINS, G_VS };
+        if (report) { v.push_back(G_LOST); v.push_back(G_GOTO); v.push_back(G_DRILL); }   // the last match's panel (a match in play: the one before)
+        return v;
+    }
+    if (drill) return { G_DRILL, G_START, G_BACK, G_LOST, G_GOTO, G_GHOST, G_LEVEL };   // the drill: what it is, fight for real again, end it
+    if (report) return { G_START, G_LOST, G_GOTO, G_DRILL, G_GHOST, G_LEVEL, G_VS, G_RECORD, G_DELETE };   // after a match: its panel first
     return { G_START, G_GHOST, G_LEVEL, G_VS, G_RECORD, G_DELETE };   // the first row starts a match: Start, Down, Cross, Cross, Up, Cross
 }
+inline std::vector<int> rows_for(bool match) { return rows_for(match, false, false); }
 inline int cat_of(int id, bool match = true)
 {
     if (id == G_VS) return match ? 2 : 0;
     if (id == G_DELETE) return 0;
+    if (id == G_LOST || id == G_GOTO || id == G_DRILL) return match ? 2 : 0;
     return id >= G_PLAYED ? 2 : id >= G_THINK1 ? 1 : 0;
 }
 inline int cats_for(bool match) { return match ? 3 : 1; }
@@ -362,6 +465,9 @@ inline const char* row_label(int id)
     case G_WINS: return "Wins - losses";
     case G_VS: return "Your record";
     case G_DELETE: return "Delete my recordings";
+    case G_LOST: return "Where you lost";
+    case G_GOTO: return "Their go-to punish";
+    case G_DRILL: return "Practice this";
     default: return "Ghost";
     }
 }
@@ -377,6 +483,9 @@ inline const char* row_help(int id)
     case G_WINS: return "Your wins and losses against ghosts this session. No J-Points or records.";
     case G_VS: return "Your wins and losses against this ghost at this level, kept on this PC (ghost_progress.txt).";
     case G_DELETE: return "Deletes every fight recording on this PC. Cross, then Cross again to confirm.";
+    case G_LOST: return "Where the ghost did most of its damage to you in the last match.";
+    case G_GOTO: return "The moves the ghost hit you with right after your attacks, most used first.";
+    case G_DRILL: return "Cross: practice that spot against the ghost. Practice rules: no KO, health refills, no timer.";
     default: return "This match so far. Testers: please report these numbers.";
     }
 }
@@ -521,8 +630,145 @@ inline std::string fight_label(const std::string& alias, int level)
     std::string a = alias.substr(0, 12);
     return "Fight " + a + " (" + level_name(level) + ")";
 }
-// polls of the game's box seen so far -> the button to add this poll (0x0010 Up once, on the 3rd and 4th poll the box is up)
-inline uint16_t box_nudge(int polls_seen) { return (polls_seen == 3 || polls_seen == 4) ? uint16_t(0x0010) : uint16_t(0); }
+// The box is watched through its own cursor (the pause layer's row): Up is held from kNudgeFromMs after the box shows until the cursor
+// leaves the row it opened on (No), then never again for this request. Run g6 showed that a fixed poll count misses the box.
+inline constexpr unsigned kNudgeFromMs = 250, kNudgeToMs = 1500;
+struct BoxNudge {
+    bool seen = false, done = false; int row0 = 0; unsigned t0 = 0;
+    void reset() { *this = BoxNudge(); }
+    // now_ms: a clock; box_up: the game's Yes / No box is the top layer; row: its cursor. Returns the button to add (0x0010 Up) or 0.
+    uint16_t poll(unsigned now_ms, bool box_up, int row)
+    {
+        if (!box_up || done) return 0;
+        if (!seen) { seen = true; row0 = row; t0 = now_ms; return 0; }
+        if (row != row0) { done = true; return 0; }
+        const unsigned dt = now_ms - t0;
+        if (dt > kNudgeToMs) { done = true; return 0; }
+        return dt >= kNudgeFromMs ? uint16_t(0x0010) : uint16_t(0);
+    }
+};
+
+// ---- GT1: the after-match panel: where you lost, their go-to punishes, and the spot "Practice this" puts you in ------------------------
+// Fed every tick of a ghost match. A hit run starts when the player's health drops after kQuiet ticks without a drop and lasts until
+// kQuiet quiet ticks again. Its spot is the situation kBack ticks before it began (range band, what the player was doing); it is a
+// punish when the player was attacking then. Its move is the ghost's action at the run's start.
+inline constexpr int kQuiet = 20, kBack = 8;
+inline int band_of(int d) { return d <= 1 ? 0 : d <= 3 ? 1 : 2; }   // D (0-5) -> close, mid, far
+inline const char* band_name(int b) { return b == 0 ? "Close" : b == 1 ? "Mid range" : "Far"; }
+inline const char* doing_name(int o)
+{
+    switch (o) {
+    case jgh::kLight: case jgh::kHeavy: case jgh::kSpecial: return "attacking";
+    case jgh::kGuard: return "guarding";
+    case jgh::kAir: return "in the air";
+    case jgh::kMove: return "moving";
+    case jgh::kNeutral: return "standing";
+    case jgh::kHit: return "already hit";
+    default: return "";
+    }
+}
+inline bool attacking(int o) { return o == jgh::kLight || o == jgh::kHeavy || o == jgh::kSpecial; }
+struct PunishMove { std::string words; uint32_t times = 0, damage = 0; };
+struct Report {
+    bool have = false;
+    uint32_t damage = 0, runs = 0, punish_runs = 0;   // damage the player took (health points), hit runs, of them punishes
+    int band = -1, doing = jgh::kU;                   // the spot with the most damage
+    uint32_t spot_damage = 0;
+    std::vector<PunishMove> punishes;                 // most used first (at most 3)
+};
+class MatchLog {
+public:
+    void reset() { *this = MatchLog(); }
+    // f: this tick's lookup features (jgh::features: fD range, fO what the player is doing); ghost: the ghost's action now (nullptr none);
+    // player_hp: the player's health now
+    void tick(const uint8_t f[jgh::kFeats], const jgh::Action* ghost, int32_t player_hp)
+    {
+        ring_[at_] = Snap{ (uint8_t)band_of(f[jgh::fD]), f[jgh::fO] }; at_ = (at_ + 1) % kRing; if (n_ < kRing) n_++;
+        if (have_hp_ && player_hp < last_hp_) {
+            const uint32_t dmg = (uint32_t)(last_hp_ - player_hp);
+            if (quiet_ >= kQuiet || !in_run_) {   // a new hit run
+                const Snap s = n_ > kBack ? ring_[(at_ + kRing - 1 - kBack) % kRing] : ring_[(at_ + kRing - n_) % kRing];
+                run_band_ = s.band; run_doing_ = s.doing; in_run_ = true; runs_++;
+                run_punish_ = attacking(s.doing);
+                run_move_.clear();
+                if (ghost) { Reply r; r.cls = ghost->cls; r.dir = main_dir(*ghost); describe(*ghost, &r); run_move_ = reply_words(r); }
+                if (run_punish_) punish_runs_++;
+                if (run_punish_ && !run_move_.empty()) { PunishMove& p = move(run_move_); p.times++; }
+            }
+            spot_[run_band_ % 3][run_doing_ & 15] += dmg; damage_ += dmg;
+            if (run_punish_ && !run_move_.empty()) move(run_move_).damage += dmg;
+            quiet_ = 0;
+        } else if (in_run_ && ++quiet_ >= kQuiet) in_run_ = false;
+        if (player_hp > last_hp_ && have_hp_) in_run_ = false;   // a refill (practice) ends a run
+        last_hp_ = player_hp; have_hp_ = true;
+    }
+    Report report() const
+    {
+        Report r; r.damage = damage_; r.runs = runs_; r.punish_runs = punish_runs_; r.have = runs_ > 0;
+        for (int b = 0; b < 3; b++) for (int o = 0; o < 16; o++) if (spot_[b][o] > r.spot_damage) { r.spot_damage = spot_[b][o]; r.band = b; r.doing = o; }
+        std::vector<PunishMove> v = moves_;
+        std::stable_sort(v.begin(), v.end(), [](const PunishMove& a, const PunishMove& b) { return a.times != b.times ? a.times > b.times : a.damage > b.damage; });
+        if (v.size() > 3) v.resize(3);
+        r.punishes = v;
+        return r;
+    }
+private:
+    static constexpr int kRing = 16;
+    struct Snap { uint8_t band = 0, doing = jgh::kU; };
+    PunishMove& move(const std::string& w) { for (PunishMove& p : moves_) if (p.words == w) return p; moves_.push_back(PunishMove{ w, 0, 0 }); return moves_.back(); }
+    Snap ring_[kRing]; int at_ = 0, n_ = 0;
+    int32_t last_hp_ = 0; bool have_hp_ = false;
+    int quiet_ = 0; bool in_run_ = false, run_punish_ = false; int run_band_ = 0, run_doing_ = jgh::kU; std::string run_move_;
+    uint32_t spot_[3][16] = {}, damage_ = 0, runs_ = 0, punish_runs_ = 0;
+    std::vector<PunishMove> moves_;
+};
+// the panel's words
+inline std::string lost_value(const Report& r)
+{
+    if (!r.have || r.band < 0) return "No damage taken";
+    const char* d = doing_name(r.doing);
+    return std::string(band_name(r.band)) + (*d ? std::string(", ") + d : std::string());
+}
+inline std::string lost_help(const Report& r)
+{
+    if (!r.have || r.band < 0) return "The ghost did not hit you in the last match.";
+    char b[200];
+    std::snprintf(b, sizeof b, "%s of the damage you took came %s%s%s. Practice this puts you there.", share_of(r.spot_damage, r.damage).c_str(),
+                  r.band == 0 ? "up close" : r.band == 1 ? "at mid range" : "from far away", *doing_name(r.doing) ? " while you were " : "", doing_name(r.doing));
+    return b;
+}
+inline std::string goto_value(const Report& r)
+{
+    if (r.punishes.empty()) return r.have ? "No punishes seen" : "-";
+    char b[64]; std::snprintf(b, sizeof b, "%s (%ux)", r.punishes[0].words.substr(0, 16).c_str(), r.punishes[0].times);
+    return b;
+}
+inline std::string goto_help(const Report& r)
+{
+    if (r.punishes.empty()) return "The ghost did not punish your attacks in the last match.";
+    std::string s = "After your attacks it hit back with: ";
+    for (size_t i = 0; i < r.punishes.size(); i++) { if (i) s += ", "; s += r.punishes[i].words + " (" + std::to_string(r.punishes[i].times) + "x)"; }
+    return s + ".";
+}
+// The drill's spot: where the fighters are put (train_opt_reset: 3 the CPU comes close to Player 1, 1 the start positions)
+struct Drill { bool ok = false; int band = -1, doing = jgh::kU; int place = 1; std::string text; };
+inline Drill drill_of(const Report& r)
+{
+    Drill d;
+    if (!r.have || r.band < 0) return d;
+    d.ok = true; d.band = r.band; d.doing = r.doing; d.place = r.band == 0 ? 3 : 1;
+    d.text = lost_value(r);
+    if (!r.punishes.empty()) d.text += ", vs " + r.punishes[0].words;
+    return d;
+}
+inline std::string drill_value(const Report& r, bool on) { const Drill d = drill_of(r); return on ? std::string("On") : d.ok ? std::string("Cross") : std::string("Nothing yet"); }
+inline std::string drill_help(const Report& r, bool on)
+{
+    const Drill d = drill_of(r);
+    if (on) return "Drill: " + d.text + ". Practice rules. Select + Triangle brings the ghost close again. Start Ghost Match fights for real.";
+    if (!d.ok) return "Finish a ghost match first: the drill puts you where you lost.";
+    return "Cross: practice " + d.text + ". Practice rules: no KO, health refills, no timer. The ghost keeps playing.";
+}
 
 // ---- GT1: the ghost screens' data in one place, for the menu painter (lane menu-a) ----------------------------------------------------------
 struct Panel {
@@ -534,6 +780,12 @@ struct Panel {
     bool have_vs = false; Progress::Row vs;   // your record against this ghost at this level
     bool explainer_due = false;     // show the one-card explainer now (first time)
     std::string fight_label;        // "Fight <alias> (Normal)"
+    // GT1: the after-match panel (the last finished ghost match) and the drill
+    bool have_report = false; Report report;   // where you lost (report.band / doing / spot_damage of damage), their go-to punishes
+    std::string lost, lost_help, go_to, go_to_help;   // the same, in the rows' words
+    bool drill = false; Drill drill_spot;      // a "Practice this" drill is on / the spot it uses
+    int result = 0;                 // the last match: 1 you won, 2 the ghost won, 0 unknown or a draw
+    int end_state = -1;             // its round result word (1 red won, 2 blue won, 3 time up)
 };
 
 // ---- GT1: a two-press confirm (Delete my recordings): the first Cross asks, a second Cross does it; anything else forgets the ask -------

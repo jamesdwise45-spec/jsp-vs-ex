@@ -1,0 +1,86 @@
+Patch 8002 (after 8001): FXK_LOG=1, a diagnostic that lists the fixed-resolution sampling constants of the effect passes.
+
+Diagnostic, off by default (one getenv at the first draw, then a single test per draw). For every draw that samples a texture,
+each fragment-program inline constant (read from the program in guest memory, as fpk_fill does) and each vertex constant whose
+value is k/N, with N a guest size in play (the draw's target, a sampled texture, or 1280/720/640/360/320/180/160/90/80/45) and
+k a quarter step between 1/4 and 16, is logged once per (program hash, bank, slot, lane, value):
+  "[FXK] fp=0x.. fh=.. fk[i].x = 0.00078125 = 1/1280 | rt 0x.. 1280x720 x3 | tex 1280x720 0x0 0x0 0x0"
+It answers which blur / bloom / smoke-rim programs carry 1/1280-style offsets and whether they are in normalized texture
+coordinates (resolution independent: the same screen width at any RES_SCALE) or in pixels. Read-only: it reads guest memory and
+the constant bank and writes only stderr; at most 800 lines per run. Nothing the guest reads changes.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index c3791de..7351d58 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -6149,10 +6149,70 @@ __attribute__((target("sse4.1"))) static inline void ui_nt_load16(const void* p,
+     const __m128i v = _mm_stream_load_si128((__m128i*)p);
+     _mm_storeu_si128((__m128i*)out, v);
+ }
++/* 8002 FXK_LOG=1 (diagnostic, off by default): the fixed-resolution sampling constants of the effect passes. For each draw that
++ * samples a texture, every fragment-program inline constant and vertex constant whose value is k/N, with N a guest size in play
++ * (the target's, a sampled texture's, or 1280/720/640/360/320/180/160/90/80/45) and k a quarter-step between 1/4 and 16, is
++ * logged once per (program, bank, slot, lane, value) with the target and the textures it samples. Read-only: it reads guest
++ * memory and the constant bank, writes only stderr. At most 800 lines. */
++static void fxk_log(const D3D12DrawRecord* dr, const rsx_state* st)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("FXK_LOG"); on = (e && *e && *e != '0') ? 1 : 0; }
++    if (!on || !dr || !st) return;
++    static int lines = 0;
++    if (lines >= 800) return;
++    int any = 0;
++    for (int u = 0; u < 4; u++) if (dr->tex[u].set && dr->tex[u].w && dr->tex[u].h) any = 1;
++    if (!any) return;
++    u32 dims[24]; int nd = 0;
++    const int rt = off_rt_find(dr->rt_off);
++    u32 rw = 0, rh = 0; float rsc = 1.0f;
++    if (rt >= 0) { rw = s_d3d.off_rt[rt].w; rh = s_d3d.off_rt[rt].h; rsc = s_d3d.off_rt[rt].sc; dims[nd++] = rw; dims[nd++] = rh; }
++    for (int u = 0; u < 4; u++) if (dr->tex[u].set) { dims[nd++] = dr->tex[u].w; dims[nd++] = dr->tex[u].h; }
++    static const u32 fixed[] = { 1280, 720, 640, 360, 320, 180, 160, 90, 80, 45 };
++    for (u32 i = 0; i < sizeof fixed / sizeof fixed[0]; i++) dims[nd++] = fixed[i];
++    extern uint8_t* vm_base;
++    extern u32 cellGcmResolveLocated(int, u32);
++    float fk[FP_K_MAX * 4]; int nk = 0; u32 fh = 0;
++    if (dr->fp_addr && vm_base) {
++        const u32 foff = cellGcmResolveLocated((dr->fp_addr & 0x3u) == 1, dr->fp_addr & ~0x3u);
++        if (foff != 0xFFFFFFFFu) { nk = rsx_fp_extract_consts(vm_base + foff, 0x10000, fk, FP_K_MAX); fh = rsx_fp_code_hash(vm_base + foff, 0x10000); }
++        if (nk < 0) nk = 0; if (nk > FP_K_MAX) nk = FP_K_MAX;
++    }
++    static u64 seen[4096]; static int ns = 0;
++    for (int bank = 0; bank < 2; bank++) {
++        const int n = bank ? RSX_MAX_VERTEX_CONSTANTS * 4 : nk * 4;
++        for (int i = 0; i < n && lines < 800; i++) {
++            const float v = bank ? st->vertex_constants[i >> 2][i & 3] : fk[i];
++            const float a = v < 0 ? -v : v;
++            if (!(a > 1e-5f && a < 0.26f)) continue;
++            u32 hitN = 0; float hitk = 0;
++            for (int d = 0; d < nd && !hitN; d++) {
++                if (dims[d] < 8) continue;
++                const float t = a * (float)dims[d], q = (float)(int)(t * 4.0f + 0.5f) * 0.25f;
++                if (t >= 0.24f && t <= 16.01f && (t - q < 0.002f * t && q - t < 0.002f * t)) { hitN = dims[d]; hitk = v < 0 ? -q : q; }
++            }
++            if (!hitN) continue;
++            u32 vb; memcpy(&vb, &v, 4);
++            const u64 key = ((u64)(bank ? 0 : fh) << 32) ^ ((u64)bank << 31) ^ ((u64)i << 16) ^ (u64)(vb * 2654435761u);
++            int dup = 0;
++            for (int s = 0; s < ns; s++) if (seen[s] == key) { dup = 1; break; }
++            if (dup) continue;
++            if (ns < 4096) seen[ns++] = key;
++            lines++;
++            fprintf(stderr, "[FXK] fp=0x%08X fh=%08X %s[%d].%c = %.7g = %g/%u | rt 0x%08X %ux%u x%g | tex %ux%u %ux%u %ux%u %ux%u%c",
++                    dr->fp_addr, fh, bank ? "vc" : "fk", i >> 2, "xyzw"[i & 3], (double)v, (double)hitk, hitN,
++                    dr->rt_off, rw, rh, (double)rsc,
++                    dr->tex[0].set ? dr->tex[0].w : 0, dr->tex[0].set ? dr->tex[0].h : 0, dr->tex[1].set ? dr->tex[1].w : 0, dr->tex[1].set ? dr->tex[1].h : 0,
++                    dr->tex[2].set ? dr->tex[2].w : 0, dr->tex[2].set ? dr->tex[2].h : 0, dr->tex[3].set ? dr->tex[3].w : 0, dr->tex[3].set ? dr->tex[3].h : 0, 10);
++        }
++    }
++}
+ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+ {
+     const rsx_state* st = s_d3d.current_rsx_state;
+     if (!s_d3d.vp_cb_mapped || !st || slot >= MAX_DRAWS) return;
++    fxk_log(dr, st);   /* 8002 FXK_LOG (diagnostic) */
+     /* FP texcoord scale (b1): 1/size for UNnormalized textures (fmt bit
+      * 0x40 -- wave samples everything in texel space), 1.0 otherwise. */
+     if (s_d3d.vp_fpcb_mapped) {

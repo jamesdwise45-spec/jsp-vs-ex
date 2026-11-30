@@ -74,7 +74,19 @@ jobs:
           cat > notes.md <<EOF
           Online test build $VERSION of draft PR Tsamiuy/jsp-vs-ex#248 (rollback for Online Battle). Not an official release of the project.
 
-          ## New in test15
+          ## New in test16
+
+          - **Uninstall test15 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test16 on every PC. **Everyone in the room needs test16.**
+          - **Fixed: the "stuck calling 0x0000000F" end of a fight.** In test15 a long online fight could end with this message. The cause was a race with the game's background file and sound threads during rollback. It is fixed. Please keep sending support bundles.
+          - **Resolution picked for your screen.** On the first start, the game picks a render scale that suits your screen and graphics card. A choice you already made is kept.
+          - **Safe mode for that pick.** If the picked scale runs too slowly in fights, the game steps it down by one for the next start and tells you on the main menu. If you choose a scale yourself, it is never changed.
+          - **Sharper picture at higher scales.** When the render scale is above 1, the picture is now properly scaled down to your window, so edges are smoother. DOWNSAMPLE=0 in play_settings.txt brings back the old look.
+          - **New graphics options, all off.** test16 has new look options (cel shading, effects, shadows, frame pacing). They are all off unless you turn them on, and they only change the picture, never the fight.
+          - **Training menu in the game's own art.** The Training pause menu now uses the game's own pictures and font.
+          - **Ghost Training (new, offline only).** In Training, on the opponent's COM Level row, press Right past 5 stars to pick Ghost. A ghost match is always a standard match: real KOs, the normal timer, no Training cheats. It is 1 player only and gives no rewards. It never runs online.
+          - **Record my fights (off by default).** The Training pause menu has a Record my fights row. It records your offline fights so we can build ghosts. It never records online. Support bundles include the recordings.
+
+          ## From test15
 
           - **Uninstall test14 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test15 on every PC. **Everyone in the room needs test15.**
           - **Ranked Match on rollback: off by default, please test it if you can get 4 PCs together.** A Rank Match is 2 vs 2 with a partner, so a ranked fight needs two pairs: 4 PCs, all on test15. To try it, add the line JSP_ROLLBACK_RANKED=1 to play_settings.txt on all 4 PCs (every PC must have the same setting, or rollback is cancelled for that fight with a message and the game's own netcode plays it). With it on, the Rank Match tile says ROLLBACK. If a player quits or disconnects before the final KO, the players who stayed get the win; if the games get out of step (a desync), the match gives no result. Please send the support bundles from all 4 PCs after a ranked session. Without the line, Rank Match plays on the game's own netcode as in test14.

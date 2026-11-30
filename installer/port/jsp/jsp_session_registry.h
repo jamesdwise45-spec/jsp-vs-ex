@@ -113,7 +113,24 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "RES_SCALE", "video" }, { "FULLSCREEN", "window" }, { "WINDOW_SIZE", "window" }, { "TITLE_STATS", "window" },
     { "SHADOW_SCALE", "video: presentation only" }, { "UI_SCALE", "video: HUD size" }, { "AA_MODE", "video" },
     { "ANISO", "video: presentation only" }, { "SHARPEN", "video: presentation only" },
+    { "DOWNSAMPLE", "video: presentation only (toolkit 8001, present-time filter)" },
     { "MODEL_PREVIEW", "video: presentation only (off in a rollback run)" },
+    // int/test16 LANE ANCHORS (D:\jsp-audit\workflow\INT16.md): each lane adds its kLocalOnly lines ONLY directly under its own anchor,
+    // one line per setting, so parallel lanes never edit the same lines. gfx-renderer (toolkit 8001-8009) keeps DOWNSAMPLE after SHARPEN.
+    // anchor gfx-renderer 8001-8009
+    // anchor gfx-cel 8011-8019
+    { "CEL_SMOOTH", "video: presentation only (toolkit 8012, smooth two-tone terminator; off until its sheet is approved)" },
+    // anchor gfx-fx 8021-8029
+    { "FX_SOFT", "video: presentation only (toolkit 8021, soft effect edges; off until its before/after sheet is approved)" },
+    { "SHADOW_PCF", "video: presentation only (toolkit 8022, filtered shadow edges; off until its before/after sheet is approved)" },
+    // anchor gfx-pace 8031-8039
+    { "PACE", "video: presentation only (toolkit 8031, when Present is called; the flip/vblank ticks are untouched)" },
+    { "PRESENT_TEAR", "video: presentation only (toolkit 7940, tearing-allowed present)" },
+    { "WAITABLE_SC", "video: presentation only (toolkit 7940, frame-latency waitable swap chain)" },
+    // anchor gfx-autores (port/launcher settings)
+    // anchor hdtex 7990-7999
+    // anchor gt-native-ui
+    // end of lane anchors
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
     { "BOOST_OFF_ON_EXIT", "machine power plan" }, { "CPU_BOOST", "machine power plan" },
     { "(disc, EBOOT)", "install" }, { "(Online tab)", "network identity: never copied from the host" },
@@ -155,6 +172,18 @@ inline constexpr DebugSwitch kDebugSwitches[] = {
     { "TRAINING_DUMMY_TEST", Trigger::NonEmpty },
     { "JSP_GHOST_PLAY", Trigger::NonEmpty }, { "JSP_GHOST_FEED", Trigger::NonEmpty },   // jsp_ghost.cpp / jsp_ghost_rec.cpp: a ghost or a test feed drives a pad (offline only)
     { "TRAIN_CPU", Trigger::NonZero }, { "TRAIN_NOCOOL", Trigger::NonZero }, { "TRAIN_BURST", Trigger::NonZero },   // feat_training_opts.cpp: a Training state set from the start (the file itself does nothing in a session: jsp_tr_session)
+    // int/test16 LANE ANCHORS (debug switches; see INT16.md): add lines only directly under your own anchor. ghost-p1 keeps
+    // JSP_GHOST_PLAY / JSP_GHOST_FEED after TRAINING_DUMMY_TEST.
+    // anchor ghost-p1
+    { "JSP_GT_TEST_LOWHP", Trigger::NonZero },   // feat_ghost_training.cpp (gt0, test only): holds fighters' health low in a ghost match
+    { "JSP_GT_TEST_TIME", Trigger::NonEmpty },   // feat_ghost_training.cpp (gt0, test only): a ghost match's time limit other than 300 s
+    { "JSP_GHOST_SLOT", Trigger::NotEqual, "2" },   // jsp_ghost_core.h (ghost P1 test layout): the ghost drives Player 1's port
+    // anchor gt-native-ui
+    // anchor hdtex 7990-7999
+    { "TEX_DUMP", Trigger::NonZero },   // toolkit 7995 (hdtex P1, dev-only): texture dump
+    { "TEX_HD_DIR", Trigger::NonEmpty },   // toolkit 7995 (hdtex P1, dev-only): replacement folder
+    // anchor gfx lanes (8001-8039)
+    // end of lane anchors
     { "USLEEP_AFTER_US", Trigger::NonEmpty }, { "USLEEP_GAP_US", Trigger::NonEmpty }, { "USLEEP_REAL_US", Trigger::NonEmpty },
     { "USLEEP_SPIN", Trigger::StartsWithOne },
     { "LATE_FLIP", Trigger::StartsWithZero }, { "LATE_VBLANK_MS", Trigger::NonEmpty }, { "VBLANK_QPC", Trigger::StartsWithZero },

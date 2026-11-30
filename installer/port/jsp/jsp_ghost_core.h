@@ -378,6 +378,8 @@ public:
     void set_level(int level) { lv_ = level < 1 ? 1 : level > 4 ? 4 : level; }
     int level() const { return lv_; }
     int prev_cls() const { return prev_cls_; }
+    // GT1 (the after-match panel: "their go-to punishes"): the action being played now (nullptr: none, the CPU or hit-stun)
+    const Action* now_action() const { return cur_ >= 0 && g_ ? &act_of(cur_) : nullptr; }
 
     // One fight tick. me/opp: this tick's rows; vg: my team's gauge. tr (optional): set when a decision was made this tick.
     Out tick(const Obs& me, const Obs& opp, int32_t vg, Trace* tr = nullptr, bool* decided = nullptr)
