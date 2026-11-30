@@ -320,8 +320,22 @@ std::string g_val;                  // the returned value text
 // GT1: the after-match panel and "Practice this"
 jgt::MatchLog g_log;                // this ghost match so far
 jgt::Report g_report; bool g_have_report = false;   // the last finished ghost match's panel
+// GT1: the panel in a match is this match so far (once the ghost has hit), else the last finished match; the drill keeps the one it was asked from
+jgt::Report panel_report();
+bool have_panel();
+jgt::Report g_drill_report;
 bool g_run_match = false;           // the driver's current run is a ghost match (not a drill)
 bool g_counted = false;             // this ghost match's end is counted (g9b: the driver stays on through the game's Results screen)
+// g15: after the Results the game shows its after-match list, not its pause: its row 3 is View Replay, not Restart, so no ghost row may
+// ask the game for a Restart there (the player picks the game's Rematch first; the panel stays readable)
+bool post_match() { return g_counted && !jsp_tr_fight(); }
+jgt::Report panel_report()
+{
+    if (g_flow.drill()) return g_drill_report;
+    if (g_run_match && !g_counted) { const jgt::Report r = g_log.report(); if (r.have) return r; }
+    return g_report;
+}
+bool have_panel() { return g_flow.drill() || g_have_report || (g_run_match && !g_counted && g_log.report().have); }
 int g_last_result = 0, g_last_end = -1;
 int g_place_kind = 0; unsigned long long g_place_at = 0;   // a drill's placement still to do (train_opt_reset kind) and from when
 
@@ -457,7 +471,7 @@ void save_record(bool on)
     say("Record my fights %s", on ? "on (the player agreed in the Training menu)" : "off");
 }
 
-std::vector<int> rows_now() { return jgt::rows_for(g_flow.live(), g_flow.drill(), g_have_report); }
+std::vector<int> rows_now() { return jgt::rows_for(g_flow.live(), g_flow.drill(), have_panel()); }
 int id_of(int row) { const std::vector<int> r = rows_now(); return row >= 0 && row < (int)r.size() ? r[(size_t)row] : -1; }
 
 jgt::Think think_now(jgh::Stats* st)
@@ -548,7 +562,7 @@ extern "C" void jsp_gt_tick(void)
         else if (req == jgt::kReqLevel) { jsp_ghost_gt_level(g_flow.level()); jsp_ghost_gt_begin(); }
         else if (req == jgt::kReqBack) jsp_ghost_gt_disarm("Back to Training");
         else if (req == jgt::kReqDrill) {   // GT1: "Practice this": practice rules, the ghost plays on, the fighters put at the spot
-            const jgt::Drill d = jgt::drill_of(g_report);
+            const jgt::Drill d = jgt::drill_of(g_drill_report);
             if (arm_driver("Practice this")) { jsp_ghost_gt_begin(); g_place_kind = d.place; g_place_at = now + 1500; say("drill: %s", d.text.c_str()); }
             else all_off("the ghost could not be loaded");
         }
@@ -652,6 +666,7 @@ extern "C" void jsp_gt_tick(void)
     }
     g_was_live = live;
     const bool two = jsp_tr_two_players() != 0;
+    { static bool last_panel = false; const bool hp = have_panel(); if (hp != last_panel) { last_panel = hp; g_gen++; } }   // the panel rows come and go
     static bool last_drill = false;
     if (g_flow.live() != g_last_match || two != g_last_two || g_flow.drill() != last_drill) { g_last_match = g_flow.live(); g_last_two = two; last_drill = g_flow.drill(); g_gen++; }
 }
@@ -681,13 +696,14 @@ extern "C" int jsp_ghost_menu_kind(int row)
     if (id == jgt::G_RECORD) return jgt::kValue;   // the recorder has its own offline gate; the row works in 2 Players too
     if (id == jgt::G_DELETE) return jgt::kAction;  // files on this PC only
     if (!usable(&w)) return jgt::kLocked;
+    if (post_match() && (id == jgt::G_START || id == jgt::G_BACK || id == jgt::G_DRILL)) return jgt::kLocked;
     ensure_list();
     switch (id) {
     case jgt::G_GHOST: return g_flow.live() ? jgt::kInfo : (g_list.size() > 1 ? jgt::kValue : jgt::kInfo);
     case jgt::G_LEVEL: return jgt::kValue;
     case jgt::G_START: return picked() && picked()->ok ? jgt::kAction : jgt::kLocked;
     case jgt::G_BACK: return jgt::kAction;
-    case jgt::G_DRILL: return !g_flow.drill() && jgt::drill_of(g_report).ok && picked() && picked()->ok ? jgt::kAction : jgt::kInfo;
+    case jgt::G_DRILL: return !g_flow.drill() && jgt::drill_of(panel_report()).ok && picked() && picked()->ok ? jgt::kAction : jgt::kInfo;
     default: return jgt::kInfo;
     }
 }
@@ -696,9 +712,10 @@ extern "C" const char* jsp_ghost_menu_help(int row)
     const int id = id_of(row);
     std::string w;
     if (id == jgt::G_DELETE && g_del.asked()) return "Cross again deletes every fight recording on this PC. Any other button: no.";
-    if (id == jgt::G_LOST) { g_val = jgt::lost_help(g_report); return g_val.c_str(); }
-    if (id == jgt::G_GOTO) { g_val = jgt::goto_help(g_report); return g_val.c_str(); }
-    if (id == jgt::G_DRILL) { g_val = jgt::drill_help(g_report, g_flow.drill()); return g_val.c_str(); }
+    if (id == jgt::G_LOST) { g_val = jgt::lost_help(panel_report()); return g_val.c_str(); }
+    if (id == jgt::G_GOTO) { g_val = jgt::goto_help(panel_report()); return g_val.c_str(); }
+    if (post_match() && (id == jgt::G_DRILL || id == jgt::G_START || id == jgt::G_BACK)) return "After the Results: pick the game's Rematch first, then Practice this from the pause menu.";
+    if (id == jgt::G_DRILL) { g_val = jgt::drill_help(panel_report(), g_flow.drill()); return g_val.c_str(); }
     if (id == jgt::G_BACK && g_flow.drill()) return "Ends the drill: practice with your own settings, no ghost.";
     if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = w == "Offline only" ? "Ghost matches are offline only: an online or rollback session is on." : "Ghost matches are for 1 Player Training."; return g_val.c_str(); }
     if (id == jgt::G_RECORD) {
@@ -745,9 +762,9 @@ extern "C" const char* jsp_ghost_menu_value(int row)
     case jgt::G_LEVEL: g_val = jgt::level_name(g_flow.next_level()); if (g_flow.live() && g_flow.next_level() != g_flow.level()) g_val += "?"; break;
     case jgt::G_START: g_val = "Start"; break;
     case jgt::G_BACK: g_val = g_flow.drill() ? "End" : "Restart"; break;
-    case jgt::G_LOST: g_val = jgt::lost_value(g_report); break;
-    case jgt::G_GOTO: g_val = jgt::goto_value(g_report); break;
-    case jgt::G_DRILL: g_val = jgt::drill_value(g_report, g_flow.drill()); break;
+    case jgt::G_LOST: g_val = jgt::lost_value(panel_report()); break;
+    case jgt::G_GOTO: g_val = jgt::goto_value(panel_report()); break;
+    case jgt::G_DRILL: g_val = jgt::drill_value(panel_report(), g_flow.drill()); break;
     case jgt::G_RECORD: read_consent(); g_val = g_consent.value(); break;
     case jgt::G_THINK1: case jgt::G_THINK2: case jgt::G_THINK3: g_val = jgt::reply_value(t, id - jgt::G_THINK1); break;
     case jgt::G_SURE: g_val = jgt::confidence_value(t); break;
@@ -775,6 +792,8 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
     }
     g_del.forget();
     std::string w; if (!usable(&w)) return;
+    if (post_match() && (id == jgt::G_START || id == jgt::G_LEVEL || id == jgt::G_BACK || id == jgt::G_DRILL) && dir == 2) {
+        say("refused after the Results: the game's list there is not its pause (its row 3 is not Restart)"); return; }
     ensure_list();
     switch (id) {
     case jgt::G_GHOST:
@@ -800,7 +819,8 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
         if (set_time(jgt::kStandardTime, &was)) { g_time_was = was; g_go = g_flow.start(); say("Start Ghost Match: the game's Restart is asked"); }
         break; }
     case jgt::G_DRILL: {   // GT1: "Practice this": the game's Restart, then practice rules with the ghost at the spot where you lost
-        if (dir != 2 || g_flow.drill() || !jgt::drill_of(g_report).ok || !picked() || !picked()->ok) return;
+        if (dir != 2 || g_flow.drill() || !jgt::drill_of(panel_report()).ok || !picked() || !picked()->ok) return;
+        g_drill_report = panel_report();
         int was = -1;
         if (set_time(0, &was)) { g_time_was = was; g_go = g_flow.drill_req(); say("Practice this: the game's Restart is asked"); }
         break; }
@@ -864,10 +884,10 @@ extern "C++" bool jsp_ghost_gt_panel2(jgt::Panel* p)
                         p->fight_label = jgt::fight_label(it->e.alias, p->level); }
     p->explainer_due = !jgt::explainer_seen(g_prog);
     // GT1: the after-match panel (the last finished ghost match) and the drill
-    p->have_report = g_have_report; p->report = g_report;
-    p->lost = jgt::lost_value(g_report); p->lost_help = jgt::lost_help(g_report);
-    p->go_to = jgt::goto_value(g_report); p->go_to_help = jgt::goto_help(g_report);
-    p->drill = g_flow.drill(); p->drill_spot = jgt::drill_of(g_report);
+    p->have_report = have_panel(); p->report = panel_report();
+    p->lost = jgt::lost_value(panel_report()); p->lost_help = jgt::lost_help(panel_report());
+    p->go_to = jgt::goto_value(panel_report()); p->go_to_help = jgt::goto_help(panel_report());
+    p->drill = g_flow.drill(); p->drill_spot = jgt::drill_of(panel_report());
     p->result = g_last_result; p->end_state = g_last_end;
     return p->match;
 }
