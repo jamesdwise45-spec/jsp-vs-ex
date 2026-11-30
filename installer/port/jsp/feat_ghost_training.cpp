@@ -431,15 +431,19 @@ int recordings(bool del)
 #ifdef _WIN32
     const std::string d = rec_dir();
     if (d.empty()) return 0;
+    for (const char* pat : { "\\*.csv", "\\*.csv.part" }) {   // review nit: the recorder's unfinished files (temp name) go too
     WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA((d + "\\*.csv").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    HANDLE h = FindFirstFileA((d + pat).c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) continue;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const std::string nm = fd.cFileName;
+        if (pat[3] == 'c' && pat[6] == '\0' && nm.size() > 5 && nm.compare(nm.size() - 5, 5, ".part") == 0) continue;   // counted by the second pattern
         if (!del) { n++; continue; }
-        if (DeleteFileA((d + "\\" + fd.cFileName).c_str())) n++;
+        if (DeleteFileA((d + "\\" + nm).c_str())) n++;
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+    }
 #else
     (void)del;
 #endif
