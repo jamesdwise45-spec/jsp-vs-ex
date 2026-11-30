@@ -176,7 +176,16 @@ unsigned jsp_native_1v1_held_presses(void);        // jsp_net_native.cpp (FIX re
 uint32_t cellGcm_flip_request_count(void);   // toolkit (FIX pick7, the freeze owner while the after-match menu is up): flips the game requested
 void jsp_sound_preload_install(void);        // jsp_sound_preload.cpp (FIX, test8 sound-barrier hitches): the sound archive held in RAM (JSP_SOUND_PRELOAD_MB)
 void jsp_sound_preload_fight_start(void);    // jsp_sound_preload.cpp: each session start, how much is still in RAM; the rest read again
+// jsp_ghost_rec.cpp (ENHANCEMENT, opt-in: JSP_GHOST_RECORD=1 and JSP_GHOST_RECORD_ONLINE=1, local settings): the ghost recorder of CONFIRMED ticks.
+// Read only (guest reads at saves, a writer thread for the files); weak: absent = no online recorder. Off: g_ghost_net stays false, nothing is called.
+__attribute__((weak)) int jsp_ghost_net_on(void);
+__attribute__((weak)) void jsp_ghost_net_begin(int local_gekko_slot, int players, const char* peer_name);
+__attribute__((weak)) void jsp_ghost_net_input(int frame, const uint8_t* wire8, int players);
+__attribute__((weak)) void jsp_ghost_net_save(int frame, int fight_seen, int final_frame);
+__attribute__((weak)) void jsp_ghost_net_rollback(int frame);
+__attribute__((weak)) void jsp_ghost_net_end(void);
 }
+static bool g_ghost_net = false;   // this session is recorded (jsp_ghost_net_on at its start)
 
 namespace {
 
@@ -1649,6 +1658,7 @@ void end_with(const std::string& text, bool quiet = false)
     nullcall_end();   // FIX (test13)
     loader_end();     // STRUCTURAL (test13): its end line (only when it ran)
     save_replay();   // before the stepper is torn down; the session object still holds the recording after a failure
+    if (g_ghost_net) { jsp_ghost_net_end(); g_ghost_net = false; }   // ENHANCEMENT (ghost, online): unconfirmed rows are discarded
     if (g.glue) std::fprintf(stderr, "[net] saves %llu, of which without a snapshot (final frame) %llu\n", (unsigned long long)g.glue->commits(), (unsigned long long)g.glue->skipped());
     // DIAGNOSTIC (test12, rollback cost): the re-run saves of rollbacks apart (the ones a replay pays), and the snapshots of exactly the final frame
     if (g.glue) std::fprintf(stderr, "[net] re-run saves %llu, of which without a snapshot %llu; snapshots of exactly the final frame %llu (a Load can still target it)\n",
@@ -2104,6 +2114,7 @@ public:
         regs_save(tick);
         if ((int)(tick - g.base) - 1 < g.sess.final_frame()) page_dump(tick);   // DIAGNOSTIC (JSP_NET_PAGE_DUMP): only a confirmed tick (its save frame is final)
         ko_record(tick);   // FIX (a missed KO): every save, predicted or not (ko_scan ends the match once the tick is confirmed)
+        if (g_ghost_net) jsp_ghost_net_save((int)(tick - g.base) - 1, g.fight_seen ? 1 : 0, g.sess.final_frame());   // ENHANCEMENT (ghost, online): read only
         report_commit(tick, *hash, raw);
         if (!g.bench && tick_log()) std::fprintf(stderr, "[net] commit tick=%u hash=%08x raw=%08x\n", tick, *hash, raw);   // a two-instance test compares the LAST commit line per tick across the two peers (the bench: no per-tick lines, they would be timed)
         return true;
@@ -2120,6 +2131,7 @@ public:
         regs_save(tick);
         page_dump(tick);   // DIAGNOSTIC (JSP_NET_PAGE_DUMP): a confirmed tick
         ko_record(tick);
+        if (g_ghost_net) jsp_ghost_net_save((int)(tick - g.base) - 1, g.fight_seen ? 1 : 0, g.sess.final_frame());   // ENHANCEMENT (ghost, online): read only
         if (!g.bench && tick_log()) std::fprintf(stderr, "[net] commit tick=%u hash=%08x raw=%08x final-no-snapshot\n", tick, *hash, raw);
         return true;
     }
@@ -2155,6 +2167,7 @@ public:
         // (voices ended later on the copy with more rollbacks). The boundary that follows mixes them again.
         if (g_ps3_audio_lock_target >= 0) ps3_audio_lock_rewind(tick > g.base ? audio_blocks_at(tick - 1) : 0);
         g_ko.drop_after(tick);   // FIX (a missed KO): those ticks run again; their re-saves record them anew
+        if (g_ghost_net) jsp_ghost_net_rollback((int)(tick - g.base) - 1);   // ENHANCEMENT (ghost, online): the held rows above the target go (re-saved)
         const uint32_t regs_skips = regs_restore(tick);   // FIX (helper thread registers): back to what they held at that save
         if (regs_skips) {   // FIX (test13): logged per thread in regs_restore; the report keeps the first ones
             if (g_regs_skip_lines <= 4) g_rep.note("helper thread registers: " + std::to_string(regs_skips) + " not written back at the rollback to session tick " + std::to_string(tick - g.base) + " (see the log)");
@@ -2196,6 +2209,12 @@ public:
     void advanced(int32_t frame, bool rolling_back, const jsi::Pad* in, unsigned players) override   // ENHANCEMENT (match perf summary): the press's frame
     {
         if (perf_on() && g.plan.local_first < players) jpperf::on_advance(g_perf, frame, rolling_back, in[g.plan.local_first].buttons);
+        if (g_ghost_net) {   // ENHANCEMENT (ghost, online): every slot's input of this frame (the last delivery of a frame is its confirmed one)
+            uint8_t w[8 * jsi::kSlots] = {};
+            const unsigned np = players < (unsigned)jsi::kSlots ? players : (unsigned)jsi::kSlots;
+            for (unsigned p = 0; p < np; p++) { const auto b = in[p].pack(); for (int i = 0; i < 8; i++) w[8 * p + i] = b[i]; }
+            jsp_ghost_net_input(frame, w, (int)np);
+        }
     }
 private:
     // ENHANCEMENT (online match end): the guest memory now holds a CONFIRMED tick's state (both PCs simulated it with the same inputs), so the KO counters read
@@ -2559,6 +2578,11 @@ void start_session(ppu_context* c)
     }
     { std::lock_guard<std::mutex> lk(g.pump.mutex()); if (g.host) g.mh->handover(); else g.mc->handover(); }   // the rollback session owns liveness from here
     g.fight_seen = false; g.hud_mark = 0;
+    g_ghost_net = !g.bench && jsp_ghost_net_on && jsp_ghost_net_on();   // ENHANCEMENT (ghost, online): JSP_GHOST_RECORD=1 + JSP_GHOST_RECORD_ONLINE=1, read only
+    if (g_ghost_net) {
+        std::string pn; { std::lock_guard<std::mutex> lk(g.pump.mutex()); if (g.rrz) pn = g.rrz->peer_name(); }
+        jsp_ghost_net_begin((int)g.plan.local_first, (int)g.plan.total_players, pn.c_str());
+    }
     g.stall_told = false;   // FIX (review of the upstream merge): the stall's handshake Cancel, per match
     g_ko_track = 1;   // ENHANCEMENT (online match end): the KO counters are found even with the default KO count (jsp_fight_ko_winner, GameGlue::confirmed)
     rk_hold(true);   // ENHANCEMENT (test14): from the session's first tick no score upload leaves this PC until the session ended (patch 7960)

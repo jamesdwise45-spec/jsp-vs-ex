@@ -56,6 +56,12 @@ check(sh == 1 and [p[0] for p in out[:-1]] == [p[0] for p in pads[:-1]], f"one-f
 aw0 = [action(device(b, lx, ly), SWAP) for b, lx, ly in pads]
 out0, sh0 = gb.pad_from_action_words([(gb.L1 if b else 0, lx, ly) for b, lx, ly in pads], [action(device(gb.L1 if b else 0, lx, ly), SWAP) for b, lx, ly in pads])
 check(sh0 == 0 and all(p[0] == (gb.R1 if q[0] else 0) for p, q in zip(out0, pads)), "same-frame words, swapped layout: R1 in the default layout")
+# online recordings: the words may also be a frame EARLY (the inputs come from the Advance events); offline files never try -1
+awe = [action(device(b, lx, ly)) for b, lx, ly in pads[1:]] + [-1]
+oute, she = gb.pad_from_action_words(pads, awe, (-1, 0, 1))
+check(she == -1 and [p[0] for p in oute[1:]] == [p[0] for p in pads[1:]], f"online: one-frame-early words are found (shift {she})")
+_, she2 = gb.pad_from_action_words(pads, awe)
+check(she2 in (0, 1), "offline: the default shifts stay 0 and 1")
 
 # recordings: format 2 with player tags, format 1 without
 def rec_text(fmt2):
@@ -77,5 +83,55 @@ check(r2.players == {0: "Ann", 2: "Bob"} and r1.players == {}, "player tags read
 check(r2.aw[0] is not None and r2.aw[1] is not None and r1.aw[0] is None, "action word columns read when present")
 check(r2.pad[35][0] == gb.R1 and r1.pad[35][0] == gb.L1, "format 2: the recorded L1 (guard in that layout) becomes R1; format 1 keeps the raw pad")
 check(r1.n == 60 and r2.n == 60, "both formats give all rows")
+po = os.path.join(d, "ro.csv")
+open(po, "w").write(rec_text(True).replace("# player 2 Bob\n", "# player 2 Bob\n# online 1\n"))
+ro = gb.Rec(po)
+check(r2.combo is None and r2.dmg[0] is None, "format 2: no combo / damage columns")
+r3t = rec_text(True).replace(",f3_aw\n", ",f3_aw,combo,f0_dmg,f1_dmg,f2_dmg,f3_dmg\n")
+r3t = "\n".join(l + (",2,0,-1,150,-1" if l[:1].isdigit() else "") for l in r3t.split("\n"))
+p3 = os.path.join(d, "r3.csv"); open(p3, "w").write(r3t); r3 = gb.Rec(p3)
+check(r3.n == 60 and r3.combo == [2] * 60 and r3.dmg[2] == [150] * 60 and r3.dmg[1] == [-1] * 60, "format 3: combo and damage columns read by name")
+# reproducible files: the created time is in the header only, so the body SHA-256 never depends on it; a fixed --created gives the same bytes
+import time as _t
+args = ({2: 2}, [((0x8000, 0, 0, 3),)], [{}, {}, {}, {}], [0] * 32, [0] * 16)
+pa, pb = os.path.join(d, "a.jghost"), os.path.join(d, "b.jghost")
+da = gb.write(pa, dict(char=39, created=1000), *args); db = gb.write(pb, dict(char=39, created=2000), *args)
+check(da[160:] == db[160:] and da[84:116] == db[84:116] and da[64:72] != db[64:72], "the body and its SHA-256 do not depend on the created time")
+check(gb.write(pb, dict(char=39, created=1000), *args) == da, "a fixed created time rebuilds the same bytes")
+check(gb.created_time({}, 2) % 86400 == 0 and gb.created_time({"created": 5}, 2) == 5, "sharing-agreed files: created rounded to the day")
+# format 2: the optional idnt section (old loaders skip it), checked against ghostnet's independent reader when that tree is here
+import struct
+idm = dict(char=39, created=gb.DAY0 + 10 * 86400, format=2, idnt=dict(version=1, ghost_id=bytes(range(16)), creator=bytes.fromhex("ab" * 8),
+           avatar_char=39, flags=gb.I_OWNER_TOOL | gb.I_OPPONENT_SIDE, source_mix=128))
+d2 = gb.write(os.path.join(d, "f2.jghost"), idm, *args)
+g2 = gb.parse(os.path.join(d, "f2.jghost"))
+iv = g2["secs"].get("idnt", b"")
+check(g2["version"] == 2 and len(iv) == 96 and struct.unpack_from("<HH", iv, 0) == (1, 1) and iv[4:20] == bytes(range(16)) and iv[52:60] == bytes.fromhex("ab" * 8)
+      and iv[64] == 20 and iv[65] == 128 and struct.unpack_from("<H", iv, 66)[0] == 10 and iv[68:] == bytes(28), "format 2: the idnt section's fields")
+check(d2[:8] == da[:8] and gb.parse(pa)["version"] == 1 and "idnt" not in gb.parse(pa)["secs"], "format 1 stays the default, with no idnt")
+for bad in (dict(version=2), dict(version=1, parent=b"\x01" * 32), dict(ghost_id=b"x")):
+    try: gb.pack_idnt(bad, 0); check(False, f"idnt refused: {bad}")
+    except SystemExit: check(True, f"idnt refused: {bad}")
+_gn = r"D:\jsp-ghostnet\installer\tools"
+if os.path.isdir(os.path.join(_gn, "ghostnet")):
+    sys.path.insert(0, _gn)
+    from ghostnet import jghost as GJ
+    try:
+        G = GJ.parse(d2)
+        check(G["idnt"] is not None and G["idnt"]["flags"] & GJ.I_OPPONENT_SIDE and G["idnt"]["creator"] == "ab" * 8 and G["idnt"]["day"] == 10,
+              "ghostnet's reader accepts the builder's format 2 file and reads the opponent-side bit")
+    except Exception as e:   # a fixture-level rule of the publish tooling (not the file layout) may refuse this tiny ghost: report it
+        check(getattr(e, "code", "") not in ("idnt", "sections", "header"), f"ghostnet reader on the builder's file: {e}")
+else:
+    print("note: D:\\jsp-ghostnet not here, the cross-check with its reader is skipped")
+# "# side opponent": the online peer's recording
+ps = os.path.join(d, "rs.csv"); open(ps, "w").write(rec_text(True).replace("# player 2 Bob\n", "# player 2 Bob\n# online 1\n# side opponent\n"))
+check(gb.Rec(ps).opp_side and not gb.Rec(p2).opp_side, "the opponent-side marker is read")
+import ghost_eval as ge
+check(ge.ks([1, 2, 3], [1, 2, 3]) == 0 and ge.ks([1, 1], [5, 5]) == 1 and abs(ge.ks([1, 2, 3, 4], [3, 4, 5, 6]) - 0.5) < 1e-9 and ge.ks([], [1]) is None,
+      "eval v2: the KS distance")
+F = dict(ok=[1, 1, 1, 1], hp=[10, 10, 8, 8])
+check(ge.hp_drop(F, 0, 3) and not ge.hp_drop(F, 2, 3) and not ge.hp_drop(F, 3, 9), "eval v2: health drop inside a window")
+check(ro.online and not r2.online and ro.players == {0: "Ann", 2: "Bob"} and ro.n == 60, "online marker read; an online file parses like any format-2 file")
 print("FAILED: " + "; ".join(FAILS) if FAILS else "all passed")
 sys.exit(1 if FAILS else 0)

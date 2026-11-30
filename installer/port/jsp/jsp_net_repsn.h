@@ -368,6 +368,8 @@ public:
     bool version_mismatch() const { return mismatch_; }   // the failure was the other player's version: notice1() is version_mismatch_text, no retry can help
     // ENHANCEMENT (four players): this PC's links (mesh; empty with 2 players) and the "Rollback on" line of the screen
     const std::vector<LinkInfo>& links() const { return links_; }
+    // ENHANCEMENT (ghost recorder, online): the 2-player peer's online name as the players know it ("" before a peer is chosen, and with 3-4 players)
+    std::string peer_name() const { return (!mesh() && peer_user_) ? player_label(peer_.name) : std::string(); }
     std::string path_line() const
     {
         if (!mesh()) return path_ == Path::Relay ? std::string("Rollback on: connected through the server") : std::string("Rollback on: ") + path_name(path_) + " connection";

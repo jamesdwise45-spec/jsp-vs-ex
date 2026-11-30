@@ -66,14 +66,15 @@ CAP_BYTES = 20 * 1000 * 1000
 TEXT_KINDS = {".log", ".txt", ".ini", ".cmd"}
 # Same list as assemble_payload.FORBIDDEN (the kinds the game ships); repeated because the payload has no assemble_payload.py.
 # .sav: saves. They are never read, whatever folder they are in.
-DENIED_KINDS = {".elf", ".bin", ".sfo", ".psarc", ".edat", ".self", ".sprx", ".sav"}
+DENIED_KINDS = {".elf", ".bin", ".sfo", ".psarc", ".edat", ".self", ".sprx", ".sav", ".key"}   # .key: the ghost account / device keys (private)
 DENIED_DIRS = {"hdd0", "dev_hdd0", "dev_flash", "savedata", "shadercache", "shader_cache", "shaders"}
+GHOST_KEY_DIR = "ghost"   # the player's ghost key folder (%APPDATA%\JSP Fan Revival\ghost: account.key, device keys; ghostnet identity.py): never read
 # ENHANCEMENT (online menus, Recent opponents: installer/port/jsp/jsp_online_recent.h): other players' online names, kept on this PC only. Never read.
 DENIED_NAMES = {"recent_opponents.txt": "other players' online names (Recent opponents), never collected"}
 SETTINGS_NAMES = ("play_settings.txt", "settings_here.txt")
 REPORTS_KEPT = 10   # newest match reports taken from game\run\reports
 GHOST_ZIP_CAP = 16 * 1000 * 1000   # compressed bytes of ghost recordings per bundle (about 60 three-minute fights)
-GHOST_HEAD_KEYS = {"jsp", "build", "date", "stage", "time_limit", "local_slot", "slots", "keyconfig", "player"}   # the recorder's '#' lines (jsp_ghost_rec.h header())
+GHOST_HEAD_KEYS = {"jsp", "build", "date", "stage", "time_limit", "local_slot", "slots", "keyconfig", "player", "online", "side"}   # the recorder's '#' lines (jsp_ghost_rec.h header())
 GHOST_SETTING_PATHS = {"JSP_GHOST_PLAY", "JSP_GHOST_HOUSE", "JSP_GHOST_FEED"}   # values that are paths: only the file name goes in
 NOTE = "[support_bundle: the oldest {n} lines ({b} bytes) of this file were cut to keep the bundle under {cap} MB]\n"
 
@@ -81,9 +82,13 @@ NOTE = "[support_bundle: the oldest {n} lines ({b} bytes) of this file were cut 
 def denied(rel):
     """Why a path is never read ('' when it may be): game data kinds, saves, game-data folders, an EBOOT by name."""
     parts = [p.lower() for p in pathlib.PurePosixPath(rel.replace("\\", "/")).parts]
+    if GHOST_KEY_DIR in parts[:-1] or (parts and parts[-1] == GHOST_KEY_DIR):
+        return "the ghost key folder (private keys), never collected"
     if any(p in DENIED_DIRS for p in parts[:-1]):
         return "game data or saves folder"
     name = parts[-1]
+    if pathlib.PurePosixPath(name).suffix == ".key":
+        return "a key file (private), never collected"
     if pathlib.PurePosixPath(name).suffix in DENIED_KINDS:
         return "game data or save kind"
     if name.startswith("eboot"):
@@ -114,7 +119,7 @@ def collect(app, appdata=None, temp=None):
         for d, dirs, files in os.walk(top):
             if not sub:
                 dirs[:] = []                                    # the install folder itself: top level only
-            dirs[:] = [x for x in dirs if x.lower() not in DENIED_DIRS and x != "__pycache__"]
+            dirs[:] = [x for x in dirs if x.lower() not in DENIED_DIRS and x.lower() != GHOST_KEY_DIR and x != "__pycache__"]
             for f in files:
                 p = pathlib.Path(d) / f
                 rel = p.relative_to(app).as_posix()
@@ -181,6 +186,10 @@ def ghost_file_ok(data):
                 return False, rows, meta
             # format 2: a player tag (JSP_GHOST_NAME_P1 / _P2, the players agreed to share it) only in the recorder's exact form
             if key == "player" and not re.fullmatch(r"player [0-3] [A-Za-z0-9_-]{1,31}", body):
+                return False, rows, meta
+            if key == "side" and body != "side opponent":   # an online recording of the peer side, exactly
+                return False, rows, meta
+            if key == "online" and body != "online 1":   # an online recording's marker (jsp_ghost_rec.h header), exactly
                 return False, rows, meta
             if key in ("build", "date", "stage", "time_limit", "local_slot", "slots"):
                 meta[key] = body.split(" ", 1)[1].strip() if " " in body else ""

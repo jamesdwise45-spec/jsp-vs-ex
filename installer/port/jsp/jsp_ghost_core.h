@@ -5,7 +5,8 @@
 // installer/tools/ghost_key_vectors.csv, so the key cannot drift between them.
 //
 // File (little-endian, uncompressed; the full spec is the docstring of ghost_build.py and P1_RESULTS.md):
-//   header 160 bytes: magic "JGHOST\r\n", u16 version 1, u16 header size 160, u32 gameplay id (kGameplayId: the disc + the state map +
+//   header 160 bytes: magic "JGHOST\r\n", u16 version 1 or 2 (2: may carry OPTIONAL sections, a lower-case tag such as "idnt", which a loader
+//   that does not know them skips; an unknown UPPER-case tag is refused in both), u16 header size 160, u32 gameplay id (kGameplayId: the disc + the state map +
 //   the key layout, NOT the port's build, so a port update that does not change fighting keeps every ghost), u32 schema id, u16 feature
 //   mask, u16 character, u16 costume (0xFFFF any), u16 opponent (0xFFFF any), u8 default level 1-4, u8 flags (bit 0 house ghost, bit 1
 //   sharing agreed, bit 2 credit by alias), u16 0, char alias[32], u64 created (Unix s), u32 matches, u32 ticks, u32 body size,
@@ -40,6 +41,8 @@ inline constexpr const char* kLevelKey = "JSP_GHOST_LEVEL";   // 1-4 (Easy, Norm
 inline constexpr const char* kHouseKey = "JSP_GHOST_HOUSE";   // <file.jghost>: asked when the player ghost has no answer
 inline constexpr const char* kSlotKey = "JSP_GHOST_SLOT";     // setup slot the ghost plays, default 2 (the human's opponent)
 inline constexpr const char* kTraceKey = "JSP_GHOST_TRACE";   // 1: ghost_trace_<date>.csv per fight in run/
+inline constexpr const char* kNoRepeatKey = "JSP_GHOST_NOREPEAT";   // N (2..9): no N+1-th same pick in a row when another is close; unset / 0 = off
+inline constexpr const char* kStarsKey = "JSP_GHOST_CPU_STARS";     // 1: the CPU fallback plays at the ghost level's stars (fallback_stars); off by default
 inline constexpr const char* kModesKey = "JSP_GHOST_MODES";   // allow-list: "fb" (default, Free Battle) and/or "training" ("fb,training")
 
 // The modes a ghost may play (review G4): an explicit allow-list, never "any offline mode". The battle mode object's class tells Free Battle
@@ -70,8 +73,9 @@ inline unsigned parse_modes(const char* v)
     return m ? m : kAllowFreeBattle;
 }
 inline const char* mode_name(int k) { return k == kModeFreeBattle ? "Free Battle" : k == kModeTraining ? "Training" : k == kModeTurnBased ? "Turn-based Training" : "another mode"; }
-inline constexpr int kVersion = 1, kHeader = 160, kActRec = 100, kMaxSteps = 16, kMaxTicks = 45;
+inline constexpr int kVersion = 1, kVersionMax = 2, kHeader = 160, kActRec = 100, kMaxSteps = 16, kMaxTicks = 45;
 inline constexpr size_t kMaxFile = 4u << 20;
+inline constexpr uint32_t kMaxSections = 32;   // 16 in format 1 files in practice; room for optional sections
 
 // FNV-1a 32 of a text: the ids below are hashes of fixed texts (ghost_build.py computes the same).
 inline constexpr uint32_t fnv(const char* s) { uint32_t h = 2166136261u; while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; } return h; }
@@ -120,6 +124,8 @@ struct Ghost {
     Level lev[4];
     uint16_t stat[16] = {};
     Style style;
+    uint16_t version = 1;              // the file's format version (1 or 2)
+    std::vector<uint32_t> skipped;     // optional sections (lower-case tags) this loader does not know, skipped
     int cls_of(int32_t a) const
     {
         size_t lo = 0, hi = move.size();
@@ -156,7 +162,10 @@ inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_
     Ghost x;
     if (n < (size_t)kHeader || n > kMaxFile) return no("size");
     if (std::memcmp(d, "JGHOST\r\n", 8)) return no("magic");
-    if (rd16(d + 8) != kVersion) return no("format version " + std::to_string(rd16(d + 8)));
+    // forward-compatible (GHOST_ECOSYSTEM_PLAN 4.2): format 1 and 2 load. Format 2 only adds OPTIONAL sections (a lower-case tag, e.g. "idnt"),
+    // which a loader that does not know them skips; every other rule is the same for both.
+    x.version = rd16(d + 8);
+    if (x.version < kVersion || x.version > kVersionMax) return no("format version " + std::to_string(rd16(d + 8)));
     if (rd16(d + 10) != kHeader) return no("header size");
     x.gameplay = rd32(d + 12); x.schema = rd32(d + 16); x.mask = rd16(d + 20); x.character = rd16(d + 22); x.costume = rd16(d + 24);
     x.opponent = rd16(d + 26); x.level = d[28]; x.flags = d[29];
@@ -180,7 +189,7 @@ inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_
     { jpsm::Sha256 h; h.update(b, body); const jpsm::Digest dg = h.finish(); if (std::memcmp(dg.data(), x.sha, 32)) return no("body SHA-256"); }
     if (body < 4) return no("section table");
     const uint32_t cnt = rd16(b);
-    if (cnt == 0 || cnt > 16 || rd16(b + 2) || 4 + 12ull * cnt > body) return no("section table");
+    if (cnt == 0 || cnt > kMaxSections || rd16(b + 2) || 4 + 12ull * cnt > body) return no("section table");
     static const char* kTags[] = { "BAND", "MOVE", "ACTN", "KEY0", "KEY1", "KEY2", "KEY3", "CHOI", "REAC", "LEVL", "STAT", "STYL" };
     static const uint32_t kRec[] = { 64, 8, (uint32_t)kActRec, 16, 16, 16, 16, 4, 64, 32, 32, 64 };
     static const uint32_t kMaxN[] = { 1, 4096, 1024, 65536, 65536, 65536, 65536, 65536 * 16, 1, 1, 1, 1 };
@@ -190,9 +199,18 @@ inline bool load(const uint8_t* d, size_t n, Ghost* g, std::string* why, uint32_
         const uint8_t* e = b + 4 + 12 * i;
         const uint32_t t = rd32(e), off = rd32(e + 4), sz = rd32(e + 8);
         int k = -1; for (int j = 0; j < 12; j++) if (t == tag(kTags[j])) k = j;
-        if (k < 0) return no("unknown section");
-        if (sec[k]) return no("section twice");
         if (off < 4 + 12 * cnt || (uint64_t)off + sz > body) return no("section outside the body");
+        if (k < 0) {   // unknown: a lower-case first byte = optional (skipped, but still bounded, unique and not overlapping); upper case = refused
+            const uint8_t c0 = (uint8_t)(t & 0xFF);
+            if (c0 < 'a' || c0 > 'z') return no("unknown section");
+            for (int q = 1; q < 4; q++) { const uint8_t c = (uint8_t)(t >> (8 * q)); if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return no("section tag"); }
+            for (uint32_t u : x.skipped) if (u == t) return no("section twice");
+            for (auto& sp : spans) if (off < sp.first + sp.second && sp.first < off + sz) return no("sections overlap");
+            spans.push_back({ off, sz });
+            x.skipped.push_back(t);
+            continue;
+        }
+        if (sec[k]) return no("section twice");
         if (sz % kRec[k] || sz / kRec[k] > kMaxN[k] || ((k == 0 || k >= 8) && sz != kRec[k])) return no(std::string("section size ") + kTags[k]);
         for (auto& s : spans) if (off < s.first + s.second && s.first < off + sz) return no("sections overlap");
         spans.push_back({ off, sz });
@@ -352,9 +370,19 @@ inline uint64_t fight_seed(uint32_t game_seed, const uint8_t sha[32], uint32_t f
 // 8 toward-left), mag 0-2 (half / full). cpu = 1: hand the slot back to the game's own CPU this tick.
 struct Out { uint16_t buttons = 0; uint8_t dir = 0, mag = 0; bool cpu = false; };
 
+// The game's CPU that plays the slot when the ghost has no answer: its COM stars follow the ghost level (Easy 2, Normal 3, Hard 4, Full 5;
+// plan 3.7, UX review C3), so a miss never plays above the level the player chose. The setup slot's COM level is stars - 1 (0..4).
+inline int fallback_stars(int level) { return level <= 1 ? 2 : level == 2 ? 3 : level == 3 ? 4 : 5; }
+inline int fallback_com_level(int level) { return fallback_stars(level) - 1; }
+// JSP_GHOST_NOREPEAT: "" / "0" / junk = 0 (off), else 2..9 (1 is raised to 2: one repeat is always fine)
+inline int parse_norepeat(const char* v) { if (!v || v[0] < '1' || v[0] > '9' || (v[1] && v[1] != ' ' && v[1] != '\r' && v[1] != '\n')) return 0; const int n = v[0] - '0'; return n < 2 ? 2 : n; }
+// Anti-repetition (plan 3.6): after the same action was picked `limit` times in a row, it is left out of the next pick IF another choice of the
+// same entry is close (its weight at least kClose of the repeated one's). A clear favourite still repeats: that is the player's habit, not a loop.
+inline constexpr double kRepeatClose = 0.6;
+
 enum Src : uint8_t { kSrcL0 = 0, kSrcL1, kSrcL2, kSrcL3, kSrcHouse, kSrcCpu, kSrcMistake, kSrcN };
 
-struct Stats { uint32_t decisions = 0, src[kSrcN] = {}, interrupts = 0, punished = 0, cpu_ticks = 0, ticks = 0; uint32_t cls[8] = {}; };
+struct Stats { uint32_t decisions = 0, src[kSrcN] = {}, interrupts = 0, punished = 0, cpu_ticks = 0, ticks = 0; uint32_t cls[8] = {}; uint32_t no_repeat = 0; };
 
 // Decision trace (JSP_GHOST_TRACE) for one decision
 struct Trace { uint32_t tick; uint8_t src, level, delay, cls; uint64_t key; int action; double weight; const char* why; };
@@ -371,7 +399,10 @@ public:
         g_ = g; h_ = house; lv_ = level < 1 ? 1 : level > 4 ? 4 : level; rng_.s = seed;
         cur_ = -1; step_ = 0; left_ = 0; ran_ = 0; prev_cls_ = -1; cpu_until_ = 0; tick_ = 0; n_ = 0;
         punish_.clear(); watch_ = 0; st_ = Stats(); opp_cls_prev_ = kU; opp_new_at_ = -1000; in_hit_ = false; mist_wait_ = 0;
+        last_pick_ = -1; same_run_ = 0;
     }
+    // JSP_GHOST_NOREPEAT (off = 0). Kept across reset(); set before the fight.
+    void set_no_repeat(int limit) { no_repeat_ = limit < 0 ? 0 : limit; }
     const Stats& stats() const { return st_; }
     // GT0 (jsp_ghost_gt.h, feat_ghost_training.cpp): the level changes live from the pause menu (the stream of draws does not shift);
     // the class of the last chunk (the C feature of the next decision) and the level in play, for "What would they do here?"
@@ -457,6 +488,7 @@ private:
     {
         double w[16], sum = 0;
         const float t = lvl().temp;
+        int rep_j = -1;
         for (unsigned j = 0; j < e.n; j++) {
             const Choice& c = gh.choi[e.first + j];
             double x = std::pow((double)c.count, 1.0 / t);
@@ -464,6 +496,12 @@ private:
             if (it != punish_.end()) x *= it->second;
             if (g_->style.on) { x *= g_->style.cls[gh.act[c.action].cls & 7]; if (dband >= 0 && dband < 6) x *= g_->style.band[dband]; }
             w[j] = x; sum += x;
+            if (no_repeat_ && same_run_ >= no_repeat_ && (int)(c.action | (house ? 0x10000 : 0)) == last_pick_) rep_j = (int)j;
+        }
+        if (rep_j >= 0) {   // anti-repetition: drop the repeated pick only when another one is close
+            bool close = false;
+            for (unsigned j = 0; j < e.n; j++) if ((int)j != rep_j && w[j] >= kRepeatClose * w[rep_j] && w[j] > 0) close = true;
+            if (close) { sum -= w[rep_j]; w[rep_j] = 0; st_.no_repeat++; }
         }
         double r = u * sum, acc = 0;
         for (unsigned j = 0; j < e.n; j++) { acc += w[j]; if (r < acc || j + 1 == e.n) { *wsel = sum > 0 ? w[j] / sum : 0; return gh.choi[e.first + j].action; } }
@@ -497,6 +535,7 @@ private:
         }
         st_.src[src]++;
         if (action >= 0) {
+            if (action == last_pick_) same_run_++; else { last_pick_ = action; same_run_ = 1; }
             cur_ = action; step_ = 0; left_ = 0; ran_ = 0;
             const Action& a = act_of(cur_);
             prev_cls_ = a.cls; st_.cls[a.cls & 7]++;
@@ -514,7 +553,8 @@ private:
     std::unordered_map<uint64_t, float> punish_;
     int watch_ = 0; int32_t watch_hp_ = 0; uint64_t watch_key_ = 0; uint32_t watch_act_ = 0;
     int opp_cls_prev_ = kU; int64_t opp_new_at_ = -1000; bool in_hit_ = false;
-    Stats st_;
+    int no_repeat_ = 0, last_pick_ = -1, same_run_ = 0;   // anti-repetition (off = 0)
+    mutable Stats st_;   // mutable: the const pick() counts anti-repetition drops
 };
 
 // A relative direction (1..8) as a world (x, z) unit vector, given the unit vector (tx, tz) toward the opponent.

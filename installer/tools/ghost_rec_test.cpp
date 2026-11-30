@@ -52,10 +52,11 @@ int main()
     CHECK(cols.rfind("tick,buttons,lx,ly,rx,ry,connected,", 0) == 0);   // the feed CSV prefix
     CHECK(count(cols, ',') + 1 == kColumns);
     CHECK(cols.find("f3_mot") != std::string::npos);
-    CHECK(cols.size() > 6 && cols.compare(cols.size() - 6, 6, ",f3_aw") == 0 && cols.find(",f0_aw,f1_aw,f2_aw,f3_aw") != std::string::npos);   // format 2: at the end
+    CHECK(cols.find(",f3_mot,f0_aw,f1_aw,f2_aw,f3_aw,combo,f0_dmg,f1_dmg,f2_dmg,f3_dmg") != std::string::npos);   // format 2, then format 3, at the end
+    CHECK(cols.size() > 7 && cols.compare(cols.size() - 7, 7, ",f3_dmg") == 0 && kColumns == kColumns2 + 5 && kColumns2 == kColumns1 + 4);
     m.build = "deadbeef"; m.stage = 11; m.time_limit = 300; m.ctl[0] = 0; m.ctl[1] = 2; m.team[0] = 0; m.team[2] = 1;
     const std::string h = header(m);
-    CHECK(h.rfind("# jsp ghost recording, format 2\n", 0) == 0);
+    CHECK(h.rfind("# jsp ghost recording, format 3\n", 0) == 0);
     CHECK(h.find("# build deadbeef\n") != std::string::npos && h.find("# stage 11\n") != std::string::npos);
     CHECK(h.find(" 39/0/0 17/2/-1 28/-1/1 6/-1/-1\n") != std::string::npos);
     CHECK(h.size() > cols.size() && h.compare(h.size() - cols.size() - 1, cols.size(), cols) == 0);
@@ -66,6 +67,7 @@ int main()
     r.f[0] = Fighter{ true, 1.25f, -0.5f, 30.125f, 271.5f, 81234, 100000, 90000, 1200, 2000, 88, 14 };
     r.f[2] = Fighter{ true, -3.0f, 0.0f, 0.001f, 0.0f, 0, 120000, 0, 0, 1000, 3, 0 };
     r.f[0].aw = 0x2090; r.f[2].aw = 0x100100;
+    r.combo = 7; r.f[0].dmg = 0; r.f[2].dmg = 1250;
     char buf[1024];
     const int n = format_row(r, buf, sizeof buf);
     CHECK(n > 0 && buf[n - 1] == '\n' && (int)std::strlen(buf) == n);
@@ -80,9 +82,11 @@ int main()
     CHECK(q.f[2].ok && q.f[2].hp == 0 && q.f[2].hp_max == 120000 && q.f[2].act == 3 && std::fabs(q.f[2].x + 3.0f) < 1e-4f);
     CHECK(!q.f[3].ok);
     CHECK(q.f[0].aw == 0x2090 && q.f[1].aw == -1 && q.f[2].aw == 0x100100 && q.f[3].aw == -1);   // format 2: the action words
-    CHECK(std::string(buf).find(",8336,-1,1048832,-1\n") != std::string::npos);
-    // a format-1 row (no action words) still parses, with aw unknown
-    { std::string s1(buf); for (int i = 0; i < 4; i++) s1.erase(s1.rfind(',')); s1 += "\n"; Row o; CHECK(parse_row(s1.c_str(), &o) && o.f[0].mot == 14 && o.f[0].aw == -1); }
+    CHECK(std::string(buf).find(",8336,-1,1048832,-1,7,0,-1,1250,-1\n") != std::string::npos);
+    CHECK(q.combo == 7 && q.f[0].dmg == 0 && q.f[1].dmg == -1 && q.f[2].dmg == 1250 && q.f[3].dmg == -1);   // format 3
+    // a format-2 row (no combo / damage) and a format-1 row (no action words either) still parse, with the missing fields unknown
+    { std::string s2(buf); for (int i = 0; i < 5; i++) s2.erase(s2.rfind(',')); s2 += "\n"; Row o; CHECK(parse_row(s2.c_str(), &o) && o.f[2].aw == 0x100100 && o.combo == -1 && o.f[2].dmg == -1); }
+    { std::string s1(buf); for (int i = 0; i < 9; i++) s1.erase(s1.rfind(',')); s1 += "\n"; Row o; CHECK(parse_row(s1.c_str(), &o) && o.f[0].mot == 14 && o.f[0].aw == -1 && o.combo == -1); }
     // player tags (format 2)
     CHECK(clean_name("Ann Lee_2-x!") == "Ann_Lee_2-x" && clean_name(nullptr).empty() && clean_name("\xC3\xA9t\xC3\xA9").size() == 1);
     CHECK(clean_name("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").size() == 31);
@@ -123,6 +127,48 @@ int main()
     CHECK(sp.step(false) == Span::Ev::None && sp.step(false) == Span::Ev::None && sp.step(false) == Span::Ev::Close && !sp.open());
     CHECK(sp.step(false) == Span::Ev::None && sp.step(true) == Span::Ev::Open);
 
+    // ---- online: only confirmed frames leave NetPending ----
+    CHECK(std::string(kOnlineKey) == "JSP_GHOST_RECORD_ONLINE");
+    CHECK(net_gate(true, true) && !net_gate(true, false) && !net_gate(false, true) && !net_gate(false, false));
+    CHECK(slot_of_unit(0) == 0 && slot_of_unit(1) == 2 && slot_of_unit(2) == 1 && slot_of_unit(3) == 3 && slot_of_unit(4) == -1);
+    {
+        Meta mo = m; mo.online = true; const std::string ho = header(mo);
+        CHECK(ho.find("# online 1\n") != std::string::npos && header(m).find("# online") == std::string::npos);
+        CHECK(ho.find("# side") == std::string::npos);
+        mo.side_opp = true; CHECK(header(mo).find("# online 1\n# side opponent\n") != std::string::npos);
+        CHECK(ho.compare(ho.size() - cols.size() - 1, cols.size(), cols) == 0);
+    }
+    auto mk = [](int frame, int hp) { NetRow r; r.frame = frame; r.fight = true; r.r.f[0].ok = true; r.r.f[0].hp = hp; return r; };
+    auto pads_of = [](uint16_t b0, uint16_t b2) { static Pad p[kFighters]; for (auto& x : p) x = Pad(); p[0].buttons = b0; p[2].buttons = b2; return p; };
+    {
+        NetPending np;
+        std::vector<NetRow> out;
+        for (int f = 0; f < 6; f++) { np.input(f, pads_of((uint16_t)(0x10 + f), (uint16_t)(0x20 + f))); np.put(mk(f, 100 + f)); }   // predicted saves 0..5
+        np.take(-1, &out, 0); CHECK(out.empty() && np.pending() == 6);   // nothing final yet
+        np.take(3, &out, 0);   // frames 0,1,2 are final
+        CHECK(out.size() == 3 && out[0].frame == 0 && out[2].frame == 2 && np.emitted() == 2 && np.pending() == 3);
+        CHECK(out[1].r.pad.buttons == 0x11 && out[1].pads[2].buttons == 0x21 && out[1].r.f[0].hp == 101);
+        // a misprediction at frame 3: the rollback drops 4 and 5, the remote input of 3 arrives corrected, the re-saves put new rows
+        np.drop_after(3); CHECK(np.pending() == 1);
+        np.input(3, pads_of(0x13, 0x99));
+        np.put(mk(3, 777));   // the re-save of 3 replaces the predicted one (and anything above it)
+        np.put(mk(4, 778)); np.input(4, pads_of(0x14, 0x98));
+        out.clear(); np.take(5, &out, 0);
+        CHECK(out.size() == 2 && out[0].frame == 3 && out[0].r.f[0].hp == 777 && out[0].pads[2].buttons == 0x99 && out[1].r.f[0].hp == 778 && out[1].pads[2].buttons == 0x98);
+        // a save of a frame already handed out is ignored (it cannot happen, but the file must never get a frame twice)
+        np.put(mk(2, 5)); out.clear(); np.take(100, &out, 0); CHECK(out.empty());
+        // a save below the newest held one drops everything above it (they were from before a rollback)
+        np.put(mk(5, 1)); np.put(mk(6, 1)); np.put(mk(7, 1)); np.put(mk(6, 2)); CHECK(np.pending() == 2);
+        out.clear(); np.take(100, &out, 0); CHECK(out.size() == 2 && out[1].frame == 6 && out[1].r.f[0].hp == 2);
+        // frames come out strictly increasing whatever the order of calls
+        bool inc = true; int last = -1; for (auto& r : out) { inc = inc && r.frame > last; last = r.frame; } CHECK(inc);
+        // no input known for a frame: the pads stay "not connected"
+        np.put(mk(9, 1)); out.clear(); np.take(10, &out, 0); CHECK(out.size() == 1 && !out[0].pads[0].connected && !out[0].r.pad.connected);
+        // a stuck peer: at most kMax held, the oldest are dropped and counted
+        NetPending big; for (int f = 0; f < (int)NetPending::kMax + 25; f++) big.put(mk(f, 0));
+        CHECK(big.pending() == NetPending::kMax && big.lost() == 25);
+        big.reset(); CHECK(big.pending() == 0 && big.lost() == 0 && big.emitted() == -1);
+    }
     std::printf("ghost_rec_test: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

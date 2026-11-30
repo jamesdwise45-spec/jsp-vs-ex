@@ -81,6 +81,11 @@ struct StateSeen { uint32_t st; int32_t act; int slot; };   // slot -2 = not res
 std::vector<StateSeen> g_state;
 std::vector<uint32_t> g_pads;   // format 2: the fighters' pad objects (vtable 0x00875858; +0x14 battle unit, +0x1EC the input block)
 bool g_keycfg_done = false;     // this fight's "# keyconfig" line is written
+// format 3: the combo gauges over the characters (class 0x00879DA0: +0x3EC up, +0x3F0 hit count; jsp_train_readout.h) and the damage each
+// fighter took since the last row (the apply-damage virtual call 0x00085B84: r3 its health object, r4 the damage to +0x90)
+constexpr uint32_t kGaugeVt = 0x00879DA0u;
+std::vector<uint32_t> g_gauges;
+int32_t g_dmg[jgr::kFighters] = { 0, 0, 0, 0 };
 constexpr uint32_t kPadVt = 0x00875858u;
 bool pad_getter(uint32_t t)
 {
@@ -113,6 +118,26 @@ extern "C" void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr)
     if (!g_timer_obj) {   // the fight timer's HUD part (class 0x0087A160): its update (vtable slot 0x10) and draw (0x14) get r3 = itself
         static const uint32_t upd = vm_read32(vm_read32(kTimerVt + 0x10)), drw = vm_read32(vm_read32(kTimerVt + 0x14));
         if (target == upd || target == drw) { const uint32_t o = (uint32_t)gpr[3]; if (plausible(o) && vm_read32(o) == kTimerVt) g_timer_obj = o; }
+    }
+    if (target == 0x00085B84u) {   // format 3: a hit (read only: the call runs as always)
+        const uint32_t h = (uint32_t)gpr[3];
+        if (!plausible(h) || vm_read32(h) != kHealthVt) return;
+        const uint32_t u = vm_read32(h + 0x18);
+        const int slot = u == 0 ? 0 : u == 1 ? 2 : u == 2 ? 1 : u == 3 ? 3 : -1;
+        const int32_t d = (int32_t)(uint32_t)gpr[4];
+        if (slot >= 0 && d > 0) { std::lock_guard<std::mutex> lk(g_mu); g_dmg[slot] += d; }
+        return;
+    }
+    {   // format 3: the combo gauges (their update, vtable slot 0x10, gets r3 = the gauge)
+        static const uint32_t gupd = vm_read32(vm_read32(kGaugeVt + 0x10));
+        if (target == gupd) {
+            const uint32_t o = (uint32_t)gpr[3];
+            if (!plausible(o) || vm_read32(o) != kGaugeVt) return;
+            std::lock_guard<std::mutex> lk(g_mu);
+            for (uint32_t x : g_gauges) if (x == o) return;
+            if (g_gauges.size() < 8) g_gauges.push_back(o);
+            return;
+        }
     }
     if (pad_getter(target)) {   // format 2: the fighters' pad objects (read only)
         const uint32_t o = (uint32_t)gpr[3];
@@ -155,26 +180,32 @@ constexpr uint32_t kStateSpan = 0x10000u;    // p0check: a state object sat 0x1A
 constexpr uint32_t kBurstMgrP = 0x00952198u; // the Victory Burst manager (feat_training_opts.cpp): +0x128 team 0, +0x12C team 1, full 7500
 
 // battle unit -> setup slot: unit 0 Player 1 (slot 0), unit 1 the other team's first (slot 2), unit 2 Player 1's partner (slot 1), unit 3 slot 3
-int slot_of_unit(uint32_t u) { return u == 0 ? 0 : u == 1 ? 2 : u == 2 ? 1 : u == 3 ? 3 : -1; }
+int slot_of_unit(uint32_t u) { return jgr::slot_of_unit(u); }
 
 // One tick's state, read only. Each fighter from its health object H (the HUD read it this fight; class 0x00875198):
 //   H+0x18 battle unit, H+0x28 character, H+0x90 health, +0x94 recoverable, +0x98 max, +0x9C Stamina, +0xA0 Stamina max,
 //   H+0x08 the owner object O (class 0x00876538): O+0x130 x, y, z; O+0x164 yaw (radians).
-void read_state(jgr::Row* r)
+// online: a rollback session's save (jsp_ghost_net_save). The native online fight never reads Free Battle's setup table (jsp_net_game.cpp), so the
+// fighters come from their health objects alone, the action id is read from the state object now (the hook's note can be from a tick a rollback undid),
+// and the motion id (a host-side note of the motion start, not in guest memory) is written as -1.
+void read_state(jgr::Row* r, bool online = false, int32_t* chars = nullptr)
 {
     uint32_t hs[8]; int nh = 0; std::vector<std::pair<uint32_t, int32_t>> mots;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         for (uint32_t h : g_health) if (nh < 8) hs[nh++] = h;
-        mots = g_mot;
+        if (!online) mots = g_mot;
     }
     uint32_t own[jgr::kFighters] = { 0, 0, 0, 0 };   // the owner object of each slot this tick (0 = none)
+    int nown = 0;
     for (int i = 0; i < nh; i++) {
         const uint32_t h = hs[i];
         if (vm_read32(h) != kHealthVt) continue;
         const uint32_t unit = vm_read32(h + 0x18);
         const int slot = slot_of_unit(unit);
-        if (slot < 0 || vm_read32(setup_field(slot, 0x08)) == 2 || vm_read32(h + 0x28) != vm_read32(setup_field(slot, 0x0C))) continue;
+        if (slot < 0) continue;
+        if (!online && (vm_read32(setup_field(slot, 0x08)) == 2 || vm_read32(h + 0x28) != vm_read32(setup_field(slot, 0x0C)))) continue;
+        if (online && r->f[slot].ok) continue;   // one health object per unit (a stale one of the last fight fails the owner test below)
         const uint32_t o = vm_read32(h + 8);
         if (!plausible(o) || vm_read32(o) != kOwnerVt) continue;
         jgr::Fighter& f = r->f[slot];
@@ -183,13 +214,15 @@ void read_state(jgr::Row* r)
         f.yaw = jgr::yaw_from_rad(fget(o + 0x164));
         f.hp = (int32_t)vm_read32(h + 0x90); f.hp_rec = (int32_t)vm_read32(h + 0x94); f.hp_max = (int32_t)vm_read32(h + 0x98);
         f.st = (int32_t)vm_read32(h + 0x9C); f.st_max = (int32_t)vm_read32(h + 0xA0);
-        own[slot] = o;
+        own[slot] = o; nown++;
+        if (chars) chars[slot] = (int32_t)vm_read32(h + 0x28);
         const uint32_t mo = vm_read32(h + 0x3C);
         for (const auto& m : mots) if (m.first == mo || m.first == h + 0x3C) { f.mot = m.second; break; }
     }
     {   // actions: each state object belongs to the fighter whose owner object is the nearest one below it (within kStateSpan)
         bool all_known = true;
-        for (int k = 0; k < jgr::kFighters; k++) if (vm_read32(setup_field(k, 0x08)) != 2 && !own[k]) all_known = false;
+        if (online) all_known = nown >= 2;
+        else for (int k = 0; k < jgr::kFighters; k++) if (vm_read32(setup_field(k, 0x08)) != 2 && !own[k]) all_known = false;
         std::lock_guard<std::mutex> lk(g_mu);
         for (auto& s : g_state) {
             if (s.slot == -2) {
@@ -199,16 +232,28 @@ void read_state(jgr::Row* r)
                 s.slot = best;
                 if (g_log) { std::printf("[ghost] state object %08X +4 %u -> slot %d (owner %+d bytes below)\n", s.st, vm_read32(s.st + 4), best, best >= 0 ? (int)bd : 0); std::fflush(stdout); }
             }
-            if (s.slot >= 0 && r->f[s.slot].ok) r->f[s.slot].act = s.act;
+            if (s.slot < 0 || !r->f[s.slot].ok) continue;
+            if (!online) { r->f[s.slot].act = s.act; continue; }
+            const uint32_t e = vm_read32(s.st + 0x34);   // online: the state's action entry as this tick's memory holds it
+            if (plausible(e)) r->f[s.slot].act = (int32_t)vm_read32(e);
         }
     }
-    {   // the timer: seconds left, only in a fight with a time limit (Stage Select's +0x78 > 0); an unlimited fight stays -1
+    {   // the timer: seconds left, only in a fight with a time limit (Stage Select's +0x78 > 0); an unlimited fight stays -1. Online: whenever the part is up
         const uint32_t to = g_timer_obj.load();
-        if (to && vm_read32(to) == kTimerVt && jsp_ghost_time_limit() > 0) { const int32_t v = (int32_t)vm_read32(to + 0x2C); if (v >= 0 && v <= 9999) r->timer = v; }
+        if (to && vm_read32(to) == kTimerVt && (online || jsp_ghost_time_limit() > 0)) { const int32_t v = (int32_t)vm_read32(to + 0x2C); if (v >= 0 && v <= 9999) r->timer = v; }
         else if (to && vm_read32(to) != kTimerVt) g_timer_obj = 0;
     }
     const uint32_t bm = vm_read32(kBurstMgrP);
     if (plausible(bm)) { r->vg[0] = (int32_t)vm_read32(bm + 0x128); r->vg[1] = (int32_t)vm_read32(bm + 0x12C); }
+    {   // format 3: the combo number (guest memory: right for a rollback save too) and, offline, the damage taken since the last row. Online the
+        // damage stays -1: the hook's sum counts a re-run tick's hits again (the builder takes the health drop between rows instead)
+        std::vector<uint32_t> gs; int32_t dm[jgr::kFighters];
+        { std::lock_guard<std::mutex> lk(g_mu); gs = g_gauges; for (int k = 0; k < jgr::kFighters; k++) { dm[k] = g_dmg[k]; g_dmg[k] = 0; } }
+        int32_t c = gs.empty() ? -1 : 0;
+        for (uint32_t o : gs) if (vm_read32(o) == kGaugeVt && vm_read32(o + 0x3EC) != 0) { const int32_t n = (int32_t)vm_read32(o + 0x3F0); if (n > c && n < 1000) c = n; }
+        r->combo = c;
+        for (int k = 0; k < jgr::kFighters; k++) if (r->f[k].ok) r->f[k].dmg = online ? -1 : dm[k];
+    }
     {   // format 2: each fighter's mapped action word (its pad object's input block +0x18 = pad +0x204, under the mask +0x214). It is the
         // word the game made from that fighter's driver (pad + key config, or the AI), so a ghost built from it is keymap-proof.
         std::vector<uint32_t> pads; { std::lock_guard<std::mutex> lk(g_mu); pads = g_pads; }
@@ -380,7 +425,7 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     bool opened = false;
     switch (g_span.step(fight && gate)) {
     case jgr::Span::Ev::Open:
-        { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); g_state.clear(); g_pads.clear(); }
+        { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); g_state.clear(); g_pads.clear(); g_gauges.clear(); for (auto& d : g_dmg) d = 0; }
         g_keycfg_done = false;
         g_timer_obj = 0; g_tick = 0; g_fight_no++; opened = true;
         if (g_rec_write && !test_knobs_on()) open_file();
@@ -409,4 +454,216 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     if (n > 0) jgr::put(g_f, line, (size_t)n, &g_write_err);
     if (g_tick % 30 == 0) jgr::flush(g_f, &g_write_err);   // about once a second: a crash or a kill loses at most a second
     if (g_write_err) { close_file("a write failed"); return; }   // deleted and logged; the next fight tries again
+}
+
+// ---- ENHANCEMENT (opt-in, off by default): ONLINE recording of CONFIRMED rollback ticks --------------------------------------------------------------
+// On only with JSP_GHOST_RECORD=1 AND JSP_GHOST_RECORD_ONLINE=1 (local settings: neither is a debug switch, so the rollback handshake is unchanged).
+// jsp_net_game.cpp calls, all on the main thread at the session's boundary, each behind one session flag of its own (off: nothing is called):
+//   jsp_ghost_net_begin    at the session start: this PC's GekkoNet slot, the player count, the 2-player peer's online name
+//   jsp_ghost_net_input    every Advance event (the inputs of every slot, predicted or confirmed: the last delivery of a frame wins)
+//   jsp_ghost_net_save     every save (commit or hash_only): the guest memory holds that tick's state. Its row is READ here (guest reads only) and held
+//                          in jgr::NetPending until GekkoNet's final frame passes it; only then does it go to the writer thread
+//   jsp_ghost_net_rollback a rollback: the held rows above the target are dropped (their re-saves put them again)
+//   jsp_ghost_net_end      the session's end: the rows never confirmed are discarded, the files are closed
+// Nothing here writes guest memory, and nothing is part of the synced state (no setting is sent, nothing feeds the checksum). The writer thread only
+// formats rows and writes files. Files: run/ghost_rec/<date>_<chars>_net.csv from this PC's side and, with 2 players, <date>_<chars>_opp.csv from the
+// peer's side (local_slot = the peer's fighter, its pad = the peer's confirmed input, tagged with the peer's online name: "Opponent side online").
+#include <condition_variable>
+#include <deque>
+#include <thread>
+
+namespace {
+namespace gnet {
+
+struct Item { int kind = 0; jgr::NetRow row; };   // kind 0 = a confirmed row, 1 = the session ended
+bool g_active = false;          // a session is being recorded (main thread)
+jgr::NetPending g_pend;         // main thread
+bool g_fight_seen = false;
+uint64_t g_saves = 0, g_rows = 0;
+
+std::mutex g_qmu; std::condition_variable g_qcv; std::deque<Item> g_q; bool g_th_on = false;
+int g_local = -1, g_players = 0; std::string g_names[jgr::kFighters];   // under g_qmu
+constexpr size_t kQueueMax = 20000;   // about 11 minutes of rows the writer has not taken: past that rows are lost and the file is deleted as incomplete
+bool g_q_over = false;                // under g_qmu
+
+// ---- the writer thread: no guest access ----
+struct Side { FILE* f = nullptr; std::string path; bool err = false; int slot = -1; };
+void w_close(Side& s, bool incomplete, uint32_t ticks)
+{
+    if (!s.f) return;
+    jgr::flush(s.f, &s.err);
+    if (std::fclose(s.f) != 0) s.err = true;
+    s.f = nullptr;
+    if (s.err || incomplete) { std::remove(s.path.c_str()); std::printf("[ghost] online recording %s and deleted: %s\n", s.err ? "INCOMPLETE (a write failed)" : "incomplete (rows lost)", s.path.c_str()); }
+    else std::printf("[ghost] online recording closed: %u confirmed ticks, %s\n", ticks, s.path.c_str());
+    std::fflush(stdout);
+}
+
+void w_open(Side sides[2], const jgr::NetRow& nr, int local, int players, const std::string names[])
+{
+    jgr::Meta m;
+    char b[32];
+    std::snprintf(b, sizeof b, "%08x", jsp_net_build_word()); m.build = b;
+    const std::time_t now = std::time(nullptr); std::tm lt{};
+#ifdef _WIN32
+    localtime_s(&lt, &now);
+#else
+    localtime_r(&now, &lt);
+#endif
+    std::strftime(b, sizeof b, "%Y%m%d-%H%M%S", &lt); m.date = b;
+    m.online = true; m.stage = -1; m.time_limit = -1;   // the online stage and time are not read (Stage Select's object is Free Battle's)
+    for (int u = 0; u < jgr::kFighters; u++) {   // from the state (the setup table is Free Battle's): units below the player count are the humans
+        const int k = jgr::slot_of_unit((uint32_t)u);
+        if (!nr.r.f[k].ok) continue;
+        m.chars[k] = nr.chars[k]; m.ctl[k] = u < players ? 0 : 2; m.team[k] = k < 2 ? 0 : 1;
+    }
+    for (int k = 0; k < jgr::kFighters; k++) m.names[k] = names[k];
+    const std::string dir = run_dir() + "\\ghost_rec";
+#ifdef _WIN32
+    _mkdir(run_dir().c_str()); _mkdir(dir.c_str());
+#endif
+    const int ls = local >= 0 && local < jgr::kFighters ? jgr::slot_of_unit((uint32_t)local) : -1;
+    const int os = (players == 2 && (local == 0 || local == 1)) ? jgr::slot_of_unit((uint32_t)(1 - local)) : -1;
+    const int want[2] = { ls, os };
+    for (int i = 0; i < 2; i++) {
+        Side& s = sides[i]; s = Side();
+        if (want[i] < 0 || !nr.r.f[want[i]].ok) continue;
+        if (!disk_has_room(dir)) { std::printf("[ghost] under %u MB free on the recordings' drive: no online recording\n", (unsigned)jgr::kMinFreeMB); std::fflush(stdout); continue; }
+        jgr::Meta mi = m; mi.local_slot = want[i]; mi.side_opp = i == 1;
+        s.slot = want[i];
+        std::string fn = jgr::file_name(mi);
+        fn = fn.substr(0, fn.size() - 4) + (i ? "_opp.csv" : "_net.csv");
+        s.path = dir + "\\" + fn;
+        s.f = std::fopen(s.path.c_str(), "wb");
+        if (!s.f) { std::printf("[ghost] cannot write %s: no online recording of this side\n", s.path.c_str()); std::fflush(stdout); continue; }
+        const std::string h = jgr::header(mi);
+        jgr::put(s.f, h.data(), h.size(), &s.err);
+        std::printf("[ghost] online recording (confirmed ticks only) %s\n", s.path.c_str()); std::fflush(stdout);
+    }
+}
+
+void writer()
+{
+    jgr::Span span(45);
+    Side sides[2];
+    uint32_t tick = 0; bool lost = false;
+    int local = -1, players = 0; std::string names[jgr::kFighters];
+    for (;;) {
+        Item it;
+        {
+            std::unique_lock<std::mutex> lk(g_qmu);
+            g_qcv.wait(lk, [] { return !g_q.empty(); });
+            it = std::move(g_q.front()); g_q.pop_front();
+            if (g_q_over) { lost = true; g_q_over = false; }
+            local = g_local; players = g_players; for (int k = 0; k < jgr::kFighters; k++) names[k] = g_names[k];
+        }
+        if (it.kind == 1) { for (Side& s : sides) w_close(s, lost, tick); span.reset(); lost = false; continue; }
+        const jgr::NetRow& nr = it.row;
+        const jgr::Span::Ev ev = span.step(nr.fight);
+        if (ev == jgr::Span::Ev::Close) { for (Side& s : sides) w_close(s, lost, tick); lost = false; continue; }
+        if (ev == jgr::Span::Ev::Open) { tick = 0; lost = false; w_open(sides, nr, local, players, names); }
+        if (!span.open() || !nr.fight) continue;
+        jgr::Row r = nr.r; r.tick = tick++;
+        for (Side& s : sides) {
+            if (!s.f) continue;
+            r.pad = nr.pads[s.slot];
+            r.pad.connected = true;
+            char line[1024];
+            const int n = jgr::format_row(r, line, sizeof line);
+            if (n > 0) jgr::put(s.f, line, (size_t)n, &s.err);
+            if (tick % 30 == 0) jgr::flush(s.f, &s.err);
+            if (s.err) w_close(s, true, tick);
+        }
+    }
+}
+
+void push(Item&& it)
+{
+    { std::lock_guard<std::mutex> lk(g_qmu); if (g_q.size() >= kQueueMax && it.kind == 0) { g_q_over = true; return; } g_q.push_back(std::move(it)); }
+    g_qcv.notify_one();
+}
+
+}  // namespace gnet
+}  // namespace
+
+// 1 = online recording is switched on (both keys, and the recorder installed), for jsp_net_game.cpp's session flag. Read once.
+extern "C" int jsp_ghost_net_on(void)
+{
+    static const int v = [] {
+        char a[8] = {}, b[8] = {};
+        const bool rec = jgr::key_on(jsp_setting_get(jgr::kKey, a, sizeof a) ? a : nullptr);
+        const bool onl = jgr::key_on(jsp_setting_get(jgr::kOnlineKey, b, sizeof b) ? b : nullptr);
+        return (jgr::net_gate(rec, onl) && g_ghost_rec_on && g_rec_write) ? 1 : 0;
+    }();
+    return v;
+}
+
+extern "C" void jsp_ghost_net_begin(int local_gekko_slot, int players, const char* peer_name)
+{
+    if (!jsp_ghost_net_on()) return;
+    using namespace gnet;
+    if (!g_th_on) { std::thread(writer).detach(); g_th_on = true; }   // detached: lives until the process ends (it holds no guest pointer)
+    { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); g_state.clear(); g_pads.clear(); g_gauges.clear(); for (auto& d : g_dmg) d = 0; }
+    g_timer_obj = 0;
+    g_pend.reset(); g_fight_seen = false; g_saves = g_rows = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_qmu);
+        g_local = local_gekko_slot; g_players = players;
+        for (auto& n : g_names) n.clear();
+        char nm[64] = {};
+        if (local_gekko_slot >= 0 && local_gekko_slot < jgr::kFighters && jsp_setting_get("JSP_GHOST_NAME_P1", nm, sizeof nm))
+            g_names[jgr::slot_of_unit((uint32_t)local_gekko_slot)] = jgr::clean_name(nm);
+        if (players == 2 && (local_gekko_slot == 0 || local_gekko_slot == 1) && peer_name && *peer_name)
+            g_names[jgr::slot_of_unit((uint32_t)(1 - local_gekko_slot))] = jgr::clean_name(peer_name);
+    }
+    g_active = true;
+    std::printf("[ghost] online recorder armed: slot %d of %d players, confirmed ticks only, %s\n", local_gekko_slot, players, players == 2 ? "both sides" : "this PC's side");
+    std::fflush(stdout);
+}
+
+// wire8: `players` canonical 8-byte pads (jsi::Pad::pack), GekkoNet slot order
+extern "C" void jsp_ghost_net_input(int frame, const uint8_t* wire8, int players)
+{
+    using namespace gnet;
+    if (!g_active || !wire8) return;
+    jgr::Pad by_slot[jgr::kFighters];
+    for (auto& p : by_slot) p.connected = false;
+    for (int p = 0; p < players && p < jgr::kFighters; p++) {
+        const uint8_t* b = wire8 + 8 * p;
+        jgr::Pad& o = by_slot[jgr::slot_of_unit((uint32_t)p)];
+        o.buttons = (uint16_t)(b[0] | (b[1] << 8)); o.lx = b[2]; o.ly = b[3]; o.rx = b[4]; o.ry = b[5]; o.connected = b[6] == 1;
+    }
+    g_pend.input(frame, by_slot);
+}
+
+extern "C" void jsp_ghost_net_save(int frame, int fight_seen, int final_frame)
+{
+    using namespace gnet;
+    if (!g_active) return;
+    if (fight_seen && !g_fight_seen) { std::lock_guard<std::mutex> lk(g_mu); g_state.clear(); g_pads.clear(); g_gauges.clear(); }   // the fight's own objects from here
+    g_fight_seen = fight_seen != 0;
+    jgr::NetRow nr; nr.frame = frame;
+    if (g_fight_seen) {
+        read_state(&nr.r, true, nr.chars);
+        int nok = 0; for (const auto& f : nr.r.f) nok += f.ok;
+        nr.fight = nok >= 2 && vm_read32(0x0094DEC4u) >= 0xBu;   // the task count the offline recorder uses (ASSUMPTION: the same in an online fight)
+    }
+    g_pend.put(nr); g_saves++;
+    std::vector<jgr::NetRow> out;
+    g_pend.take(final_frame, &out, -1);
+    for (auto& r : out) { gnet::Item it; it.kind = 0; it.row = r; push(std::move(it)); g_rows++; }
+}
+
+extern "C" void jsp_ghost_net_rollback(int frame) { if (gnet::g_active) gnet::g_pend.drop_after(frame); }
+
+extern "C" void jsp_ghost_net_end(void)
+{
+    using namespace gnet;
+    if (!g_active) return;
+    g_active = false;
+    std::printf("[ghost] online recorder: %llu saves, %llu confirmed rows to the writer, %zu never confirmed (discarded), %llu dropped as too old\n",
+                (unsigned long long)g_saves, (unsigned long long)g_rows, g_pend.pending(), (unsigned long long)g_pend.lost());
+    std::fflush(stdout);
+    g_pend.reset();
+    gnet::Item it; it.kind = 1; push(std::move(it));
 }
