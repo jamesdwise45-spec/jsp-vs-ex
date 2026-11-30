@@ -1,0 +1,235 @@
+Patch 8041 (diagnostic, after 8005): STUTTER_CSV=<file>, one row per presented batch with where its time went (off by default).
+
+Why. The pacing lane (8031) found that the uneven frames come from hitches (100-900 ms) in the game's flip timing, not from Present,
+and FINDINGS has one-off 350 ms frames next to shader builds. HITCH=<ms> only printed frames over a threshold, counted shader builds
+of the background builders (PSO_ASYNC, VS_ASYNC) as if they held the frame, and knew nothing of texture or buffer creation.
+
+What (all only with STUTTER_CSV set; unset, nothing changes):
+- The frame clock thread writes one CSV row per batch: interval since the previous batch, the HITCH probe's parts (VS compiles,
+  shader compiles, pipeline builds, GPU waits, the wait for the submit thread, Present), the draw count, PERF's prepare timers
+  (texture uploads with their count and new texture resources, descriptors, fragment pipelines and misses), the pipeline
+  warm / cold counts of 2922, and the guest's own "game" time of its newest flip (FRAME_TL=1, cellGcmSys exports it).
+- Builds on the background threads are counted apart (bg_sh / bg_pso), so a row only blames what held the frame.
+- Every CreateCommittedResource of the device is timed, split into buffers and textures (a copy of the device's method table gets a
+  timing wrapper; only with STUTTER_CSV).
+- With STUTTER_CSV alone the HITCH threshold is out of reach and PERF prints nothing; both keep their lines when set as well.
+- Log: "[STUTTER] <file>: t_ms 0 = unix ms <n>" at the first row, "[STUTTER] N batches: x over 40 ms, y over 100 ms, worst z ms"
+  every 300 batches. Rows are flushed about once a second.
+Presentation only: timers and a log file; nothing the guest reads changes.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index efdca98..561d05a 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -907,10 +907,12 @@ static double perf_now(void)
+     QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
+     return (double)c.QuadPart / (double)f.QuadPart;
+ }
++static int stu_on(void);   /* 8041 */
++static int s_perf_env;     /* 8041: PERF itself is set (the [PERF] lines); STUTTER_CSV alone only turns the timers on */
+ static int perf_on(void)
+ {
+     static int v = -1;
+-    if (v < 0) { const char* e = getenv("PERF"); v = e ? atoi(e) : 0; }
++    if (v < 0) { const char* e = getenv("PERF"); v = e ? atoi(e) : 0; s_perf_env = v; if (!v && stu_on()) v = 1; }
+     return v;
+ }
+ /* Debug switches read on every draw, quad or bind go through this: getenv
+@@ -1678,6 +1680,7 @@ static int init_d3d12(u32 width, u32 height)
+         factory->lpVtbl->Release(factory);
+         return -1;
+     }
++    { extern void rsx_d3d12_stu_hook_device(ID3D12Device* d); rsx_d3d12_stu_hook_device(s_d3d.device); }   /* 8041 (STUTTER_CSV only) */
+     {   /* 7938: keep the device's adapter as IDXGIAdapter3 for QueryVideoMemoryInfo (Windows 10+; NULL when it is not there) */
+         LUID luid = {0, 0};
+         s_d3d.device->lpVtbl->GetAdapterLuid(s_d3d.device, &luid);
+@@ -2487,7 +2490,22 @@ static int s_fp_hint[4096];
+ static double s_hz_t[8]; static u32 s_hz_n[8];
+ static double hz_now(void) { LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
+                              return (double)c.QuadPart * 1000.0 / (double)f.QuadPart; }
+-static int hz_ms(void) { static int v = -1; if (v < 0) { const char* e = getenv("HITCH"); v = e ? atoi(e) : 0; } return v; }
++/* 8041: STUTTER_CSV=<file> (diagnostic, off by default; presentation only, nothing in the guest changes) writes one row per
++ * presented batch on the frame clock thread: the time since the previous batch, the HITCH probe's parts of it, the prepare
++ * timers of PERF (textures, descriptors, fragment pipelines) and the guest's own "game" time of its newest flip (FRAME_TL=1).
++ * Shader and pipeline builds on background threads (PSO_ASYNC, VS_ASYNC, PSO_WARMUP workers) are counted apart (bg_*): they
++ * do not hold a frame. With STUTTER_CSV alone the HITCH threshold is out of reach and PERF prints nothing; both keep their
++ * own lines when they are set too. A [STUTTER] line every 300 batches counts the batches over 40 ms. */
++static __thread int t_stu_bg;   /* 1 on a background builder thread */
++static volatile LONG64 s_stu_bg_us[2]; static volatile LONG s_stu_bg_n[2];   /* 0 shader compiles, 1 pipelines */
++static int stu_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("STUTTER_CSV"); v = (e && *e) ? 1 : 0; } return v; }
++static int stu_bg_add(int k, double ms)
++{
++    if (!t_stu_bg || !stu_on()) return 0;
++    InterlockedExchangeAdd64(&s_stu_bg_us[k], (LONG64)(ms * 1000.0)); InterlockedIncrement(&s_stu_bg_n[k]);
++    return 1;
++}
++static int hz_ms(void) { static int v = -1; if (v < 0) { const char* e = getenv("HITCH"); v = e ? atoi(e) : 0; if (v <= 0 && stu_on()) v = 1 << 28; } return v; }
+ static void wait_for_gpu_hz_impl(void)
+ {
+     u32 fi = s_d3d.frame_index;
+@@ -3434,8 +3452,10 @@ static DWORD WINAPI psow_worker(LPVOID arg)
+             pd.PS.pShaderBytecode = buf + sizeof(PsoRec) + r.vs_len; pd.PS.BytecodeLength = r.ps_len;
+             pd.InputLayout.pInputElementDescs = r.n_il ? s_psow_il : NULL; pd.InputLayout.NumElements = r.n_il;
+             ID3D12PipelineState* pso = NULL;
++            const double st0 = stu_on() ? hz_now() : 0; t_stu_bg = 1;   /* 8041 */
+             if (SUCCEEDED(s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&pso)) && pso)
+                 psow_put(r.key, pso);
++            if (st0) stu_bg_add(1, hz_now() - st0);
+         } else {
+             InterlockedIncrement(&s_psow_bad);
+         }
+@@ -3529,7 +3549,8 @@ static HRESULT sc_pipeline_warm(D3D12_GRAPHICS_PIPELINE_STATE_DESC* pd, ID3D12Pi
+     return sc_pipeline_cold(pd, out);   /* 2922 */
+ }
+ static HRESULT sc_compile(const char* hlsl, const char* name, const char* target, ID3DBlob** out, ID3DBlob** err)
+-{ const double t0 = hz_ms() ? hz_now() : 0; HRESULT r = sc_compile_hz_impl(hlsl, name, target, out, err); if (t0) { s_hz_t[1] += hz_now() - t0; s_hz_n[1]++; } return r; }
++{ const double t0 = hz_ms() ? hz_now() : 0; HRESULT r = sc_compile_hz_impl(hlsl, name, target, out, err);
++  if (t0 && !stu_bg_add(0, hz_now() - t0)) { s_hz_t[1] += hz_now() - t0; s_hz_n[1]++; } return r; }   /* 8041: bg apart */
+ 
+ /* CreateGraphicsPipelineState from the blob of an earlier run. */
+ static HRESULT sc_pipeline_hz_impl(D3D12_GRAPHICS_PIPELINE_STATE_DESC* pd, ID3D12PipelineState** out)
+@@ -3566,7 +3587,8 @@ static HRESULT sc_pipeline_hz_impl(D3D12_GRAPHICS_PIPELINE_STATE_DESC* pd, ID3D1
+     return hr;
+ }
+ static HRESULT sc_pipeline(D3D12_GRAPHICS_PIPELINE_STATE_DESC* pd, ID3D12PipelineState** out)
+-{ const double t0 = hz_ms() ? hz_now() : 0; HRESULT r = sc_pipeline_hz_impl(pd, out); if (t0) { s_hz_t[2] += hz_now() - t0; s_hz_n[2]++; } return r; }
++{ const double t0 = hz_ms() ? hz_now() : 0; HRESULT r = sc_pipeline_hz_impl(pd, out);
++  if (t0 && !stu_bg_add(1, hz_now() - t0)) { s_hz_t[2] += hz_now() - t0; s_hz_n[2]++; } return r; }   /* 8041: bg apart */
+ 
+ 
+ /* Patch 2070: new vertex programs compiled on worker threads (VS_ASYNC=0 off). */
+@@ -3592,7 +3614,7 @@ static VsJob* s_vsj_head; static VsJob** s_vsj_tail = &s_vsj_head;
+ static CRITICAL_SECTION s_vsj_lock; static HANDLE s_vsj_sem;
+ static DWORD WINAPI vs_async_worker(LPVOID arg)
+ {
+-    (void)arg;
++    (void)arg; t_stu_bg = 1;   /* 8041 */
+     for (;;) {
+         WaitForSingleObject(s_vsj_sem, INFINITE);
+         EnterCriticalSection(&s_vsj_lock);
+@@ -4924,7 +4946,7 @@ static int fp_async_on(void)
+ }
+ static DWORD WINAPI vp_fp_async_worker(LPVOID arg)
+ {
+-    (void)arg;
++    (void)arg; t_stu_bg = 1;   /* 8041 */
+     for (;;) {
+         WaitForSingleObject(s_fpa_sem, INFINITE);
+         for (int i = 0; i < FP_ASYNC_MAX; i++) {
+@@ -10721,7 +10743,7 @@ static void render_frame_submit(const RfFrame* f)
+                 (unsigned long long)s_req_verts, (unsigned long long)s_req_draws,
+                 MAX_VERTICES, (unsigned long long)s_drop_draws, 10); }
+       s_req_verts = 0; s_req_draws = 0; s_drop_draws = 0; }
+-    if (perf_on()) {
++    if (perf_on() && s_perf_env) {   /* 8041: not with STUTTER_CSV alone (its rows read the running sums) */
+         static double s_t_prev = 0.0; static int s_n = 0;
+         double now = perf_now();
+         if (s_t_prev > 0.0) s_perf_frame += now - s_t_prev;
+@@ -14370,6 +14392,79 @@ static void rsx_d3d12_backend_present_hz_impl(void)
+         s_present_this_frame = 1;
+     }
+ }
++/* 8041 (STUTTER_CSV): every committed resource the device makes, timed and split into buffers and textures (any thread).
++ * The device's method table is copied once and the copy gets the timing wrapper; without STUTTER_CSV nothing is touched. */
++static HRESULT (STDMETHODCALLTYPE* s_stu_ccr)(ID3D12Device*, const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS,
++    const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
++static ID3D12DeviceVtbl s_stu_vt;
++static volatile LONG64 s_stu_res_us[2]; static volatile LONG s_stu_res_n[2];   /* 0 buffers, 1 textures */
++static HRESULT STDMETHODCALLTYPE stu_ccr(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS hf,
++    const D3D12_RESOURCE_DESC* rd, D3D12_RESOURCE_STATES st, const D3D12_CLEAR_VALUE* cv, REFIID riid, void** out)
++{
++    const double t0 = hz_now();
++    const HRESULT hr = s_stu_ccr(d, hp, hf, rd, st, cv, riid, out);
++    const int k = (rd && rd->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) ? 1 : 0;
++    InterlockedExchangeAdd64(&s_stu_res_us[k], (LONG64)((hz_now() - t0) * 1000.0)); InterlockedIncrement(&s_stu_res_n[k]);
++    return hr;
++}
++void rsx_d3d12_stu_hook_device(ID3D12Device* d)
++{
++    if (!d || !stu_on() || s_stu_ccr) return;
++    s_stu_vt = *d->lpVtbl;
++    s_stu_ccr = s_stu_vt.CreateCommittedResource;
++    s_stu_vt.CreateCommittedResource = stu_ccr;
++    d->lpVtbl = &s_stu_vt;
++    fprintf(stderr, "[STUTTER] resource creation timed%c", 10);
++}
++/* One row per presented batch (frame clock thread, from the HITCH probe's sums before they are cleared). */
++static void stu_row(double t0, double dt, double gap)
++{
++    static FILE* f; static int bad; static double first, last_t0, worst; static u64 n; static u32 over40, over100;
++    static double p_tex, p_srv, p_fpp; static int p_ntex, p_texres, p_miss; static LONG p_cold, p_warm;
++    static LONG64 p_bg_us[2], p_res_us[2]; static LONG p_bg_n[2], p_res_n[2];
++    if (bad) return;
++    if (!f) {
++        const char* e = getenv("STUTTER_CSV");
++        f = fopen(e, "w");
++        if (!f) { bad = 1; fprintf(stderr, "[STUTTER] cannot write %s%c", e, 10); return; }
++        setvbuf(f, NULL, _IOFBF, 1 << 16);
++        fprintf(f, "batch,t_ms,interval_ms,present_ms,gap_ms,vs_ms,vs_n,sh_ms,sh_n,pso_ms,pso_n,gpuwait_ms,nextwait_ms,"
++                   "pipewait_ms,presentcall_ms,draws,tex_ms,tex_n,texres,srv_ms,fppso_ms,fp_miss,pl_cold,pl_warm,"
++                   "bg_sh_ms,bg_sh_n,bg_pso_ms,bg_pso_n,buf_ms,buf_n,texc_ms,texc_n,game_ms%c", 10);
++        first = t0;
++        FILETIME ft; GetSystemTimeAsFileTime(&ft);   /* t_ms 0 as Unix ms, to line rows up with a driver's event log */
++        const unsigned long long u = ((unsigned long long)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000ull - 11644473600000ull;
++        fprintf(stderr, "[STUTTER] %s: t_ms 0 = unix ms %llu%c", e, u, 10);
++    }
++    extern volatile double g_ftl_game_ms;
++    const double interval = last_t0 ? t0 - last_t0 : 0; last_t0 = t0;
++    long cold = 0, warm = 0; rsx_d3d12_pipeline_counts(&warm, &cold, NULL);
++    LONG64 bg_us[2], res_us[2]; LONG bg_n[2], res_n[2];
++    for (int k = 0; k < 2; k++) {
++        bg_us[k] = InterlockedCompareExchange64(&s_stu_bg_us[k], 0, 0); bg_n[k] = InterlockedCompareExchange(&s_stu_bg_n[k], 0, 0);
++        res_us[k] = InterlockedCompareExchange64(&s_stu_res_us[k], 0, 0); res_n[k] = InterlockedCompareExchange(&s_stu_res_n[k], 0, 0);
++    }
++    fprintf(f, "%llu,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%.2f,%u,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%u,%.2f,%d,%d,%.2f,%.2f,%d,%ld,%ld,"
++               "%.2f,%ld,%.2f,%ld,%.2f,%ld,%.2f,%ld,%.2f%c",
++            (unsigned long long)n, t0 - first, interval, dt, gap, s_hz_t[0], s_hz_n[0], s_hz_t[1], s_hz_n[1], s_hz_t[2], s_hz_n[2],
++            s_hz_t[3], s_hz_t[4], s_hz_t[6], s_hz_t[7], s_dbg_last_draws,
++            (s_perf_tex - p_tex) * 1000.0, s_perf_ntex - p_ntex, s_perf_texres - p_texres, (s_perf_srv - p_srv) * 1000.0,
++            (s_perf_pso - p_fpp) * 1000.0, s_perf_pso_miss - p_miss, (long)(cold - p_cold), (long)(warm - p_warm),
++            (double)(bg_us[0] - p_bg_us[0]) / 1000.0, (long)(bg_n[0] - p_bg_n[0]), (double)(bg_us[1] - p_bg_us[1]) / 1000.0, (long)(bg_n[1] - p_bg_n[1]),
++            (double)(res_us[0] - p_res_us[0]) / 1000.0, (long)(res_n[0] - p_res_n[0]), (double)(res_us[1] - p_res_us[1]) / 1000.0, (long)(res_n[1] - p_res_n[1]),
++            g_ftl_game_ms, 10);
++    p_tex = s_perf_tex; p_ntex = s_perf_ntex; p_texres = s_perf_texres; p_srv = s_perf_srv; p_fpp = s_perf_pso; p_miss = s_perf_pso_miss;
++    p_cold = cold; p_warm = warm;
++    for (int k = 0; k < 2; k++) { p_bg_us[k] = bg_us[k]; p_bg_n[k] = bg_n[k]; p_res_us[k] = res_us[k]; p_res_n[k] = res_n[k]; }
++    n++;
++    if (interval > 40.0) over40++;
++    if (interval > 100.0) over100++;
++    if (interval > worst) worst = interval;
++    if (n % 30 == 0) fflush(f);   /* about once a second: a closed game loses at most a second of rows */
++    if (n % 300 == 0) {
++        fprintf(stderr, "[STUTTER] %llu batches: %u over 40 ms, %u over 100 ms, worst %.1f ms%c", (unsigned long long)n, over40, over100, worst, 10);
++    }
++}
+ void rsx_d3d12_backend_present(void)
+ {
+     const double hz_t0 = hz_ms() ? hz_now() : 0;
+@@ -14377,6 +14472,7 @@ void rsx_d3d12_backend_present(void)
+     if (hz_t0) {
+         static double last_end = 0; static u32 n_hitch = 0;
+         const double t1 = hz_now(), dt = t1 - hz_t0, gap = last_end ? hz_t0 - last_end : 0;
++        if (stu_on()) stu_row(hz_t0, dt, gap);   /* 8041 */
+         if (dt > hz_ms() || gap > 3 * hz_ms())
+             fprintf(stderr, "[HITCH] #%u frame %llu: present %.1f ms (gap before %.1f): vs compile %.1f/%u  shader %.1f/%u  "
+                     "pso %.1f/%u  gpu wait %.1f/%u  next-frame wait %.1f/%u  render_frame %.1f  draws %u  pipe wait %.1f/%u  Present %.1f/%u%c",
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index d068eb4..5433940 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -153,12 +153,14 @@ static void ftl_add(int k, double v)
+     if (v < 0 || v > 5000) return;
+     s_ftl_sum[k] += v; s_ftl_n[k]++; if (v > s_ftl_max[k]) s_ftl_max[k] = v;
+ }
++/* 8041 (STUTTER_CSV): the newest flip's "game" time (DONE to the next request, ms), read by the backend's per-batch row. */
++volatile double g_ftl_game_ms = -1.0;
+ static void ftl_request(u32 idx)   /* idx: queued count after this flip */
+ {
+     if (!ftl_on()) return;
+     const double t = ftl_now();
+     s_ftl_req[idx & 63] = t;
+-    if (s_ftl_done_t > 0) ftl_add(2, t - s_ftl_done_t);
++    if (s_ftl_done_t > 0) { ftl_add(2, t - s_ftl_done_t); g_ftl_game_ms = t - s_ftl_done_t; }
+     if (++s_ftl_flips % 60 == 0) {
+         fprintf(stderr, "[FTL] 60 flips: draw %.1f (max %.1f)  tick %.1f (max %.1f)  game %.1f (max %.1f) ms%c",
+                 s_ftl_n[0] ? s_ftl_sum[0] / s_ftl_n[0] : 0.0, s_ftl_max[0],
