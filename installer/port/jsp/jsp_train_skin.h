@@ -102,6 +102,7 @@ struct WsArt {
     Image waku_gold, waku_mask;          // online room waku_l_001 (gold slanted portrait frame) and its mask waku_l_mask_000
     Image bar_long;                      // online room pl_ar_long_000: the dark slanted label bar
     Image st_base, st_fill, st_frame, st_mark;   // the fight HUD's stamina gauge: base, orange fill, frame; battle_st_memory_000 (the floor mark)
+    Image st_cyan, st_gold;              // its other fills: battle_guage_st_kidame (cyan), battle_guage_st_seal (yellow) - the Move odds bars
     Image g_track, g_cyan, g_gold;       // Results: battle_result_gauge_s_000 track, _001 cyan, _002 yellow fill (16 px high, native)
     Image line;                          // Results: battle_result_line_000 (soft white rule)
     Image num_s[11];                     // Results: battle_result_bonus_num_s_000..009 chrome italic digits, _010 '/'
@@ -180,6 +181,7 @@ inline void load_ws_art(jmods::Io& io, WsArt& w, std::vector<std::string>& log)
         if (jpart::stpk_get(um, "battle_guage_US.srd", s) && jpart::stpk_get(uv, "battle_guage_US.srdv", sv)) {
             w.st_base = srd_image16(s, sv, "battle_guage_st_base.png"); w.st_fill = srd_image16(s, sv, "battle_guage_st.png");
             w.st_frame = srd_image16(s, sv, "battle_guage_st_frame.png"); w.st_mark = srd_image16(s, sv, "battle_st_memory_000.png");
+            w.st_cyan = srd_image16(s, sv, "battle_guage_st_kidame.png"); w.st_gold = srd_image16(s, sv, "battle_guage_st_seal.png");
         } else log.push_back("battle_guage_US: not found");
         if (jpart::stpk_get(um, "battle_result_US.srd", s) && jpart::stpk_get(uv, "battle_result_US.srdv", sv)) {
             w.g_track = srd_image16(s, sv, "battle_result_gauge_s_000.png"); w.g_cyan = srd_image16(s, sv, "battle_result_gauge_s_001.png");
@@ -894,8 +896,8 @@ constexpr int kWsSlotW = 30, kWsSlotPitch = 34, kWsStripX = 262;      // the 7 c
 constexpr int kWsLabelX = 36, kWsLabelW = 192;                        // a row's words
 constexpr int kWsValX = 534;                                          // a slider's value words (left aligned, after the strip and its arrow)
 constexpr int kWsValCX = kWsPanW - 170, kWsValW = 270;                // other rows: the value column's centre and width
-constexpr int kWsBarX = 262, kWsBarW = 272, kWsBarH = 16;             // the reply bars' tracks (panel coordinates)
-constexpr int kWsBarDY = 55, kWsBarPitch = 23;                        // the first bar's top under the block's top, the bars' pitch
+constexpr int kWsBarX = 262, kWsBarW = 272, kWsBarH = 20;             // the reply bars' tracks (panel coordinates)
+constexpr int kWsBarDY = 58, kWsBarPitch = 22;                        // the first bar's top under the block's top, the bars' pitch
 constexpr int kWsMeterX = 24, kWsMeterY = 262, kWsMeterW = 352, kWsMeterH = 32;   // the Still you meter (card coordinates)
 constexpr int kWsDlgW = 820, kWsDlgH = 420, kWsDlgY = 150;            // the Why? card / setup dialog
 constexpr int kWsToastY = 104, kWsToastH = 64;
@@ -1080,8 +1082,8 @@ inline bool ws_ok(const Set& S) { return S.style_a(); }   // the Workshop draws 
 inline int ws_visible_rows(const WsView& v) { return v.show_bars ? kWsRowsBars : kWsRowsAll; }
 // the "Your ghost here" block's top (panel coordinates)
 inline int ws_bars_top() { return kWsRowY + kWsRowsBars * kWsRowPitch + 2; }
-// the "Move odds here" situation plate: from x kWsSitX to the panel's right edge, words at kWsSitSc (shrunk to 62 % of it at most)
-constexpr int kWsSitX = 262;
+// the "Move odds" subhead (the situation): from x kWsSitX to the panel's right edge, words at kWsSitSc (shrunk to 62 % of it at most)
+constexpr int kWsSitX = 30;
 constexpr float kWsSitSc = 0.58f;
 // does a situation line fit its plate without "..."? (the plate shrinks words before it cuts them)
 inline bool ws_sit_fits(const Set& S, const std::string& s)
@@ -1254,7 +1256,26 @@ inline WsSprites ws_sprites(const Set& S)
         };
         o.meter_track = gauge(false); o.meter_fill = gauge(true);
     } else { o.meter_track = ws_stretch(m.grade0, kWsMeterW, kWsMeterH); o.meter_fill = ws_stretch(m.grade1, kWsMeterW, kWsMeterH); }
-    if (A.bars_ok()) {   // Results' small gauges, at their own 16 px height: the plain share cyan, the edited share gold
+    if (A.st_base.ok() && A.st_frame.ok() && A.st_cyan.ok() && A.st_gold.ok()) {
+        // the Move odds bars (QA round 2): one fight HUD gauge per move at a readable height: base + frame, the share now in its cyan fill,
+        // the share after the edits in its yellow fill, each with the frame on top (the same frame either side of a cut)
+        // the gauge pictures are 264 x 32 with the bar in a thin band: only that band (the frame's ink rows and columns, + 1 px) is stretched
+        // to the bar's height, so the bar reads at 20 px instead of a sliver
+        int fy0 = A.st_frame.h, fy1 = -1, fx0 = A.st_frame.w, fx1 = -1;
+        for (int y = 0; y < A.st_frame.h; y++) for (int x = 0; x < A.st_frame.w; x++)
+            if (A.st_frame.px[(size_t(y) * A.st_frame.w + x) * 4 + 3] > 24) { fy0 = std::min(fy0, y); fy1 = std::max(fy1, y); fx0 = std::min(fx0, x); fx1 = std::max(fx1, x); }
+        if (fy1 < 0) { fy0 = 0; fy1 = A.st_frame.h - 1; fx0 = 0; fx1 = A.st_frame.w - 1; }
+        fy0 = std::max(0, fy0 - 1); fy1 = std::min(A.st_frame.h - 1, fy1 + 1);
+        const float kx = float(A.st_base.w) / A.st_frame.w, ky = float(A.st_base.h) / A.st_frame.h;   // the pieces share one size (264 x 32)
+        auto bar = [&](const Image* fill) {
+            Canvas c; c.make(kWsBarW, kWsBarH);
+            const Image& f = fill ? *fill : A.st_base;
+            c.image(f, fx0 * kx, fy0 * ky, (fx1 - fx0 + 1) * kx, (fy1 - fy0 + 1) * ky, 0, 0, float(kWsBarW), float(kWsBarH), 1.0f);
+            c.image(A.st_frame, float(fx0), float(fy0), float(fx1 - fx0 + 1), float(fy1 - fy0 + 1), 0, 0, float(kWsBarW), float(kWsBarH), 1.0f);
+            return finish(c, 0, 0);
+        };
+        o.bar_track = bar(nullptr); o.bar_plain = bar(&A.st_cyan); o.bar_edit = bar(&A.st_gold);
+    } else if (A.bars_ok()) {   // Results' small gauges, at their own 16 px height: the plain share cyan, the edited share gold
         o.bar_track = ws_stretch(A.g_track, kWsBarW, kWsBarH); o.bar_plain = ws_stretch(A.g_cyan, kWsBarW, kWsBarH); o.bar_edit = ws_stretch(A.g_gold, kWsBarW, kWsBarH);
     } else {
         o.bar_track = ws_stretch(m.grade0, kWsBarW, kWsBarH);
@@ -1687,8 +1708,16 @@ inline Pic paint_ws_panel(const Set& S, const WsView& v)
     if (m.deco.ok()) c.image(m.deco, W - 70, 4, 64, 64, 0.8f);
     if (S.extra.ws.bar_long.ok()) c.image(S.extra.ws.bar_long, 0, 0, float(S.extra.ws.bar_long.w), float(S.extra.ws.bar_long.h), 14, 14, 360, 36, dim ? 0.7f : 1.0f);
     face_say(c, S, &S.faces->off, 30, 44, ws_face_fit(S, v.rtitle, 24, 300), 24, 300, dim ? 0.75f : 1.0f, false);
-    {   bool any = false; for (const WsRow& r : v.rows) any = any || (r.type == 1 && r.value.find("  ") != std::string::npos);
-        if (any) ws_text_o(c, S, kWsSugX, 46, "Suggested", 0.56f, kWsInkGrey, dim ? kWsDimAlpha : 1.0f, 1.5f); }
+    {   // "Suggested" directly over its column: just above the first visible slider row that has a suggestion
+        const int vis0 = ws_visible_rows(v);
+        for (int k = 0; k < vis0 && v.scroll + k < int(v.rows.size()); k++) {
+            const WsRow& r = v.rows[size_t(v.scroll + k)];
+            if (r.type != 1 || r.value.find("  ") == std::string::npos) continue;
+            const float ty = float(kWsRowY + k * kWsRowPitch);
+            ws_text_o(c, S, kWsSugX, ty - (k == 0 ? -12.0f : 3.0f), "SUGGESTED", 0.44f, kWsInkGrey, dim ? kWsDimAlpha : 1.0f, 1.4f);
+            break;
+        }
+    }
     ws_rule(c, S, 22, 54, W - 44, dim ? 0.6f : 0.9f);
     const int vis = ws_visible_rows(v), n = int(v.rows.size());
     for (int k = 0; k < vis && v.scroll + k < n; k++) {
@@ -1702,33 +1731,31 @@ inline Pic paint_ws_panel(const Set& S, const WsView& v)
         if (v.scroll > 0) c.image(e.arrow_up, ax, kWsRowY - ah - 2, aw, ah, dim ? 0.5f : 1.0f);
         if (v.scroll + vis < n) c.image(e.arrow_dn, ax, kWsRowY + vis * kWsRowPitch - 6.0f, aw, ah, dim ? 0.5f : 1.0f);
     }
-    if (v.show_bars) {   // "Move odds here", a small table: the heading on the online room's dark label bar, the situation on a plate, then
-                         // column heads NOW / AFTER EDITS (each with a cut of its own gauge) over two fixed digit columns; per reply its words,
-                         // its bar (the caller's sprites at WsGeom.bar), the share now in the Results' chrome digits, the arrow, the share after
-                         // the edits in the timer's gold digits. The help line says what the shares are (how often it picks each move here).
+    if (v.show_bars) {   // "Move odds": the heading on the online room's dark label bar with the column heads NOW / AFTER EDITS on its line;
+                         // the situation as its subhead (amber, the panel's width: the longest line the model makes fits, ws_sit_fits); per move
+                         // its words, its fight-HUD gauge (the caller's sprites at WsGeom.bar: base, cyan now, yellow after), the share now in the
+                         // Results' chrome digits, the arrow, the share after the edits in the timer's gold digits
         const WsArt& A = S.extra.ws;
         const float by = float(ws_bars_top());
         ws_rule(c, S, 22, by, W - 44, dim ? 0.6f : 0.8f);
-        if (A.bar_long.ok()) c.image(A.bar_long, 0, 0, float(A.bar_long.w), float(A.bar_long.h), 18, by + 6, 240, 30, dal);
-        face_say(c, S, &S.faces->off, 30, by + 30, "Move odds here", 20, 210, dal, false);   // the heading (bar from x 18 to 258)
+        if (A.bar_long.ok()) c.image(A.bar_long, 0, 0, float(A.bar_long.w), float(A.bar_long.h), 18, by + 5, 200, 28, dal);
+        face_say(c, S, &S.faces->off, 30, by + 28, "Move odds", 20, 170, dal, false);
         const float cn = kWsBarX + kWsBarW + 16.0f;   // the NOW column's left
         const float ca = cn + 78;                     // the AFTER EDITS column's left (past the arrow)
-        // the situation on a plate across the rest of the heading line (the longest the model makes, 60 letters, fits: ws_sit_fits)
-        ws_plate(c, S, kWsSitX, by + 8, W - 30 - kWsSitX, 26, v.bars.ok ? v.bars.situation : std::string("No preview yet"), kWsSitSc,
-                 v.bars.ok ? kWsInkAmber : kWsInkDim, dal, 0);
-        // the column heads on their own line over the digit columns
         auto head = [&](float x, const Image& g, const char* word, WsInk ink) {
-            if (g.ok()) c.image(g, 0, 0, float(g.w) * 0.35f, float(g.h), x, by + 40, 18, 9, dal);
-            ws_text_o(c, S, x + (g.ok() ? 22.0f : 0.0f), by + 49, word, 0.46f, ink, dal, 1.4f);
+            if (g.ok()) c.image(g, 0, 0, float(g.w), float(g.h), x, by + 16, 18, 10, dal);
+            ws_text_o(c, S, x + (g.ok() ? 22.0f : 0.0f), by + 26, word, 0.46f, ink, dal, 1.4f);
         };
-        head(cn, A.g_cyan, "NOW", kWsInkGrey); head(ca, A.g_gold, "AFTER EDITS", kWsInkGold);
+        head(cn, A.st_cyan.ok() ? A.st_cyan : A.g_cyan, "NOW", kWsInkGrey); head(ca, A.st_gold.ok() ? A.st_gold : A.g_gold, "AFTER EDITS", kWsInkGold);
+        {   float k = kWsSitSc; const std::string sit = ws_fit_shrink(S, v.bars.ok ? v.bars.situation : std::string("No preview yet"), float(kWsPanW - 30 - kWsSitX) - 20, kWsSitSc, kWsSitSc * 0.62f, &k);
+            ws_text_o(c, S, kWsSitX + 4, by + 50, sit, k, v.bars.ok ? kWsInkAmber : kWsInkDim, dal, 1.5f); }
         if (v.bars.ok) for (int i = 0; i < v.bars.n && i < 3; i++) {
-            const float ry = by + kWsBarDY + i * kWsBarPitch;   // the bar track's top (WsGeom.bar)
-            float k = 0.68f; const std::string wd = ws_fit_shrink(S, v.bars.words[i], kWsBarX - kWsLabelX - 16.0f, 0.68f, 0.52f, &k);
-            ws_text_o(c, S, kWsLabelX, ry + 15, wd, k, kWsInkWhite, dal, 1.6f);
-            ws_number(&c, S, A.num_s, A.num_ok(), ws_pct(v.bars.plain[i]), cn, ry + 20, 26, kWsInkGrey, false, dal);
-            if (S.extra.arrow_r.ok()) { const float ah = 16, aw = S.extra.arrow_r.w * (ah / S.extra.arrow_r.h); c.image(S.extra.arrow_r, ca - aw - 8, ry, aw, ah, dal); }
-            ws_number(&c, S, A.time, A.time_ok(), ws_pct(v.bars.edited[i]), ca, ry + 21, 28, kWsInkGold, false, dal, '.');
+            const float ry = by + kWsBarDY + i * kWsBarPitch;   // the bar's top (WsGeom.bar)
+            float k = 0.66f; const std::string wd = ws_fit_shrink(S, v.bars.words[i], kWsBarX - kWsLabelX - 16.0f, 0.66f, 0.52f, &k);
+            ws_text_o(c, S, kWsLabelX, ry + 16, wd, k, kWsInkWhite, dal, 1.6f);
+            ws_number(&c, S, A.num_s, A.num_ok(), ws_pct(v.bars.plain[i]), cn, ry + 19, 22, kWsInkGrey, false, dal);
+            if (S.extra.arrow_r.ok()) { const float ah = 14, aw = S.extra.arrow_r.w * (ah / S.extra.arrow_r.h); c.image(S.extra.arrow_r, ca - aw - 8, ry + 3, aw, ah, dal); }
+            ws_number(&c, S, A.time, A.time_ok(), ws_pct(v.bars.edited[i]), ca, ry + 20, 24, kWsInkGold, false, dal, '.');
         }
     }
     return finish(c, kWsPanX, kWsPanY);
