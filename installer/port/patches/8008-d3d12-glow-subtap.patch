@@ -76,7 +76,7 @@ index 3db06bf..6143363 100644
 +    for (char* q = strstr(hlsl, "rsx_tex["); q; q = strstr(q + 1, "rsx_tex[")) {
 +        const char u = q[8];
 +        if (u < '0' || u > '3' || strncmp(q + 9, "].Sample(rsx_samp[", 18) || q[27] != u || strncmp(q + 28, "], ", 3)) continue;
-+        if (!gst_paren_end(q + 16)) continue;
++        if (!gst_paren_end(q + 17)) continue;   /* the "(" of Sample( */
 +        char head[64];
 +        const int hl = snprintf(head, sizeof head, "%s(rsx_tex[%c], rsx_samp[%c], rsx_texscale[%c], ", s_gst_blur[k] ? "_gstb" : "_gstr", u, u, u);
 +        const size_t len = strlen(hlsl);
