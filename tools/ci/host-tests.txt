@@ -81,6 +81,7 @@ posix   | installer/tools/ghost_gt_test.sh
 posix   | installer/tools/ghost_tune_test.sh
 posix   | installer/tools/ghost_profile_test.sh
 posix   | installer/tools/ghost_drill_test.sh
+posix   | installer/tools/ghost_ui_test.sh
 posix   | installer/tools/label_face_test.sh
 # ghost creative control lane 1: the per-match counters (jsp_ghost_stats.h, ghost_stats.py, shared vectors) and the suggestion engine (jsp_ghost_advice.h)
 posix   | installer/tools/ghost_advice_test.sh
@@ -183,6 +184,7 @@ exclude | installer/tools/ghost_gt_test.cpp | compiled and run by ghost_gt_test.
 exclude | installer/tools/ghost_tune_test.cpp | compiled and run by ghost_tune_test.sh
 exclude | installer/tools/ghost_profile_test.cpp | compiled and run by ghost_profile_test.sh
 exclude | installer/tools/ghost_drill_test.cpp | compiled and run by ghost_drill_test.sh
+exclude | installer/tools/ghost_ui_test.cpp | compiled and run by ghost_ui_test.sh
 exclude | installer/tools/label_face_test.cpp | compiled and run by label_face_test.sh
 exclude | installer/tools/ghost_advice_test.cpp | compiled and run by ghost_advice_test.sh
 exclude | installer/tools/fight_setup_rule_test.cpp | compiled and run by fight_setup_rule_test.sh
