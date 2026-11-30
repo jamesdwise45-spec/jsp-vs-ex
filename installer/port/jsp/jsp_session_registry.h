@@ -130,6 +130,10 @@ inline constexpr LocalSetting kLocalOnly[] = {
     // anchor gfx-autores (port/launcher settings)
     // anchor hdtex 7990-7999
     // anchor gt-native-ui
+    { "JSP_GHOST_RECORD", "ghost recorder: this PC's own fights to local files (the Training menu's consented row; never synchronized)" },
+    { "JSP_GHOST_RECORD_ONLINE", "ghost recorder: online matches to local files too (needs JSP_GHOST_RECORD; never uploaded or synchronized)" },
+    { "JSP_GHOST_NAME_P1", "ghost recorder: the player tag in local recordings" },
+    { "JSP_GHOST_NAME_P2", "ghost recorder: the player tag in local recordings" },
     // end of lane anchors
     { "FX_FULL", "video" }, { "FPS_COUNTER", "overlay" }, { "INPUT_MODE", "pad/device" }, { "MOUSE_SENS", "pad/device" },
     { "BOOST_OFF_ON_EXIT", "machine power plan" }, { "CPU_BOOST", "machine power plan" },
