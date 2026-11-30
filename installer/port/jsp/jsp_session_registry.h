@@ -122,6 +122,7 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "BLOOM", "video: presentation only (toolkit 8004, present-time glow; BLOOM_STRENGTH/THRESHOLD)" },
     { "LIGHT", "video: presentation only (toolkit 8005, present-time shadow lift / highlight shoulder; LIGHT_SHADOWS/SHOULDER)" },
     { "HDR", "video: presentation only (toolkit 8007, HDR10 output when the display is in HDR mode; HDR_PAPER_WHITE/PEAK)" },
+    { "GLOW_SUBTAP", "video: presentation only (toolkit 8008, sub-sampled taps in the game's glow chain at RES_SCALE; GLOW_SUBTAP_FH/MAX)" },
     // anchor gfx-cel 8011-8019
     { "CEL_SMOOTH", "video: presentation only (toolkit 8012, smooth two-tone terminator; off until its sheet is approved)" },
     // anchor gfx-fx 8021-8029
@@ -136,6 +137,11 @@ inline constexpr LocalSetting kLocalOnly[] = {
     // anchor gfx-refresh 8051-8059
     { "REFRESH_MATCH", "video: presentation only (toolkit 8051, fullscreen sets the screen to 60/120/240 Hz; the game's clock is unchanged)" },
     // anchor gfx-atmos 8061-8069
+    { "ATMOS_HAZE", "video: presentation only (toolkit 8061, depth haze after the scene copy; ATMOS_HAZE_*)" },
+    { "ATMOS_RAYS", "video: presentation only (toolkit 8061, god rays toward the sun from the shadow light matrix; ATMOS_RAYS_*, ATMOS_SUN)" },
+    { "ATMOS_DUST", "video: presentation only (toolkit 8061, our own ambient dust / embers, host clock only; ATMOS_DUST_*)" },
+    { "ATMOS_SKY", "video: presentation only (toolkit 8061, sky replacement hook for the texture pack; ATMOS_SKY_*)" },
+    { "ATMOS_LOG", "video: diagnostic (toolkit 8061 scene hook log / debug view)" },
     // anchor gfx-autores (port/launcher settings)
     // anchor t16-menuauto
     { "JSP_MENU_AUTO", "menu only: the port's after-match menu presses on this PC (jsp_menu_auto.h; no peer reads it, the rollback agreement is the same by hand)" },

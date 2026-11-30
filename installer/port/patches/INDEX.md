@@ -199,6 +199,7 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8005 | fix | Patch 8005 (after 8004): LIGHT, lighting / exposure shaping in the present pass (off by default). | rsx_d3d12_backend.c | ds_init, ds_present, rsx_d3d12_backend_init | LIGHT, LIGHT_SHADOWS, LIGHT_SHOULDER | J-Stars |
 | 8006 | fix | Patch 8006 (after 8005): FXK_LOG reports what a texel-step fix needs (diagnostic, off by default). | rsx_d3d12_backend.c | fxk_log |  | J-Stars |
 | 8007 | fix | Patch 8007 (after 8006): HDR10 output in the present pass (off by default). | rsx_d3d12_backend.c | ds_take_buffers, ds_init, ds_resize, ds_present, init_d3d12, rsx_d3d12_backend_init | HDR, HDR_PAPER_WHITE, HDR_PEAK | J-Stars |
+| 8008 | fix | Patch 8008 (after 8007): GLOW_SUBTAP=1, sub-sampled taps in the game's glow and blur chain at RES_SCALE (off by default). | rsx_d3d12_backend.c | dr_unnorm_units, vp_fp_compile_blob, vp_record_cb | GLOW_SUBTAP, GLOW_SUBTAP_MAX, GLOW_SUBTAP_FH | J-Stars |
 | 8009 | anchor | end of the gfx-renderer range 8001-8009: its rows go above this line |  |  |  | - |
 | 8011 | fix | Patch 8011 (after 8002): CEL_LOG=1, a diagnostic that finds the toon passes (the outline hulls and the two-tone lighting programs). | rsx_d3d12_backend.c | vp_get_vs, vp_get_vs_lookup, vp_record_cb | CEL_LOG | J-Stars |
 | 8012 | fix | Patch 8012 (after 8011): CEL_SMOOTH=<w>, a smooth two-tone terminator (presentation only, off by default). | rsx_d3d12_backend.c | vp_shadow_pack, vp_fp_compile_blob | CEL_SMOOTH | J-Stars |
@@ -212,4 +213,5 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8049 | anchor | end of the gfx-stutter range 8041-8049: its rows go above this line |  |  |  | - |
 | 8051 | fix | Patch 8051 (J-Stars, presentation only, REFRESH_MATCH=auto; off by default): borderless fullscreen switches its screen to a refresh rate | rsx_d3d12_backend.c, rsx_refresh_pick.h | win_set_fullscreen, d3d12_wndproc, create_window, rsx_d3d12_backend_init | REFRESH_MATCH | J-Stars |
 | 8059 | anchor | end of the gfx-refresh range 8051-8059: its rows go above this line |  |  |  | - |
+| 8061 | fix | Patch 8061 (after 8001-8006): atmosphere after the 3D scene, before the HUD (all off by default). | rsx_d3d12_backend.c, rsx_d3d12_atmos.inc | vp_record_cb, aa_pass, render_frame_submit | ATMOS_HAZE_RGB, ATMOS_SUN, ATMOS_SKY_FILE, TEX_HD_DIR | J-Stars |
 | 8069 | anchor | end of the gfx-atmos range 8061-8069: its rows go above this line |  |  |  | - |

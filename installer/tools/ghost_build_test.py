@@ -145,5 +145,15 @@ check(ge.ks([1, 2, 3], [1, 2, 3]) == 0 and ge.ks([1, 1], [5, 5]) == 1 and abs(ge
 F = dict(ok=[1, 1, 1, 1], hp=[10, 10, 8, 8])
 check(ge.hp_drop(F, 0, 3) and not ge.hp_drop(F, 2, 3) and not ge.hp_drop(F, 3, 9), "eval v2: health drop inside a window")
 check(ro.online and not r2.online and ro.players == {0: "Ann", 2: "Bob"} and ro.n == 60, "online marker read; an online file parses like any format-2 file")
+# lane 3b (the in-game builder): a pad-source build of a player recording prints its report (the vs-human set is a list in the JSON),
+# and --in-game marks idnt "built in game" (2) instead of "owner tool" (4)
+import contextlib, io, json as _json
+pb3 = os.path.join(d, "b3.jghost")
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    gb.main(["build", "--char", "39", "--source", "pad", "--format", "2", "--ghost-id", "00" * 16, "--in-game", "--created", str(gb.DAY0), "--no-eval", "--out", pb3, p3])
+rep = _json.loads(buf.getvalue())
+check(isinstance(rep["source_stats"].get("vs_human_recs"), list), "pad-source report: the vs-human recordings are a JSON list")
+check(gb.parse(pb3)["secs"]["idnt"][64] & 0x1F == gb.I_IN_GAME, "--in-game: idnt flag 2 (built in game), not 4 (owner tool)")
 print("FAILED: " + "; ".join(FAILS) if FAILS else "all passed")
 sys.exit(1 if FAILS else 0)

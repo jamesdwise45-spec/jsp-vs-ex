@@ -6,6 +6,8 @@
 //   ghost_gt_test <synth.jghost>
 #include <cstring>
 #include "../port/jsp/jsp_ghost_gt.h"
+#include "../port/jsp/jsp_ghost_drill.h"   // lane 4: from_advice / place_kind (the glue's advice drills)
+#include "../port/jsp/jsp_ghost_stats.h"   // lane 1: the per-match counts the glue feeds beside MatchLog
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -239,7 +241,7 @@ int main(int argc, char** argv)
         CHECK(q.rows.size() == 2 && q.find("synth test", 39, 2) && q.find("synth test", 39, 2)->best == 2);
         CHECK(q.other.size() >= 2 && q.text().find("garbage line") != std::string::npos);   // unknown lines are kept
         CHECK(Progress::parse(q.text()).rows.size() == 2);
-        CHECK(vs_value(nullptr) == "No matches yet" && vs_value(r).find("3 - 1") == 0);
+        // (no vs_value: the owner 2026-11-30 wants no win / loss shown; the counts stay in ghost_progress.txt)
         Progress big; for (int i = 0; i < 600; i++) big.add("a" + std::to_string(i), 1, 1, 1);
         CHECK(big.rows.size() == kMaxProgress);
         Confirm c;
@@ -275,6 +277,52 @@ int main(int argc, char** argv)
             CHECK(!n.poll(333, true, 0) && n.done && !n.poll(400, true, 0) && !n.poll(500, true, 1));
             BoxNudge m; m.poll(0, true, 1); CHECK(m.poll(1400, true, 1) == 0x0010 && !m.poll(1600, true, 1) && m.done);   // gives up
             m.reset(); CHECK(!m.done && !m.seen);
+        }
+        {   // the reload watch (walkthrough 11-30): a Start Ghost Match whose reload came early or inside a load is never undone
+            RestartWatch w;   // the HUD blink before the commit (inside the 400 ms) still counts
+            w.begin(1000); w.see(1016, true, false); w.see(1033, false, false); w.see(1050, true, false);
+            CHECK(w.reloaded && !w.undo_due(60000));
+            RestartWatch s;   // a load that stops the ticks for 6 s, the HUD back after it: a stall is the reload
+            s.begin(1000); s.see(1016, true, false); s.see(7016, true, false);
+            CHECK(s.reloaded && !s.undo_due(60000));
+            RestartWatch n;   // no reload at all (the pause closed another way): undone only after 600 running ticks and 15 s
+            n.begin(0); unsigned long long t = 0;
+            for (int i = 0; i < 599; i++) { t += 16; n.see(t, true, false); }
+            CHECK(!n.reloaded && !n.undo_due(t) && !n.undo_due(14999));
+            for (int i = 0; i < 400; i++) { t += 16; n.see(t, true, false); }
+            CHECK(!n.undo_due(14000) && n.undo_due(15000) && n.undo_due(t));
+            RestartWatch p;   // paused ticks do not count toward the undo; a slow PC (34 ms ticks) waits its 600 ticks
+            p.begin(0); t = 0;
+            for (int i = 0; i < 1000; i++) { t += 34; p.see(t, true, true); }
+            CHECK(p.steady == 0 && !p.undo_due(t));
+            for (int i = 0; i < 600; i++) { t += 34; p.see(t, true, false); }
+            CHECK(p.undo_due(t));
+            p.stop(); CHECK(!p.on && !p.undo_due(t));
+            RestartWatch q;   // SGM: started at the seen Yes, under the pause: the HUD is not drawn there, that is no reload; a stall still is
+            q.begin(0); q.see(16, false, true); q.see(33, false, true); CHECK(!q.reloaded);
+            q.see(50, true, false); CHECK(!q.reloaded); q.see(66, false, false); CHECK(q.reloaded);
+            RestartWatch r; r.begin(0); r.see(16, false, true); r.see(1100, false, true); CHECK(r.reloaded);
+        }
+        {   // SGM (test17 blocker): Cross on the box's Yes is seen on its rising edge, never a held Cross, never on No, never off the box
+            YesEdge e;
+            CHECK(!e.poll(false, 0, 0x4000));                       // the Cross that asked the request, still down: not a press
+            CHECK(!e.poll(true, kBoxNo, 0x4000) && !e.poll(true, kBoxYes, 0x4000));   // held through the box and the nudge: still not
+            CHECK(!e.poll(true, kBoxYes, 0)); CHECK(e.poll(true, kBoxYes, 0x4000));    // released, pressed on Yes: the Yes
+            CHECK(!e.poll(true, kBoxYes, 0x4000));                  // held: once
+            YesEdge f; f.poll(true, kBoxNo, 0); CHECK(!f.poll(true, kBoxNo, 0x4000));  // Cross on No: no Yes
+            YesEdge g; g.poll(false, 0, 0); CHECK(!g.poll(false, kBoxYes, 0x4000));   // no box (the pause list): no Yes
+            YesEdge h; h.poll(true, kBoxYes, 0); CHECK(h.poll(true, kBoxYes, 0x4010));  // Cross with Up (the nudge's last word): still the Yes
+            h.reset(); CHECK(!h.poll(true, kBoxYes, 0x4000));       // after a reset a Cross already down is not a press
+        }
+        {   // SGM: the Restart's proof is the fighters (it resets them in place): put away from where they stood, or health back to full
+            FighterSnap a; a.n = 2; a.hp[0] = 4000; a.mx[0] = 400000; a.hp[1] = 4000; a.mx[1] = 400000; a.x[0] = 3.0f; a.z[0] = 1.0f; a.x[1] = 5.0f;
+            FighterSnap b = a; CHECK(!fight_reset(a, b));                       // nothing moved, nothing refilled: no Restart
+            b.x[0] = 3.1f; CHECK(!fight_reset(a, b));                           // a step on the first running tick: not one
+            b = a; b.hp[1] = 400000; CHECK(fight_reset(a, b));                  // health back to full
+            b = a; b.x[0] = -4.0f; b.z[0] = 0.0f; CHECK(fight_reset(a, b));     // put back on the spawn point
+            FighterSnap full = a; full.hp[0] = full.mx[0]; full.hp[1] = full.mx[1];
+            CHECK(!fight_reset(full, full));                                    // already full and still: nothing to tell
+            FighterSnap none; CHECK(!fight_reset(none, b) && !fight_reset(a, none));   // fighters not found: no proof either way
         }
         CHECK(fight_label("synth test", 2) == std::string("Fight synth test (") + level_name(2) + ")");
         CHECK(fight_label("a very long alias name", 1).find("a very long ") != std::string::npos && fight_label("a very long alias name", 1).find("alias") == std::string::npos);
@@ -362,6 +410,104 @@ int main(int argc, char** argv)
         CHECK(on.press(-1) && !on.on());                                                     // one press off
         on.press(1); on.forget_ask(); CHECK(!on.on());                                      // the menu closed: not agreed
         CHECK(std::string(kOnlineConsentHelp).find("never uploaded") != std::string::npos && std::string(kOnlineConsentHelp).find("opponent") != std::string::npos && ascii(kOnlineConsentHelp) && ascii(kOnlineHelp));
+    }
+    // lane 5
+    // ---- creative control (lane 5): the rows of the Ghost screens and their words ----
+    {
+        // the owner 2026-11-30: no win / loss data shown: "Wins - losses" and "Your record" are in no row list
+        for (bool m : { false, true }) for (bool d : { false, true }) for (bool r : { false, true }) for (bool on : { false, true }) for (int n = 0; n <= 3; n++) {
+            for (const std::vector<int>& v : { rows_for(m, d, r, on), rows_cc(m, d, r, on, n) })
+                for (int id : v) { CHECK(id != G_WINS && id != G_VS); CHECK(cat_of(id, m) < cats_for(m)); }
+            const std::vector<int> c = rows_cc(m, d, r, on, n);
+            size_t lv = 99; for (size_t i = 0; i < c.size(); i++) if (c[i] == G_LEVEL) lv = i;
+            CHECK(lv + 2 < c.size() && c[lv + 1] == G_STYLE && c[lv + 2] == G_MYGHOST);
+            CHECK(c.size() <= 32);
+        }
+        CHECK(rows_for(false)[0] == G_START && rows_cc(false, false, false, false, 0)[0] == G_START);
+        // advice words never print a win / loss count or record (the play numbers stay)
+        CHECK(no_record("In your 6 wins you guarded 31 %.") == "In your stronger matches you guarded 31 %.");
+        CHECK(no_record("your 5 losses: 12 % (41 of 340)") == "your tougher matches: 12 % (41 of 340)");
+        CHECK(no_record("your 6 best matches") == "your 6 best matches" && no_record("your 1 win") == "your stronger match" && no_record("your 3 winsome") == "your 3 winsome");
+        Panel p; jga::Advice a{}; a.headline = "Close range: your 4 losses 12 %, your 6 wins 31 %."; a.action_word = "Practice: close guard"; p.advice.push_back(a);
+        CHECK(adv_help(p, 0).find("wins") == std::string::npos && adv_help(p, 0).find("losses") == std::string::npos && adv_help(p, 0).find("31 %") != std::string::npos);
+        CHECK(adv_label(p, 0) == "Close range" && adv_value(p, 0) == "Practice: close guard" && adv_kind(p, 0) == kAction && adv_kind(p, 1) == kInfo);
+        for (int id = G_STYLE; id <= G_ADV3; id++) CHECK(std::strlen(row_help(id)) <= kTipMax && ascii(row_help(id)) && std::string(row_label(id)) != "Ghost");
+        CHECK(tip(std::string(200, 'a')).size() == kTipMax && style_value(p) == "Like me" && preset_index("defensive") == 3 && std::string(preset_name("custom")) == "Custom");
+    }
+    // lane 4 (ghost creative control glue, feat_ghost_training.cpp): the per-match counts ride the after-match panel's own feed, so they
+    // must see the same damage and hit runs as jgt::MatchLog; an advice drill on the panel's worst spot is placed as gt0's Practice this
+    {
+        MatchLog lg; jgs::MatchStats ms;
+        uint32_t seed = 99; auto rnd = [&seed]() { seed = seed * 1103515245u + 12345u; return (seed >> 16) & 0x7FFF; };
+        int32_t hp = 10000, ghp = 10000;
+        for (int t = 0; t < 6000; t++) {
+            uint8_t f[jgh::kFeats]; for (int i = 0; i < jgh::kFeats; i++) f[i] = jgh::kU;
+            f[jgh::fD] = uint8_t(rnd() % 6); const int pc = int(rnd() % 8), gc = int(rnd() % 8); f[jgh::fO] = uint8_t(pc);
+            if (rnd() % 40 == 0) hp -= int32_t(20 + rnd() % 200);
+            if (rnd() % 50 == 0) ghp -= int32_t(20 + rnd() % 200);
+            if (hp < 1) hp = 10000;   // a refill (practice): neither feed counts it as a hit
+            lg.tick(f, nullptr, hp);
+            jgs::Tick k; std::memcpy(k.f, f, sizeof k.f); k.player_cls = pc; k.ghost_cls = gc;
+            k.player_hp = hp; k.player_hp_max = 10000; k.ghost_hp = ghp; k.ghost_hp_max = 10000;
+            ms.tick(k);
+        }
+        ms.finish();
+        const Report r = lg.report();
+        CHECK(r.have && ms.dmg_taken == r.damage);
+        CHECK(r.band >= 0 && ms.dmg_taken_spot[r.band][r.doing & 15] == r.spot_damage);
+        const Drill d = drill_of(r);
+        jga::Advice a{}; a.ev = jga::Evidence{ "spot", 0, 0, 0, 0, 0, 0, "", "" }; a.act = jga::kActDrill;
+        a.drill_band = r.band; a.drill_doing = r.doing; a.drill_goal = jga::kGoalNoHit;
+        const jgd::DrillSpec s = jgd::from_advice(a, 39);
+        CHECK(d.ok && jgd::place_kind(s.band) == d.place && jgd::d3_of_band(s.band) == r.band);
+        CHECK(ascii(jgd::words(s)) && jgd::words(s).size() <= 90 && jgd::name_ok(s.name));
+        for (int b = 0; b < 3; b++) { Report x; x.have = true; x.band = b; x.doing = jgh::kLight; x.spot_damage = 1; x.damage = 1;
+            jga::Advice y = a; y.drill_band = b; CHECK(jgd::place_kind(jgd::from_advice(y, 39).band) == drill_of(x).place); }
+        std::printf("lane 4: stats feed = MatchLog (%u damage taken, worst spot %s), advice drill placed as Practice this\n", r.damage, lost_value(r).c_str());
+    }
+    // rebuild (Rebuild my ghost, feat/ghost-cc-rb): the row, confirm, progress and result words. Plain words, ASCII, help lines <= 90,
+    // never a win / loss word (owner 2026-11-30), "how many more" said in numbers
+    {
+        auto clean = [](const std::string& s) {
+            std::string l = s; for (char& c : l) c = char(std::tolower((unsigned char)c));
+            const bool rec = l.find(" win") != std::string::npos || l.find("won") != std::string::npos || l.find("loss") != std::string::npos ||
+                             l.find("lost") != std::string::npos || (l.find("record") != std::string::npos && l.find("record my fights") == std::string::npos);
+            return ascii(s) && s.size() <= kTipMax && !rec;
+        };
+        CHECK(std::string(rebuild_label()) == "Rebuild my ghost");
+        CHECK(rebuild_value(3, false) == "Needs 2 more" && rebuild_value(0, false) == "Needs 5 more" && rebuild_value(5, false) == "5 matches");
+        CHECK(rebuild_value(1, false) == "Needs 4 more" && rebuild_value(31, true) == "After this match" && rebuild_value(-3, false) == "Needs 5 more");
+        CHECK(rebuild_need_words(3, "Goku", true) == "Needs 5 matches with Goku: 3 so far. Play 2 more.");
+        CHECK(rebuild_need_words(0, "", false) == "Needs 5 matches: 0 so far. Play 5 more with Record my fights on.");
+        CHECK(rebuild_help(12, 4, false, "Goku", true) == "Learns again from your 12 matches (4 online). Your old ghost and your edits are kept.");
+        CHECK(rebuild_help(12, 0, false, "Goku", true).find("online") == std::string::npos);
+        CHECK(rebuild_help(2, 1, false, "Goku", false) == rebuild_need_words(2, "Goku", false) && rebuild_help(30, 0, true, "", true).find("between matches") != std::string::npos);
+        CHECK(rebuild_step_words(0, 12, 31, false) == "Reading 12 of 31 matches" && rebuild_step_words(0, 0, 0, false) == "Reading your matches");
+        CHECK(rebuild_step_words(0, 40, 1, false) == "Reading 1 of 1 match" && rebuild_step_words(1, 0, 0, false) == "Counting what you do in each spot");
+        CHECK(rebuild_step_words(2, 0, 0, false) == "Checking the new ghost plays like you" && rebuild_step_words(3, 0, 0, true) == "Done" && rebuild_step_words(-1, 0, 0, false) == "Stopped");
+        CHECK(rebuild_step_words(0, 3, 9, true) == "Stopping..." && rebuild_step_words(2, 3, 9, true) == "Stopping...");
+        double last = -1; bool mono = true;   // the bar never goes back while the steps go forward
+        for (int st = 0; st <= 3; st++) for (int d = 0; d <= 10; d++) { const double v = rebuild_fill(st, d, 10); if (v + 1e-12 < last || v < 0 || v > 1) mono = false; last = v; }
+        CHECK(mono && rebuild_fill(0, 0, 10) == 0 && rebuild_fill(3, 0, 0) == 1 && rebuild_fill(-1, 5, 10) == 0 && rebuild_fill(0, 5, 0) == 0);
+        CHECK(rebuild_used_words(31, 12) == "Learned from 31 of your matches, 12 of them online." && rebuild_used_words(31, 0) == "Learned from 31 of your matches.");
+        CHECK(rebuild_used_words(6, 6) == "Learned from 6 of your matches, all online." && rebuild_used_words(1, 1) == "Learned from 1 of your matches, online.");
+        CHECK(rebuild_change_words(0.02).rfind("It hardly changed: 2%", 0) == 0 && rebuild_change_words(0.12).rfind("It changed a little: 12%", 0) == 0);
+        CHECK(rebuild_change_words(0.3).rfind("It changed a fair bit", 0) == 0 && rebuild_change_words(0.7).rfind("It changed a lot: 70%", 0) == 0);
+        CHECK(rebuild_change_words(-1).find("no old one") != std::string::npos);
+        CHECK(rebuild_since_words(25, 31) == "6 more matches than the last build." && rebuild_since_words(31, 30) == "1 fewer match than the last build."
+              && rebuild_since_words(30, 31) == "1 more match than the last build." && rebuild_since_words(37, 31) == "6 fewer matches than the last build.");
+        CHECK(rebuild_since_words(0, 31).empty() && rebuild_since_words(31, 31).find("same number") != std::string::npos);
+        CHECK(rebuild_cover_words(0.93, 0.04) == "It answers 93% of situations itself. The CPU fills in 4%." && rebuild_cover_words(0, 0).empty());
+        CHECK(rebuild_fail_words("") == "Your ghost could not be rebuilt." && rebuild_fail_words("no recordings of this character") == "Not rebuilt: no recordings of this character.");
+        CHECK(rebuild_fail_words(std::string(300, 'x')).size() <= kTipMax);
+        std::vector<std::string> all = { rebuild_value(3, false), rebuild_value(40, false), rebuild_value(9, true), rebuild_need_words(4, "Pegasus Seiya", false),
+            rebuild_help(4000, 3999, false, "Pegasus Seiya", true), rebuild_help(9, 0, true, "", false), rebuild_used_words(4000, 3999), rebuild_since_words(1, 4000),
+            rebuild_cover_words(1, 1), rebuild_fail_words("the new ghost file could not be read") };
+        for (int st = -1; st <= 3; st++) all.push_back(rebuild_step_words(st, 4000, 4000, false));
+        for (double c : { -1.0, 0.0, 0.049, 0.05, 0.199, 0.2, 0.449, 0.45, 1.0 }) all.push_back(rebuild_change_words(c));
+        int bad = 0; for (const std::string& s : all) if (!clean(s)) { bad++; std::printf("  rebuild words: \"%s\"\n", s.c_str()); }
+        CHECK(bad == 0);
+        std::printf("rebuild: %zu row / card words checked (ASCII, <= 90, no win / loss words)\n", all.size());
     }
     std::printf("ghost_gt_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

@@ -88,6 +88,7 @@ extern "C" int (*g_pad_mouse_look)(void);    /* cellPad.c, INPUT_MODE=kbm */
 extern "C" int (*g_pad_mouse_menus)(void);   /* cellPad.c, INPUT_MODE=kbm */
 extern "C" float (*g_rsx_ui_scale)(uint32_t rt_off, const float* box, float* ax, float* ay);   /* rsx_d3d12_backend.c */
 extern "C" int (*g_rsx_aa_mode)(uint32_t rt_off);   /* rsx_d3d12_backend.c */
+extern "C" int (*g_rsx_atmos_mode)(uint32_t rt_off);   /* rsx_d3d12_atmos.inc, toolkit 8061 */
 extern "C" int (*g_pad_menu_jump)(int index, int from);   /* cellPad.c */
 extern "C" int (*g_pad_menu_layout)(int* cursor, const short (**rects)[4], int* count);   /* cellPad.c */
 extern "C" int  cellOskDialog_overlay_active(void);              /* cellOskDialog.c */
@@ -862,6 +863,16 @@ int aa_mode(uint32_t rt_off)
     if ((!m && !sh) || !hud_target(rt_off)) return 0;
     const uint32_t st = vm_read32(0x0094DEC4u);
     return st == 0x13 || st == 0x14 || fight_hud_up() ? (m | sh) : 0;
+}
+
+/* ATMOS_HAZE / ATMOS_RAYS / ATMOS_DUST / ATMOS_SKY / ATMOS_LOG (toolkit 8061/8062, off by default): the atmosphere
+ * passes run after the scene is copied into the HUD's target, in fights only (the same test as aa_mode), so menus
+ * and the HUD are left alone. Read-only: it reads the scene step, it writes nothing. */
+int atmos_mode(uint32_t rt_off)
+{
+    if (!hud_target(rt_off)) return 0;
+    const uint32_t st = vm_read32(0x0094DEC4u);
+    return st == 0x13 || st == 0x14 || fight_hud_up() ? 1 : 0;
 }
 
 /* Point-and-click: move the main menu's cursor straight to the entry next to
@@ -5078,4 +5089,5 @@ extern "C" void jsp_register_game_overrides(void)
       if (!mj || mj[0] != '0') g_pad_menu_jump = menu_jump; }
     g_rsx_ui_scale = ui_scale;
     g_rsx_aa_mode = aa_mode;
+    g_rsx_atmos_mode = atmos_mode;   /* 8061: inert unless an ATMOS_* option is on (the backend checks) */
 }

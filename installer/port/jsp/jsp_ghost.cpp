@@ -63,6 +63,14 @@ bool g_have_house = false;
 jgh::Ghost g_gt_next;
 bool g_gt_next_ready = false, g_gt_armed = false, g_env_play = false;
 jgh::Stats g_gt_last;   // the numbers of the last ghost fight (the summary rows show them after it ended)
+// Creative control (jsp_ghost_tune.h, lane 2): the player's edits and the drill filter the Policy reads at each decision. Two buffers
+// each, so a change never rewrites the copy the Policy points at (a change applies at the next decision). The menu (feat_ghost_training.cpp)
+// calls in on the pad-read thread, as for the other GT0 calls.
+jgh::Tune g_tune[2]; int g_tune_i = -1;        // -1: no tune (the plain ghost)
+jgh::Tune g_gt_next_tune; bool g_gt_next_tune_on = false;   // the armed ghost's tune, taken with it at the next fight
+jgh::Filter g_filter[2]; int g_filter_i = -1;   // -1: no filter
+const jgh::Tune* tune_ptr() { return g_tune_i >= 0 ? &g_tune[g_tune_i] : nullptr; }
+const jgh::Filter* filter_ptr() { return g_filter_i >= 0 ? &g_filter[g_filter_i] : nullptr; }
 int g_level = 4, g_slot = 2;
 uint32_t g_home = 3;   // the slot's own driver (3 CPU; 1 for Player 1 in the slot-0 test mode), put back when the ghost lets go
 unsigned g_modes = jgh::kAllowFreeBattle;   // JSP_GHOST_MODES
@@ -145,6 +153,8 @@ void release(const char* why)
                     s.cls[6], g.cam_miss, g.served, g.ai_calls, g.ai_served, g.ai_other, g.ticks ? g.us_sum / g.ticks : 0.0, g.us_max);
         if (!g_ghost.ngram.empty()) std::printf("[ghost] fight %u: sequence layer %s: %u of %u decisions right after a hit used it\n", g.fight, g_ngram_on ? "on" : "off (JSP_GHOST_NGRAM=0)", s.ngram, s.decisions);
         if (g_norepeat) std::printf("[ghost] fight %u: anti-repetition (%d in a row) left out a repeated pick %u times\n", g.fight, g_norepeat, s.no_repeat);
+        if (s.tuned) std::printf("[ghost] fight %u: creative control: %u of %u decisions with the edits (%s), %u ladder steps skipped (all banned), %u drill holds\n",
+                                 g.fight, s.tuned, s.decisions, tune_ptr() ? jgh::tune_summary(*tune_ptr()).c_str() : "drill filter only", s.ban_skips, s.src[jgh::kSrcHold]);
         if (g.chk_n) std::printf("[ghost] fight %u: key map check on Player 1's input block (%u ticks): the block's word matched the mapped pad "
                                  "%.1f%% (same tick) / %.1f%% (tick before); stick mean error %.3f over %u ticks\n", g.fight, g.chk_n,
                                  100.0 * g.chk_cur / g.chk_n, 100.0 * g.chk_prev / g.chk_n, g.stick_n ? g.stick_err / g.stick_n : 0.0, g.stick_n);
@@ -196,7 +206,11 @@ uint32_t find_pad_of(uint32_t unit);
 // a new fight: is this fight the ghost's? (the slot takes part, is a CPU and plays the ghost's character; 1 Player: port 1 is free)
 void start(uint32_t fight_no)
 {
-    if (g_gt_next_ready) { g_ghost = std::move(g_gt_next); g_gt_next = jgh::Ghost(); g_gt_next_ready = false; }   // GT0: the menu's choice
+    if (g_gt_next_ready) {   // GT0: the menu's choice (and its tune)
+        g_ghost = std::move(g_gt_next); g_gt_next = jgh::Ghost(); g_gt_next_ready = false;
+        if (g_gt_next_tune_on) { const int i = g_tune_i == 0 ? 1 : 0; g_tune[i] = g_gt_next_tune; g_tune_i = i; } else g_tune_i = -1;
+        g_gt_next_tune_on = false;
+    }
     g.have_o = false;
     g.refused = true; g.on = false; g.fight = fight_no; g.ticks = 0; g.cam_miss = 0; g.served = 0; g.us_sum = g.us_max = 0; g.pad = 0; g.flipped = false;
     g.serve = false; g.ai_calls = g.ai_served = g.ai_other = 0; g.p1pad = 0; g.chk_n = g.chk_cur = g.chk_prev = g.chk_said = 0; g.exp_prev = 0;
@@ -219,6 +233,7 @@ void start(uint32_t fight_no)
     g.pol.reset(&g_ghost, (g_have_house && g_house.character == g_ghost.character) ? &g_house : nullptr, g_level, jgh::fight_seed(seed, g_ghost.sha, fight_no));
     g.pol.set_no_repeat(g_norepeat);
     g.pol.set_ngram(g_ngram_on);
+    g.pol.set_tune(tune_ptr()); g.pol.set_filter(filter_ptr());   // nullptr = the plain ghost, bit for bit
     g.refused = false; g.on = true;
     if (g_stars_on && g_slot != 0) {   // the CPU fallback (a miss: 30 ticks of the game's AI) at the ghost level's stars. ASSUMPTION: the AI reads the
         // setup slot's COM level (+0x18, 0..4 = 1..5 stars, feat_3v3.cpp) while the fight runs; a run must show it (offline only: a ghost never plays online)
@@ -478,7 +493,8 @@ extern "C" int jsp_ghost_gt_slot(void)
 }
 
 // Load a ghost chosen in the Training menu and arm it for the next fight (the fight in play keeps its ghost). false + why on any failure.
-extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int level, std::string* why)
+// tune: the player's edits for it (copied and clamped against this ghost; nullptr = none, or the file's own "tune" section when it has one).
+extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int level, std::string* why, const jgh::Tune* tune)
 {
     if (house && *house) {   // Design B: the house ghost of that fighter answers when the player ghost has none
         std::vector<uint8_t> hd; jgh::Ghost h; std::string hw;
@@ -492,19 +508,56 @@ extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int leve
     if (!jsp_ghost_rec_runtime(1, -1)) { if (why) *why = "not this disc"; return false; }
     g_level = level >= 1 && level <= 4 ? level : x.level;
     std::printf("[ghost] GT0: ghost %s (%s, character %u, %u matches) armed at level %d for the next fight\n", path, x.alias.c_str(), x.character, x.matches, g_level);
+    jgh::Tune t; bool t_on = false;
+    if (tune && tune->on) { t = *tune; t_on = true; }
+    else if (!tune && jgh::tune_from_section(x, &t)) t_on = true;   // a shared ghost "with my edits" plays with them
+    if (t_on) {
+        const int lifted = jgh::tune_clamp(&t, x);
+        const jgh::Likeness lk = jgh::likeness(x, nullptr, t, g_level);
+        std::printf("[ghost] GT0: edits %s%s: original play %.0f%%, the CPU would fill in %.0f%%%s\n", jgh::tune_summary(t).c_str(), tune ? "" : " (the file's own)",
+                    100 * lk.still_you, 100 * lk.cpu_fill, lifted ? " (the ban cap lifted some bans)" : "");
+    }
     std::fflush(stdout);
-    if (g.on) { g_gt_next = std::move(x); g_gt_next_ready = true; }
-    else { g_ghost = std::move(x); g_gt_next_ready = false; }
+    if (g.on) { g_gt_next = std::move(x); g_gt_next_ready = true; g_gt_next_tune = t; g_gt_next_tune_on = t_on; }
+    else {
+        g_ghost = std::move(x); g_gt_next_ready = false;
+        if (t_on) { const int i = g_tune_i == 0 ? 1 : 0; g_tune[i] = t; g_tune_i = i; } else g_tune_i = -1;
+    }
     g_slot = jsp_ghost_gt_slot(); g_gt_armed = true; g_ghost_play_on = 1;
     return true;
 }
+extern "C++" bool jsp_ghost_gt_arm(const char* path, const char* house, int level, std::string* why)
+{
+    return jsp_ghost_gt_arm(path, house, level, why, nullptr);
+}
+// The player's edits, live (design 10: a change in practice and drills applies at the next decision; a ghost match asks to restart first,
+// lane 4). nullptr or tune->on == false = the plain ghost. Clamped against the ghost in play (the ban cap). Kept for the next fights until
+// changed or a new arm.
+extern "C++" void jsp_ghost_gt_tune(const jgh::Tune* tune)
+{
+    if (tune && tune->on) {
+        const int i = g_tune_i == 0 ? 1 : 0;
+        g_tune[i] = *tune; jgh::tune_clamp(&g_tune[i], g_ghost); g_tune_i = i;
+    } else g_tune_i = -1;
+    if (g_gt_next_ready) { g_gt_next_tune_on = tune && tune->on; if (g_gt_next_tune_on) { g_gt_next_tune = *tune; jgh::tune_clamp(&g_gt_next_tune, g_gt_next); } }
+    if (g.on) g.pol.set_tune(tune_ptr());
+    std::printf("[ghost] GT0: edits %s\n", tune_ptr() ? jgh::tune_summary(*tune_ptr()).c_str() : "off"); std::fflush(stdout);
+}
+// The drill filter (lane 4's drills): the ghost answers only in that situation and holds outside it. nullptr / off = none.
+extern "C++" void jsp_ghost_gt_filter(const jgh::Filter* f)
+{
+    if (f && f->on) { const int i = g_filter_i == 0 ? 1 : 0; g_filter[i] = *f; g_filter_i = i; } else g_filter_i = -1;
+    if (g.on) g.pol.set_filter(filter_ptr());
+}
+// The tune in play (nullptr none), for the preview's "with your edits" column (jgh::entry_weights / tuned_ladder with the same tune)
+extern "C++" const jgh::Tune* jsp_ghost_gt_tune_now(void) { return tune_ptr(); }
 // Ghost mode off: the slot goes back to the game's CPU at once.
 extern "C" void jsp_ghost_gt_disarm(const char* why)
 {
     if (!g_gt_armed) return;
     if (g.on || g.flipped) release(why ? why : "ghost mode off");
     g.refused = false; g.have_o = false;
-    g_gt_armed = false; g_gt_next_ready = false;
+    g_gt_armed = false; g_gt_next_ready = false; g_gt_next_tune_on = false; g_filter_i = -1;
     if (!g_env_play) g_ghost_play_on = 0;
     jsp_ghost_rec_runtime(g_ghost_play_on, -1);
     std::printf("[ghost] GT0: ghost mode off (%s)\n", why ? why : ""); std::fflush(stdout);
