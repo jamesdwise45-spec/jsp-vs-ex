@@ -209,5 +209,6 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8031 | fix | Patch 8031 (experiment, present path): PACE_LOG=1 measures present pacing and input-to-present delay; PACE=1 puts each 30 Hz present just before a display vblank. Both off by default. | rsx_d3d12_backend.c, cellGcmSys.c, cellPad.c | rf_batch_reset, rf_detach, gcm_rsx_process_fifo_unlocked, gcm_flip_request, ps3_pad_peek_record | PACE_LOG, PACE, PACE_GUARD_MS, PACE_MAX_MS ... | J-Stars |
 | 8039 | anchor | end of the gfx-pace range 8031-8039: its rows go above this line |  |  |  | - |
 | 8049 | anchor | end of the gfx-stutter range 8041-8049: its rows go above this line |  |  |  | - |
+| 8051 | fix | Patch 8051 (J-Stars, presentation only, REFRESH_MATCH=auto; off by default): borderless fullscreen switches its screen to a refresh rate | rsx_d3d12_backend.c, rsx_refresh_pick.h | win_set_fullscreen, d3d12_wndproc, create_window, rsx_d3d12_backend_init | REFRESH_MATCH | J-Stars |
 | 8059 | anchor | end of the gfx-refresh range 8051-8059: its rows go above this line |  |  |  | - |
 | 8069 | anchor | end of the gfx-atmos range 8061-8069: its rows go above this line |  |  |  | - |
