@@ -742,7 +742,7 @@ static void test_sel_row()
         // outside the selected row nothing changes
         for (size_t r = 0; r < g.row.size(); r++) if (int(r) != sel) CHECK(diff(with, without, g.row[r]) == 0);
         // its pixels are clear where the row has no words (the sweep shows through): the band's middle between label and value
-        CHECK(opaque(s, kWsLabelX + 300, 2, kWsLabelX + 302, kWsBandH - 2) == 0 || v.rows[size_t(sel)].type == 1);
+        CHECK(opaque(s, kWsPanW - 60, 2, kWsPanW - 58, kWsBandH - 2) == 0);   // clear at the right end (the sweep shows through)
     }
     WsView none = simple_view(-1); CHECK(paint_ws_sel_row(k.S, none).w == 0);
     WsView left = simple_view(1); left.focus = 0; CHECK(paint_ws_sel_row(k.S, left).w == 0);
