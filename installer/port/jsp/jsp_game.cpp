@@ -4575,6 +4575,8 @@ void game_pad_filter(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
 extern "C" uint32_t jsp_main_menu_obj(void) { return (uint32_t)g_seen_main.obj; }
 extern "C" int jsp_main_list_open(void) { return main_list_open() ? 1 : 0; }
 extern "C" int jsp_in_menu_scene(void) { return in_menu_scene() ? 1 : 0; }
+/* for jsp_port_menu.cpp (the automatic resolution's safe mode): fight_hud_up() lives in this file's namespace */
+extern "C" int jsp_fight_hud_up(void) { return fight_hud_up() ? 1 : 0; }
 /* for feat_3v3.cpp */
 extern "C" SeenScreen* jsp_seen_charsel(void) { return &g_seen_charsel; }
 extern "C" SeenScreen* jsp_seen_main_screen(void) { return &g_seen_main; }

@@ -114,7 +114,7 @@ __declspec(dllimport) unsigned long __stdcall GetWindowThreadProcessId(void* hwn
 __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId(void);
 }
 #endif
-bool fight_hud_up();   // jsp_game.cpp: the fight HUD drew within the last 500 ms
+extern "C" int jsp_fight_hud_up(void);   // jsp_game.cpp: the fight HUD drew within the last 500 ms (its fight_hud_up() is file-local)
 namespace {
 
 typedef void (*fn_t)(ppu_context*);
@@ -583,7 +583,7 @@ void pad_filter(uint32_t port, uint16_t* buttons, uint16_t* lx, uint16_t* ly)
     if (g_prev_filter) g_prev_filter(port, buttons, lx, ly);
     if (port != 0) return;
     std::lock_guard<std::mutex> lk(g_mu);
-    if (g_safe_armed && !g_safe.fired && g_safe.feed(mono_ms(), (uint32_t)cellGcm_flip_request_count(), fight_hud_up())) safe_fire();
+    if (g_safe_armed && !g_safe.fired && g_safe.feed(mono_ms(), (uint32_t)cellGcm_flip_request_count(), jsp_fight_hud_up() != 0)) safe_fire();
     ver_refresh();   // also hides the line once the scene has stopped updating the panel
     if (!port_menu_env()) return;
     int panel, open, row;
