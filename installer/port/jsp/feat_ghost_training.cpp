@@ -1333,7 +1333,7 @@ extern "C" void jsp_gt_tick(void)
     if (g_snap_check && g_commit_at && fight && !paused && (g_snap_check == 1 || now >= g_snap_log_at)) {
         jgt::FighterSnap n; fighters_snap(&n);
         const bool reset = jgt::fight_reset(g_snap_yes, n);
-        say("fighters %s after the Yes: %s (at the Yes: %s)", g_snap_check == 1 ? "first" : "1 s", snap_text(n).c_str(), snap_text(g_snap_yes).c_str());
+        say(g_snap_check == 1 ? "fighters first after the Yes: %s (at the Yes: %s)" : "fighters 1 s after the Yes: %s (at the Yes: %s)", snap_text(n).c_str(), snap_text(g_snap_yes).c_str());
         if (reset) { g_commit_at = 0; g_rwatch.stop(); g_snap_check = 0; say("the game's Restart confirmed (the fighters were reset)"); }
         else if (g_snap_check == 1) { g_snap_check = 2; g_snap_log_at = now + 1000; }
         else g_snap_check = 0;
