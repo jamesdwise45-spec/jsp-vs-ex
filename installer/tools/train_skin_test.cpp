@@ -478,7 +478,7 @@ static void compose(Frame& F, const Set& S, const WsView& v, const WsSprites& sp
     if (v.show_bars && v.bars.ok) for (int i = 0; i < v.bars.n; i++) {
         F.blit(sp.bar_track, g.bar[i].x, g.bar[i].y);
         F.blit(sp.bar_plain, g.bar[i].x, g.bar[i].y, int(sp.bar_plain.w * v.bars.plain[i]));
-        F.blit(sp.bar_edit, g.bar[i].x, g.bar[i].y + 4, int(sp.bar_edit.w * ws_lerp(float(v.bars.plain[i]), float(v.bars.edited[i]), ws_ease_out(bars))));
+        F.blit(sp.bar_edit, g.bar[i].x, g.bar[i].y, int(sp.bar_edit.w * ws_lerp(float(v.bars.plain[i]), float(v.bars.edited[i]), ws_ease_out(bars))));
     }
     F.blit(paint_help_a(S, v.help));
     View gv; gv.guide = { { jpart::PG_CROSS, -1, "Pick" }, { jpart::PG_CIRCLE, -1, "Back" } };

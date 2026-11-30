@@ -1069,8 +1069,8 @@ inline Pic paint_ws_card(const Set& S, const WsView& v)
     {   const float lx = kWsInfoX, ly = 112, lw = 16, lh = 20;
         static const int pick[4] = { 1, 3, 5, 8 };
         for (int i = 0; i < 4; i++) {
-            const Image& src = m.level[pick[i]];
-            if (!src.ok()) continue;
+            if (!m.level[pick[i]].ok()) continue;
+            const Image src = ws_points_right(m.level[pick[i]]) ? m.level[pick[i]] : mirror_x(m.level[pick[i]]);   // pointing right
             const bool lit = i < std::clamp(v.level, 1, 4);
             ws_fit_image(c, lit ? src : ws_grey(src), lx + i * (lw + 2), ly, lw, lh, 1.0f);
         }
