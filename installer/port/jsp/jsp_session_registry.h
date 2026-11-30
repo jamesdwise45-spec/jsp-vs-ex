@@ -119,6 +119,7 @@ inline constexpr LocalSetting kLocalOnly[] = {
     // one line per setting, so parallel lanes never edit the same lines. gfx-renderer (toolkit 8001-8009) keeps DOWNSAMPLE after SHARPEN.
     // anchor gfx-renderer 8001-8009
     // anchor gfx-cel 8011-8019
+    { "CEL_SMOOTH", "video: presentation only (toolkit 8012, smooth two-tone terminator; off until its sheet is approved)" },
     // anchor gfx-fx 8021-8029
     // anchor gfx-pace 8031-8039
     // anchor gfx-autores (port/launcher settings)

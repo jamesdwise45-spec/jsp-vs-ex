@@ -193,6 +193,8 @@ Applied in name order to the pinned toolkit by installer/tools/export_toolkit.py
 | 8001 | fix | a filtered downsample to the window instead of the DXGI stretch, and a swap chain that follows the window (DOWNSAMPLE). | rsx_d3d12_backend.c | waitable_sc_n, init_d3d12, rsx_d3d12_backend_init, rsx_d3d12_backend_shutdown | DOWNSAMPLE | J-Stars |
 | 8002 | fix | Patch 8002 (after 8001): FXK_LOG=1, a diagnostic that lists the fixed-resolution sampling constants of the effect passes. | rsx_d3d12_backend.c | __attribute__ | FXK_LOG | J-Stars |
 | 8009 | anchor | end of the gfx-renderer range 8001-8009: its rows go above this line |  |  |  | - |
+| 8011 | fix | Patch 8011 (after 8002): CEL_LOG=1, a diagnostic that finds the toon passes (the outline hulls and the two-tone lighting programs). | rsx_d3d12_backend.c | vp_get_vs, vp_get_vs_lookup, vp_record_cb | CEL_LOG | J-Stars |
+| 8012 | fix | Patch 8012 (after 8011): CEL_SMOOTH=<w>, a smooth two-tone terminator (presentation only, off by default). | rsx_d3d12_backend.c | vp_shadow_pack, vp_fp_compile_blob | CEL_SMOOTH | J-Stars |
 | 8019 | anchor | end of the gfx-cel range 8011-8019: its rows go above this line |  |  |  | - |
 | 8029 | anchor | end of the gfx-fx range 8021-8029: its rows go above this line |  |  |  | - |
 | 8039 | anchor | end of the gfx-pace range 8031-8039: its rows go above this line |  |  |  | - |
