@@ -90,6 +90,7 @@ extern "C" __attribute__((weak)) int jsp_ghost_menu_go(void);
 extern "C" __attribute__((weak)) void jsp_ghost_menu_closed(void);
 extern "C" __attribute__((weak)) void jsp_ghost_menu_opened(int game_row);   // the windows came up: the game's pause list is back on this row
 
+static int envi_a(const char* k, int d) { const char* e = std::getenv(k); return e && *e ? std::atoi(e) : d; }
 /* ---- the game's art: read once, kept for the process ---- */
 static std::atomic<const jptskin::Set*> g_tm_set{ nullptr };
 static std::atomic<int> g_tm_art{ 0 };   /* 0 not started, 1 reading, 2 every piece there, 3 not usable (the game's own pause menu is kept) */
@@ -115,6 +116,14 @@ extern "C" void jsp_train_art_start(void)
             else s->art = new jpart::Art(jpart::load_art(io, log));
             s->extra = jptskin::load_extra(io, log);
             jptskin::load_words(io, s->words, log);
+            /* STYLE A (lane menu-a): the Main Menu's screen parts and the two cut-out faces; optional (the two-window look stays without them) */
+            if (envi_a("TRAIN_MENU_STYLE", 1) == 1) {
+                jpart::MenuA* m = new jpart::MenuA(jpart::load_menu_a(io, log));
+                s->menu = m;
+                s->faces = new jlface::Faces(jlface::build_all(*m, s->art ? &s->art->font : nullptr));
+                for (const jlface::Face* f : { &s->faces->off, &s->faces->on, &s->faces->gold }) for (const std::string& l : f->log) log.push_back("face: " + l);
+                log.push_back("Style A: frame " + std::string(m->frame_ok() ? "yes" : "no") + "; " + s->faces->summary());
+            }
         } catch (...) { log.push_back("art not read (error)"); }
         for (const std::string& l : log) std::printf("[trainmenu] art: %s\n", l.c_str());
         const bool ok = s && s->usable();
@@ -143,7 +152,10 @@ extern "C" const uint8_t* jsp_train_menu_pic(int kind, const char* text_utf8)
     for (const auto& m : made) if (m.first == key) return m.second.data();
     static const int st[4] = { jptskin::LIGHT, jptskin::DARK, jptskin::TITLE, jptskin::MARK };
     const jptskin::StyleSpec sp = jptskin::style_spec(st[kind]);
-    made.emplace_back(key, jptskin::dxt5_encode(jptskin::styled_rgba(s->art->font, text_utf8, st[kind]), sp.W, sp.H));
+    /* STYLE A: the game's own cut-out faces when they were read, else SpFt styled like them */
+    std::vector<uint8_t> px = s->faces ? jptskin::face_rgba(*s->faces, text_utf8, st[kind]) : std::vector<uint8_t>();
+    if (px.empty()) px = jptskin::styled_rgba(s->art->font, text_utf8, st[kind]);
+    made.emplace_back(key, jptskin::dxt5_encode(px, sp.W, sp.H));
     std::printf("[trainmenu] menu picture %d \"%s\" drawn in the game's font\n", kind, text_utf8); std::fflush(stdout);
     return made.back().second.data();
 }
@@ -289,7 +301,8 @@ jptskin::Resume g_resume;              /* FIX (g4): a re-show after a long blink
  * the overlay layer in the 1280 x 720 layout space (stretched to the output). A paint is about 20-30 ms on the desk (train_skin_test); a
  * re-blit of the cached pictures is a copy. ---- */
 struct Cached { std::string key; jptskin::Pic pic; };
-Cached g_pl, g_pr, g_pg;
+Cached g_pl, g_pr, g_pg, g_ph;
+std::vector<jptskin::Pic> g_back; std::string g_back_key;   /* STYLE A: the back pictures */
 
 jptskin::View make_view(const jptskin::Set& S)
 {
@@ -305,7 +318,8 @@ jptskin::View make_view(const jptskin::Set& S)
     if (n) {
         if (g_row >= n) g_row = n - 1;
         if (g_row < g_scroll) g_scroll = g_row;
-        if (g_row >= g_scroll + jptskin::kRightRows) g_scroll = g_row - jptskin::kRightRows + 1;
+        const int rr = jptskin::right_rows(S);
+        if (g_row >= g_scroll + rr) g_scroll = g_row - rr + 1;
     }
     v.sel = g_row; v.scroll = g_scroll;
     const int stars = train_opt_value(0, -1);
@@ -327,6 +341,12 @@ jptskin::View make_view(const jptskin::Set& S)
         }
         v.rows.push_back(r);
     }
+    /* STYLE A: purple strips and a gold "Ghost" title on the Ghost screens; the help bar shows the category's line on the left */
+    bool ghost_cat = false; for (const Opt& o : cat.opts) ghost_cat = ghost_cat || o.kind == K_GHOST;
+    const bool gm = jsp_ghost_menu_match && jsp_ghost_menu_match();
+    v.comic = (ghost_cat || gm) ? 5 : 0;
+    v.gold = gm ? "Ghost Match" : ghost_cat ? "Ghost" : "";
+    if (g_focus == 0) v.help = cat.about;
     if (g_focus == 1 && n) {
         const Opt& so = cat.opts[(size_t)g_row];
         v.help = so.help;
@@ -347,12 +367,21 @@ void draw()
     if (!layer_free()) { g_drawn_at = GetTickCount64(); return; }   /* another user has the layer: not drawn now, tried again with the next re-blit */
     const jptskin::View v = make_view(*S);
     /* paint what changed before begin(): the overlay's edit lock stays short */
-    { const std::string k = v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_left(*S, v); g_pl.key = k; } }
-    { const std::string k = v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_right(*S, v); g_pr.key = k; } }
+    const bool a = S->style_a();
+    if (a) {   /* STYLE A: the back (strips, slab, title), the list, the panel, the help bar, the guide strip */
+        { const std::string k = v.key_back(); if (k != g_back_key || g_back.empty()) { g_back = jptskin::paint_back_a(*S, v); g_back_key = k; } }
+        { const std::string k = "A" + v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_list_a(*S, v); g_pl.key = k; } }
+        { const std::string k = "A" + v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_panel_a(*S, v); g_pr.key = k; } }
+        { const std::string k = v.help; if (k != g_ph.key || g_ph.pic.px.empty()) { g_ph.pic = jptskin::paint_help_a(*S, v.help); g_ph.key = k; } }
+    } else {
+        { const std::string k = v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_left(*S, v); g_pl.key = k; } }
+        { const std::string k = v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_right(*S, v); g_pr.key = k; } }
+    }
     { const std::string k = v.key_guide(); if (k != g_pg.key) { g_pg.pic = jptskin::paint_guide(*S, v); g_pg.key = k; } }
     if (!jsp_overlay_begin(1280, 720)) return;
-    for (const Cached* c : { &g_pl, &g_pr, &g_pg })
-        if (!c->pic.px.empty()) jsp_overlay_blit_rgba(c->pic.x, c->pic.y, c->pic.w, c->pic.h, c->pic.px.data(), c->pic.w * 4);
+    auto blit = [](const jptskin::Pic& p) { if (!p.px.empty()) jsp_overlay_blit_rgba(p.x, p.y, p.w, p.h, p.px.data(), p.w * 4); };
+    if (a) { for (const jptskin::Pic& p : g_back) blit(p); blit(g_ph.pic); }
+    for (const Cached* c : { &g_pl, &g_pr, &g_pg }) blit(c->pic);
     jsp_overlay_end();
     g_drawn_at = GetTickCount64();
 }
