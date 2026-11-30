@@ -561,8 +561,13 @@ void push(Item&& it)
 }  // namespace
 
 // 1 = online recording is switched on (both keys, and the recorder installed), for jsp_net_game.cpp's session flag. Read once.
+// Lead ruling 2026-11-29: NOT in test16 (the sync proof has no full-match pair B yet). Compiled out unless the build defines
+// JSP_GHOST_NET_REC=1 (test17 after the proof): until then the settings cannot switch it on and no session hook is ever called.
 extern "C" int jsp_ghost_net_on(void)
 {
+#if !defined(JSP_GHOST_NET_REC) || !JSP_GHOST_NET_REC
+    return 0;
+#endif
     static const int v = [] {
         char a[8] = {}, b[8] = {};
         const bool rec = jgr::key_on(jsp_setting_get(jgr::kKey, a, sizeof a) ? a : nullptr);
