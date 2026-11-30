@@ -689,6 +689,41 @@ struct BoxNudge {
     }
 };
 
+// SGM (test17 blocker, walkthrough 11-30): the game's Yes is SEEN, not guessed. Cross pressed (its rising edge, on Player 1's pad read the
+// game gets) while the Restart box is the pause's top layer with its cursor on Yes is the Yes: the request commits right then, before the
+// game runs its restart, so the restarted fight already has the ghost armed and the standard rules. Committed 400 ms after the pause went
+// (the old guess), the commit came after the game's restart, and the reload watch, started late, saw no reload and undid the ghost match
+// after 15 s (4 of 4 runs; the one success, pre1, had committed early, before the Cross). The pause-gone guess stays as a fallback.
+inline constexpr int kBoxYes = 1, kBoxNo = 2;   // the Yes / No box's rows (row 0 is its title; it opens on No)
+struct YesEdge {
+    bool held = true;   // a Cross already down when the watch starts is not a press (the press that asked the request)
+    void reset() { held = true; }
+    // box_up: the Yes / No box is the top layer (pause depth 1); row: its cursor; buttons: the pad word the game is given
+    bool poll(bool box_up, int row, uint16_t buttons)
+    {
+        const bool c = (buttons & 0x4000u) != 0, edge = c && !held;
+        held = c;
+        return edge && box_up && row == kBoxYes;
+    }
+};
+
+// SGM: the game's Restart in Training does not reload the fight: it puts the fighters back on their spawn points (and full health) in
+// place, inside the pause's last frames (jsp_game.cpp's Turn-based note). So the proof of a Restart is the fighters, not the HUD: taken at
+// the seen Yes (the pause holds them still) and again on the first running tick after the pause, a fighter put kResetMove or more away,
+// or one whose health went back up to its maximum from below, is the Restart.
+struct FighterSnap { int n = 0; int32_t hp[4] = {}, mx[4] = {}; float x[4] = {}, z[4] = {}; };
+inline constexpr float kResetMove = 0.5f;
+inline bool fight_reset(const FighterSnap& a, const FighterSnap& b)
+{
+    if (a.n <= 0 || a.n != b.n) return false;
+    for (int i = 0; i < a.n && i < 4; i++) {
+        if (a.mx[i] > 0 && a.hp[i] < a.mx[i] && b.hp[i] >= b.mx[i]) return true;
+        const float dx = b.x[i] - a.x[i], dz = b.z[i] - a.z[i];
+        if (dx * dx + dz * dz >= kResetMove * kResetMove) return true;
+    }
+    return false;
+}
+
 // A Restart request's guessed Yes is confirmed by the fight's reload. FIX (walkthrough 11-30, "no fight reload 8 s after Yes" on a good
 // Start Ghost Match): the reload's HUD blink can come before the guess is committed (the pause must stay away 400 ms first) or fall inside
 // a load that stops the ticks, and an 8 s wall-clock window then undid a match that had started. The watch starts when the pause goes;
@@ -703,7 +738,9 @@ struct RestartWatch {
     void see(unsigned long long now, bool fight, bool paused)   // every tick while on
     {
         if (!on) return;
-        if (!fight || now - last >= kStallMs) reloaded = true;
+        // SGM: the watch can start at the seen Yes, with the pause still up, and the HUD is not drawn under a pause: a paused tick's
+        // "no HUD" is not the reload (a stall still is)
+        if ((!fight && !paused) || now - last >= kStallMs) reloaded = true;
         else if (!paused) steady++;
         last = now;
     }

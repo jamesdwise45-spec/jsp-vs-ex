@@ -298,6 +298,31 @@ int main(int argc, char** argv)
             for (int i = 0; i < 600; i++) { t += 34; p.see(t, true, false); }
             CHECK(p.undo_due(t));
             p.stop(); CHECK(!p.on && !p.undo_due(t));
+            RestartWatch q;   // SGM: started at the seen Yes, under the pause: the HUD is not drawn there, that is no reload; a stall still is
+            q.begin(0); q.see(16, false, true); q.see(33, false, true); CHECK(!q.reloaded);
+            q.see(50, true, false); CHECK(!q.reloaded); q.see(66, false, false); CHECK(q.reloaded);
+            RestartWatch r; r.begin(0); r.see(16, false, true); r.see(1100, false, true); CHECK(r.reloaded);
+        }
+        {   // SGM (test17 blocker): Cross on the box's Yes is seen on its rising edge, never a held Cross, never on No, never off the box
+            YesEdge e;
+            CHECK(!e.poll(false, 0, 0x4000));                       // the Cross that asked the request, still down: not a press
+            CHECK(!e.poll(true, kBoxNo, 0x4000) && !e.poll(true, kBoxYes, 0x4000));   // held through the box and the nudge: still not
+            CHECK(!e.poll(true, kBoxYes, 0)); CHECK(e.poll(true, kBoxYes, 0x4000));    // released, pressed on Yes: the Yes
+            CHECK(!e.poll(true, kBoxYes, 0x4000));                  // held: once
+            YesEdge f; f.poll(true, kBoxNo, 0); CHECK(!f.poll(true, kBoxNo, 0x4000));  // Cross on No: no Yes
+            YesEdge g; g.poll(false, 0, 0); CHECK(!g.poll(false, kBoxYes, 0x4000));   // no box (the pause list): no Yes
+            YesEdge h; h.poll(true, kBoxYes, 0); CHECK(h.poll(true, kBoxYes, 0x4010));  // Cross with Up (the nudge's last word): still the Yes
+            h.reset(); CHECK(!h.poll(true, kBoxYes, 0x4000));       // after a reset a Cross already down is not a press
+        }
+        {   // SGM: the Restart's proof is the fighters (it resets them in place): put away from where they stood, or health back to full
+            FighterSnap a; a.n = 2; a.hp[0] = 4000; a.mx[0] = 400000; a.hp[1] = 4000; a.mx[1] = 400000; a.x[0] = 3.0f; a.z[0] = 1.0f; a.x[1] = 5.0f;
+            FighterSnap b = a; CHECK(!fight_reset(a, b));                       // nothing moved, nothing refilled: no Restart
+            b.x[0] = 3.1f; CHECK(!fight_reset(a, b));                           // a step on the first running tick: not one
+            b = a; b.hp[1] = 400000; CHECK(fight_reset(a, b));                  // health back to full
+            b = a; b.x[0] = -4.0f; b.z[0] = 0.0f; CHECK(fight_reset(a, b));     // put back on the spawn point
+            FighterSnap full = a; full.hp[0] = full.mx[0]; full.hp[1] = full.mx[1];
+            CHECK(!fight_reset(full, full));                                    // already full and still: nothing to tell
+            FighterSnap none; CHECK(!fight_reset(none, b) && !fight_reset(a, none));   // fighters not found: no proof either way
         }
         CHECK(fight_label("synth test", 2) == std::string("Fight synth test (") + level_name(2) + ")");
         CHECK(fight_label("a very long alias name", 1).find("a very long ") != std::string::npos && fight_label("a very long alias name", 1).find("alias") == std::string::npos);
