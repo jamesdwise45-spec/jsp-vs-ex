@@ -708,7 +708,7 @@ inline Model::Setup Model::setup() const
     if (setup_ == 1) {
         const std::vector<std::string> n = names();
         s.body = "Your ghost is called " + n[size_t(name_i_) % n.size()] + (ch ? std::string(", with ") + ch + "'s icon." : std::string("."));
-        s.body2 = n.size() > 1 ? "Square: another name. Any name and icon: next version." : "Any name and icon come in the next version.";
+        s.body2 = n.size() > 1 ? "Square: another name for your ghost." : "Your ghost shows this name and icon on its card.";
         s.take = "Use this"; s.change = n.size() > 1 ? "Another name" : "";
     } else if (setup_ == 2) {
         if (h_->recording_on()) { s.body = "Record my fights is on: your offline fights keep teaching your ghost."; s.body2 = "Saved on this PC only, never uploaded."; s.take = "Next"; }
