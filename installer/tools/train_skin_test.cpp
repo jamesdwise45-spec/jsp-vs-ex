@@ -6,6 +6,7 @@
 // Desk use (NOT in CI; needs the player's own disc folder; writes only the previews asked for, to a PRIVATE folder - never commit them):
 //   train_skin_test --data <disc>/PS3_GAME/USRDIR/data/PS3 --preview DIR [--bg fight.ppm]
 #include "../port/jsp/jsp_train_skin.h"
+#include "../port/jsp/jsp_ghost_gt.h"   // the GT1 explainer text (desk preview)
 
 #include <chrono>
 #include <cstdio>
@@ -301,6 +302,55 @@ static void test_resume()
     r.lost(1000, false, 0, 3000); CHECK(r.show(1100) == 0);   // the left window was in use: stays left
 }
 
+// STYLE A (lane menu-a): the gate (frame pieces + faces + the old pieces), every picture inside the screen, and the fallback: with no
+// cut-out face (disc art failed) every list row still shows its words in SpFt (the art review found blank rows otherwise)
+static void test_style_a()
+{
+    jpart::Art a = art();
+    jptskin::Set S; S.art = &a;
+    S.extra.star_on = solid(20, 24, 255, 220, 0, 255); S.extra.star_row = star_row(); S.extra.slot = jptskin::slot_centres(S.extra.star_row);
+    const Image ar = solid(12, 20, 255, 255, 0, 255); jptskin::extra_from(S.extra, S.extra.star_on, S.extra.star_row, ar);
+    CHECK(S.usable() && !S.style_a());
+    jpart::MenuA m;
+    m.comic_up[0] = solid(64, 64, 200, 0, 0, 255); m.comic_dn[0] = solid(64, 63, 200, 0, 0, 255); m.title_bar = solid(64, 92, 30, 30, 30, 230);
+    m.sweep = solid(64, 42, 250, 200, 0, 255); m.help_pl = solid(64, 112, 20, 20, 20, 240); m.gold_line = solid(64, 16, 255, 200, 0, 255);
+    S.menu = &m; CHECK(!S.style_a());   // no faces object: the old look
+    const jlface::Faces none; S.faces = &none; CHECK(S.style_a());
+    jptskin::View v = view(S, 0, 0, 0); v.help = "A help line"; v.comic = 5; v.gold = "Ghost";
+    CHECK(jptskin::right_rows(S) == jptskin::kARows);
+    const std::vector<jptskin::Pic> back = jptskin::paint_back_a(S, v);
+    const jptskin::Pic l = jptskin::paint_list_a(S, v), r = jptskin::paint_panel_a(S, v), h = jptskin::paint_help_a(S, v.help);
+    for (const auto& p : back) CHECK(inside(p));
+    CHECK(inside(l) && inside(r) && inside(h));
+    for (int i = 0; i < int(v.cats.size()); i++) {   // each row: SpFt words where the face would be (white, or black on the sweep)
+        const int y = int(jptskin::a_row_y(v, i)) - l.y, x0 = jptskin::kAListX + i * jptskin::kAStep + 18;
+        int ink = 0;
+        for (int yy = y + 33 - 16; yy < y + 33; yy++) for (int xx = x0; xx < x0 + 60; xx++) {
+            const uint8_t* p = &l.px[(size_t(yy) * l.w + xx) * 4];
+            ink += i == v.cat ? (p[3] > 200 && p[0] < 60) : (p[3] > 100 && p[0] > 200 && p[1] > 200 && p[2] > 200);
+        }
+        CHECK(ink > 30);
+    }
+    // the missing comic colour falls back to the red one; the help bar spans the screen
+    CHECK(back.size() == 2 && back[0].w == 1280 && h.w == 1280 && h.y + h.h <= 720);
+}
+
+// the pause panel's hide test: inside = 1; the dark strip (x 445-835, y 485-500 at 720p, its quad wider than the panel) = 2 with the wide
+// rule only; a tall or full-screen draw and anything centred outside stay drawn
+static void test_hide()
+{
+    auto ndc = [](float x0, float y0, float x1, float y1) { return std::vector<float>{ x0 / 640.0f - 1, 1 - y1 / 360.0f, x1 / 640.0f - 1, 1 - y0 / 360.0f }; };
+    CHECK(jptskin::pause_hide(ndc(450, 200, 830, 520).data(), true) == 1);
+    const std::vector<float> strip = ndc(300, 485, 980, 500);   // the strip's quad, wider than the panel's place
+    CHECK(jptskin::pause_hide(strip.data(), false) == 0 && jptskin::pause_hide(strip.data(), true) == 2);
+    CHECK(jptskin::pause_hide(ndc(0, 0, 1280, 720).data(), true) == 0);       // the full-screen copy
+    { const float l[4] = { 0.000f, -0.531f, 0.306f, -0.353f }, r[4] = { -0.306f, -0.531f, 0.000f, -0.353f };   // the strip as the in-game log saw it
+      CHECK(jptskin::pause_hide(l, true) == 2 && jptskin::pause_hide(r, true) == 2 && jptskin::pause_hide(l, false) == 0); }
+    CHECK(jptskin::pause_hide(ndc(300, 200, 980, 500).data(), true) == 0);    // tall
+    CHECK(jptskin::pause_hide(ndc(20, 600, 300, 640).data(), true) == 0);     // the player block, bottom left
+    CHECK(jptskin::share_pct("Dash in 46%") == 46 && jptskin::share_pct("100%") == 100 && jptskin::share_pct("Off") == -1 && jptskin::share_pct("%") == -1);
+}
+
 // ---- desk previews (private) ------------------------------------------------------------------------------------------------------------
 static void ppm(const std::string& p, const std::vector<const jptskin::Pic*>& pics, const std::vector<uint8_t>& bg, int bw, int bh)
 {
@@ -350,6 +400,58 @@ static int desk(const char* data, const char* dir, const char* bgp)
         std::printf("%s: %.1f ms\n", pg.name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());
         ppm(d0 + pg.name + ".ppm", { &l, &r, &g }, bg, bw, bh);
     }
+    {   // STYLE A (lane menu-a): the same pages, plus the Ghost screens, in the Battle Modes look
+        const jpart::MenuA ma = jpart::load_menu_a(io, log);
+        const jlface::Faces fa = jlface::build_all(ma, &a.font);
+        S.menu = &ma; S.faces = &fa;
+        std::printf("Style A: %d; %s\n", int(S.style_a()), fa.summary().c_str());
+        struct PA { const char* name; int cat, focus, sel; bool ghost; bool match; };
+        const PA pa[] = { { "a0_cpu_left", 0, 0, 0, false, false }, { "a1_cpu_right", 0, 1, 0, false, false }, { "a2_reset", 2, 1, 1, false, false },
+                          { "a3_camera", 3, 1, 2, false, false }, { "a4_skilltable", 4, 0, 0, false, false },
+                          { "a5_ghost_left", 1, 0, 0, true, false }, { "a6_ghost_right", 1, 1, 0, true, false }, { "a7_ghost_match", 0, 1, 1, true, true }, { "a8_ghost_think", 0, 1, 2, true, true } };
+        for (const PA& p : pa) {
+            jptskin::View v;
+            if (p.ghost) {
+                jptskin::Flags f; f.groupcam = true; f.ghost_rows = 4; f.ghost_labels = { "Ghost", "Level", "Start Ghost Match", "Record my fights" };
+                f.ghost_help = { "From 5 matches (a house ghost). Plays 1 on 1, real KOs, timer on.", "Easy, Normal, Hard or Full.", "Restarts this fight as a standard match.", "Off any time." };
+                if (p.match) { f.ghost_match = true; f.ghost_cat = { 0, 0, 1, 2 }; f.ghost_cat_names = { "Ghost", "What would they do?", "This Match" }; }
+                const std::vector<jptskin::Cat> m = jptskin::build_model(f, &S);
+                v.cat = p.cat; v.focus = p.focus; v.sel = p.sel;
+                for (const jptskin::Cat& c : m) { v.cats.push_back(c.name); v.cat_game.push_back(c.game_row ? 1 : 0); }
+                const jptskin::Cat& c = m[size_t(p.cat)];
+                v.rtitle = c.name;
+                const char* vals[4] = { "house", "Normal", "", "Off" };
+                for (size_t i = 0; i < c.opts.size(); i++) { jptskin::Row r; r.label = c.opts[i].label; r.value = vals[std::min<size_t>(i, 3)]; if (i == 2) r.kind = jptskin::K_ACTION; v.rows.push_back(r); }
+                if (p.focus == 1 && !c.opts.empty()) v.help = c.opts[size_t(std::min<int>(p.sel, int(c.opts.size()) - 1))].help;
+                v.comic = 5; v.gold = p.match ? "Ghost Match" : "Ghost";
+                if (!p.match && p.focus == 1) {   // GT1: the first pause: "Fight <alias>" first, the style tags, the explainer card
+                    v.rows[0].label = "Fight house (Normal)"; v.rows[0].kind = jptskin::K_ACTION; v.rows[0].value = ""; v.sel = 0;
+                    v.tags = "Rushdown, Guards a lot";
+                    v.help = jgt::kExplain[0] + std::string("\n") + jgt::kExplain[1] + "\n" + jgt::kExplain[2];
+                }
+                if (p.match && p.sel == 2) {   // "What would they do?": three shares and how sure
+                    v.cat = 1; v.rtitle = "What would they do?"; v.rows.clear();
+                    const char* const t[4][2] = { { "Most likely", "Dash in 46%" }, { "Next", "Guard 31%" }, { "Then", "Jump 12%" }, { "Sure", "High (214)" } };
+                    for (auto& q : t) { jptskin::Row r; r.label = q[0]; r.value = q[1]; r.noarrows = true; v.rows.push_back(r); }
+                    v.sel = 0; v.help = "Mid range. You are attacking. It leads on health.";
+                }
+            } else {
+                v = view(S, p.cat, p.focus, p.sel);
+                if (p.cat == 0 && p.focus == 1) { v.rows[1].value = "Fights"; v.rows[1].locked = true; }
+                if (p.focus == 0) v.help = v.about;
+            }
+            v.guide = p.focus == 1 ? std::vector<jpskin::Guide>{ { jpart::PG_LEFT, jpart::PG_RIGHT, S.word("BUT_045", "Switch") }, { jpart::PG_CIRCLE, -1, S.word("BUT_013", "Back") } }
+                                   : std::vector<jpskin::Guide>{ { jpart::PG_CROSS, -1, S.word("BUT_000", "Confirm") }, { jpart::PG_CIRCLE, -1, "Close menu" } };
+            const auto t1 = std::chrono::steady_clock::now();
+            const std::vector<jptskin::Pic> back = jptskin::paint_back_a(S, v);
+            const jptskin::Pic l = jptskin::paint_list_a(S, v), r = jptskin::paint_panel_a(S, v), h = jptskin::paint_help_a(S, v.help), g = jptskin::paint_guide(S, v);
+            std::printf("%s: %.1f ms\n", p.name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());
+            std::vector<const jptskin::Pic*> ps; for (const auto& b : back) ps.push_back(&b);
+            ps.push_back(&h); ps.push_back(&l); ps.push_back(&r); ps.push_back(&g);
+            ppm(d0 + p.name + ".ppm", ps, bg, bw, bh);
+        }
+        S.menu = nullptr; S.faces = nullptr;
+    }
     // the row label: light and dark, plus their DXT5 round trip, on the page-1 menu's dark backdrop
     for (int dark = 0; dark < 2; dark++) {
         const std::vector<uint8_t> px = jptskin::label_rgba(a.font, "Training Mode", dark != 0);
@@ -382,7 +484,7 @@ int main(int argc, char** argv)
         else if (!std::strcmp(argv[i], "--bg")) bg = argv[i + 1];
     }
     if (data) return desk(data, dir, bg);
-    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume();
+    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume(); test_style_a(); test_hide();
     std::printf(fails ? "train_skin_test: %d FAILED\n" : "train_skin_test: all passed\n", fails);
     return fails ? 1 : 0;
 }

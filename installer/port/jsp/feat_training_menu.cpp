@@ -26,6 +26,8 @@
  * The addresses and the pause menu's layout are the US disc's (the build the port is lifted from).
  */
 #include <atomic>
+#include <condition_variable>
+#include <memory>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -40,6 +42,7 @@
 // leaves null: the feature is simply absent; its lift hooks are in the US lift only (firstrun.py, lift_game_hooks.json).
 #if JSP_US_CODE
 #include "jsp_train_skin.h"   // before windows.h (std::min / std::max)
+#include "jsp_ghost_gt.h"     // GT1: jgt::Panel (the ghost screens' data) and the explainer text
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -89,7 +92,10 @@ extern "C" __attribute__((weak)) int jsp_ghost_menu_kind(int row);      // 0 val
 extern "C" __attribute__((weak)) int jsp_ghost_menu_go(void);
 extern "C" __attribute__((weak)) void jsp_ghost_menu_closed(void);
 extern "C" __attribute__((weak)) void jsp_ghost_menu_opened(int game_row);   // the windows came up: the game's pause list is back on this row
+/* GT1 (feat_ghost_training.cpp): everything the ghost screens show; the "Fight <alias> (Level)" label is set when a ghost can be fought */
+extern "C++" __attribute__((weak)) bool jsp_ghost_gt_panel2(jgt::Panel* p);
 
+static int envi_a(const char* k, int d) { const char* e = std::getenv(k); return e && *e ? std::atoi(e) : d; }
 /* ---- the game's art: read once, kept for the process ---- */
 static std::atomic<const jptskin::Set*> g_tm_set{ nullptr };
 static std::atomic<int> g_tm_art{ 0 };   /* 0 not started, 1 reading, 2 every piece there, 3 not usable (the game's own pause menu is kept) */
@@ -115,6 +121,16 @@ extern "C" void jsp_train_art_start(void)
             else s->art = new jpart::Art(jpart::load_art(io, log));
             s->extra = jptskin::load_extra(io, log);
             jptskin::load_words(io, s->words, log);
+            /* STYLE A (lane menu-a): the Main Menu's screen parts and the two cut-out faces; optional (the two-window look stays without them) */
+            if (envi_a("TRAIN_MENU_STYLE", 1) == 1) {
+                jpart::MenuA* m = new jpart::MenuA(jpart::load_menu_a(io, log));
+                s->menu = m;
+                s->faces = new jlface::Faces(jlface::build_all(*m, s->art ? &s->art->font : nullptr));
+                /* the faces hold their own letters: the source label pictures (about 6 MB) are not needed any more */
+                std::vector<jpart::LabelSrc>().swap(m->chrome_off); std::vector<jpart::LabelSrc>().swap(m->chrome_on); std::vector<jpart::LabelSrc>().swap(m->gold);
+                for (const jlface::Face* f : { &s->faces->off, &s->faces->on, &s->faces->gold }) for (const std::string& l : f->log) log.push_back("face: " + l);
+                log.push_back("Style A: frame " + std::string(m->frame_ok() ? "yes" : "no") + "; " + s->faces->summary());
+            }
         } catch (...) { log.push_back("art not read (error)"); }
         for (const std::string& l : log) std::printf("[trainmenu] art: %s\n", l.c_str());
         const bool ok = s && s->usable();
@@ -143,7 +159,10 @@ extern "C" const uint8_t* jsp_train_menu_pic(int kind, const char* text_utf8)
     for (const auto& m : made) if (m.first == key) return m.second.data();
     static const int st[4] = { jptskin::LIGHT, jptskin::DARK, jptskin::TITLE, jptskin::MARK };
     const jptskin::StyleSpec sp = jptskin::style_spec(st[kind]);
-    made.emplace_back(key, jptskin::dxt5_encode(jptskin::styled_rgba(s->art->font, text_utf8, st[kind]), sp.W, sp.H));
+    /* STYLE A: the game's own cut-out faces when they were read, else SpFt styled like them */
+    std::vector<uint8_t> px = s->faces ? jptskin::face_rgba(*s->faces, text_utf8, st[kind]) : std::vector<uint8_t>();
+    if (px.empty()) px = jptskin::styled_rgba(s->art->font, text_utf8, st[kind]);
+    made.emplace_back(key, jptskin::dxt5_encode(px, sp.W, sp.H));
     std::printf("[trainmenu] menu picture %d \"%s\" drawn in the game's font\n", kind, text_utf8); std::fflush(stdout);
     return made.back().second.data();
 }
@@ -289,7 +308,8 @@ jptskin::Resume g_resume;              /* FIX (g4): a re-show after a long blink
  * the overlay layer in the 1280 x 720 layout space (stretched to the output). A paint is about 20-30 ms on the desk (train_skin_test); a
  * re-blit of the cached pictures is a copy. ---- */
 struct Cached { std::string key; jptskin::Pic pic; };
-Cached g_pl, g_pr, g_pg;
+Cached g_pl, g_pr, g_pg, g_ph;
+std::vector<jptskin::Pic> g_back; std::string g_back_key;   /* STYLE A: the back pictures */
 
 jptskin::View make_view(const jptskin::Set& S)
 {
@@ -305,7 +325,8 @@ jptskin::View make_view(const jptskin::Set& S)
     if (n) {
         if (g_row >= n) g_row = n - 1;
         if (g_row < g_scroll) g_scroll = g_row;
-        if (g_row >= g_scroll + jptskin::kRightRows) g_scroll = g_row - jptskin::kRightRows + 1;
+        const int rr = jptskin::right_rows(S);
+        if (g_row >= g_scroll + rr) g_scroll = g_row - rr + 1;
     }
     v.sel = g_row; v.scroll = g_scroll;
     const int stars = train_opt_value(0, -1);
@@ -327,10 +348,23 @@ jptskin::View make_view(const jptskin::Set& S)
         }
         v.rows.push_back(r);
     }
+    /* STYLE A: purple strips and a gold "Ghost" title on the Ghost screens; the help bar shows the category's line on the left */
+    bool ghost_cat = false; for (const Opt& o : cat.opts) ghost_cat = ghost_cat || o.kind == K_GHOST;
+    const bool gm = jsp_ghost_menu_match && jsp_ghost_menu_match();
+    v.comic = (ghost_cat || gm) ? 5 : 0;
+    v.gold = gm ? "Ghost Match" : ghost_cat ? "Ghost" : "";
+    /* GT1 (jsp_ghost_gt_panel2): the ghost's style tags right of the Ghost panel's header; the one-card explainer (first time, on the
+     * "Fight <alias>" row, where GT0 shows it) as three lines in the help bar */
+    jgt::Panel gp; bool have_gp = false;
+    if (ghost_cat && jsp_ghost_gt_panel2) { jsp_ghost_gt_panel2(&gp); have_gp = true; }
+    if (have_gp && !gp.tags.empty()) v.tags = jgt::tags_text(gp.tags);
+    const bool card = have_gp && gp.explainer_due && !gm && g_focus == 1 && g_row == 0 && n && cat.opts[0].kind == K_GHOST;
+    if (g_focus == 0) v.help = cat.about;
     if (g_focus == 1 && n) {
         const Opt& so = cat.opts[(size_t)g_row];
         v.help = so.help;
         if (so.kind == K_GHOST && jsp_ghost_menu_help) { const char* h = jsp_ghost_menu_help(so.id - V_GHOST0); if (h) v.help = h; }   /* GT0: live */
+        if (card && S.style_a()) v.help = std::string(jgt::kExplain[0]) + "\n" + jgt::kExplain[1] + "\n" + jgt::kExplain[2];   /* the card (it is marked seen by GT0) */
     }
     /* the game's guide strip: its glyphs and its words (Confirm, Back, Switch, Close menu) */
     const std::string confirm = S.word("BUT_000", "Confirm"), back = S.word("BUT_013", "Back"), sw = S.word("BUT_045", "Switch"), close = S.word("PAU_000", "Close menu");
@@ -340,28 +374,97 @@ jptskin::View make_view(const jptskin::Set& S)
     return v;
 }
 
+/* GT1 (the owner's "3 presses or fewer" first flow, asked by gt0): the first pause of the session in a Training fight opens on the Ghost
+ * category with its first row ("Fight <alias> (Level)") selected, when a ghost can be fought: Start, Cross, Cross on the game's Restart box.
+ * Every later pause opens as before. TRAIN_MENU_GHOST_FIRST=0 turns it off. */
+void first_open_ghost()
+{
+    static bool done = false;
+    if (done || !jsp_tr_active()) return;
+    done = true;
+    if (envi("TRAIN_MENU_GHOST_FIRST", 1) == 0 || !jsp_ghost_gt_panel2 || (jsp_ghost_menu_match && jsp_ghost_menu_match())) return;
+    jgt::Panel p; jsp_ghost_gt_panel2(&p);
+    if (p.fight_label.empty()) return;   /* no ghost that can be fought */
+    const std::vector<Cat>& cs = cats();
+    for (size_t i = 0; i < cs.size(); i++) {
+        if (cs[i].opts.empty() || cs[i].opts[0].kind != K_GHOST) continue;
+        g_cat = (int)i; g_focus = 1; g_row = 0; g_scroll = 0;
+        std::printf("[trainmenu] first pause: opens on the ghost row \"%s\"\n", p.fight_label.c_str()); std::fflush(stdout);
+        return;
+    }
+}
+
+/* FIX (review M2, in-game run "after" 2026-11-29: 16-47 ms per view change on the pad-read thread on a busy PC): the pictures are painted
+ * on a worker thread. draw() builds the view (game hooks: pad thread), hands it over and blits the newest finished pictures; the pad
+ * read never waits for a paint. The worker keeps the per-picture caches (g_pl ... above). */
+struct Ready { std::vector<jptskin::Pic> back; jptskin::Pic l, r, h, g; bool a = false; };
+std::mutex g_pmu; std::condition_variable g_pcv;
+std::shared_ptr<const jptskin::View> g_pending;              /* the newest view to paint (older ones are skipped) */
+std::shared_ptr<const Ready> g_ready;                        /* the newest painted pictures */
+unsigned long long g_ready_gen = 0, g_blit_gen = 0, g_clear_gen = 0;
+bool g_worker = false;
+void paint_worker()
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        std::shared_ptr<const jptskin::View> pv; unsigned long long cg;
+        { std::unique_lock<std::mutex> lk(g_pmu); g_pcv.wait(lk, [] { return g_pending != nullptr; }); pv = g_pending; g_pending = nullptr; cg = g_clear_gen; }
+        const jptskin::Set* S = tm_set();
+        if (!S) continue;
+        const jptskin::View& v = *pv;
+        const bool a = S->style_a();
+        LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+        if (a) {   /* STYLE A: the back (strips, slab, title), the list, the panel, the help bar, the guide strip */
+            { const std::string k = v.key_back(); if (k != g_back_key || g_back.empty()) { g_back = jptskin::paint_back_a(*S, v); g_back_key = k; } }
+            { const std::string k = "A" + v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_list_a(*S, v); g_pl.key = k; } }
+            { const std::string k = "A" + v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_panel_a(*S, v); g_pr.key = k; } }
+            { const std::string k = v.help; if (k != g_ph.key || g_ph.pic.px.empty()) { g_ph.pic = jptskin::paint_help_a(*S, v.help); g_ph.key = k; } }
+        } else {
+            { const std::string k = v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_left(*S, v); g_pl.key = k; } }
+            { const std::string k = v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_right(*S, v); g_pr.key = k; } }
+        }
+        { const std::string k = v.key_guide(); if (k != g_pg.key) { g_pg.pic = jptskin::paint_guide(*S, v); g_pg.key = k; } }
+        auto r = std::make_shared<Ready>();
+        r->a = a; r->l = g_pl.pic; r->r = g_pr.pic; r->g = g_pg.pic;
+        if (a) { r->back = g_back; r->h = g_ph.pic; }
+        QueryPerformanceCounter(&t1);
+        { std::lock_guard<std::mutex> lk(g_pmu); if (cg == g_clear_gen) { g_ready = r; g_ready_gen++; } }   /* not for windows that went meanwhile */
+        if (logon()) { std::printf("[trainmenu] painted in %.1f ms (worker)\n", double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart)); std::fflush(stdout); }
+    }
+}
+/* the newest finished pictures on the overlay layer (pad thread) */
+void blit_ready()
+{
+    std::shared_ptr<const Ready> r; unsigned long long gen;
+    { std::lock_guard<std::mutex> lk(g_pmu); r = g_ready; gen = g_ready_gen; }
+    if (!r || !layer_free()) return;
+    if (!jsp_overlay_begin(1280, 720)) return;
+    auto blit = [](const jptskin::Pic& p) { if (!p.px.empty()) jsp_overlay_blit_rgba(p.x, p.y, p.w, p.h, p.px.data(), p.w * 4); };
+    if (r->a) { for (const jptskin::Pic& p : r->back) blit(p); blit(r->h); }
+    for (const jptskin::Pic* p : { &r->l, &r->r, &r->g }) blit(*p);
+    jsp_overlay_end();
+    g_blit_gen = gen; g_drawn_at = GetTickCount64();
+}
+/* windows gone: nothing painted for them is shown again (the next pause waits for its own paint) */
+void clear_ready() { std::lock_guard<std::mutex> lk(g_pmu); g_ready = nullptr; g_pending = nullptr; g_clear_gen++; }
 void draw()
 {
     const jptskin::Set* S = tm_set();
     if (!S) return;
     if (!layer_free()) { g_drawn_at = GetTickCount64(); return; }   /* another user has the layer: not drawn now, tried again with the next re-blit */
-    const jptskin::View v = make_view(*S);
-    /* paint what changed before begin(): the overlay's edit lock stays short */
-    { const std::string k = v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_left(*S, v); g_pl.key = k; } }
-    { const std::string k = v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_right(*S, v); g_pr.key = k; } }
-    { const std::string k = v.key_guide(); if (k != g_pg.key) { g_pg.pic = jptskin::paint_guide(*S, v); g_pg.key = k; } }
-    if (!jsp_overlay_begin(1280, 720)) return;
-    for (const Cached* c : { &g_pl, &g_pr, &g_pg })
-        if (!c->pic.px.empty()) jsp_overlay_blit_rgba(c->pic.x, c->pic.y, c->pic.w, c->pic.h, c->pic.px.data(), c->pic.w * 4);
-    jsp_overlay_end();
-    g_drawn_at = GetTickCount64();
+    auto v = std::make_shared<const jptskin::View>(make_view(*S));
+    { std::lock_guard<std::mutex> lk(g_pmu);
+      if (!g_worker) { g_worker = true; std::thread(paint_worker).detach(); }
+      g_pending = v; }
+    g_pcv.notify_one();
+    blit_ready();   /* what is ready now (the new view follows as soon as it is painted: train_menu_pad blits it on the next poll) */
 }
 
 void hide_windows(const char* why)
 {
     if (jsp_ghost_menu_closed) jsp_ghost_menu_closed();   /* GT0: an unanswered consent question is a no */
     if (!g_shown) return;
-    g_shown = false; if (layer_free()) jsp_overlay_close();   /* another user's drawing is not ours to close (its begin() has replaced ours already) */
+    g_shown = false; clear_ready(); if (layer_free()) jsp_overlay_close();   /* another user's drawing is not ours to close (its begin() has replaced ours already) */
     if (logon()) { std::printf("[trainmenu] windows off (%s) at %llu\n", why, GetTickCount64()); std::fflush(stdout); }
 }
 
@@ -392,7 +495,21 @@ int train_menu_on(void)
 int train_menu_hide(const float* box)
 {
     if (!g_cover) return 0;
-    return box[0] >= -0.36f && box[2] <= 0.36f && box[1] >= -0.52f && box[3] <= 0.52f ? 1 : 0;
+    /* STYLE A (menu-a): the dark strip at y ~490 (x 445-835) that showed through the glass panels: a thin draw of the game's pause screen
+     * whose quad reaches outside the box. The wide rule (TRAIN_MENU_HIDE_WIDE, default on) also hides thin draws centred in the box
+     * (jsp_train_skin.h pause_hide). TRAIN_MENU_STRIP_LOG=1 logs (at most 60 per pause) every HUD draw over the panel's place that is
+     * still drawn, so one run tells what is left. */
+    static const bool wide = envi("TRAIN_MENU_HIDE_WIDE", 1) != 0, slog = envi("TRAIN_MENU_STRIP_LOG", 0) == 1;
+    const int h = jptskin::pause_hide(box, wide);
+    if (slog) {
+        static int n = 0; static unsigned long long last = 0;
+        const unsigned long long now = GetTickCount64();
+        if (now - last > 3000) n = 0;   /* a new pause */
+        last = now;
+        if (n < 60 && (h == 2 || (!h && box[2] > -0.36f && box[0] < 0.36f && box[3] > -0.52f && box[1] < 0.52f))) {
+            n++; std::printf("[trainmenu] strip: %s box x %.3f..%.3f y %.3f..%.3f\n", h == 2 ? "hidden by the wide rule" : "drawn", box[0], box[2], box[1], box[3]); std::fflush(stdout); }
+    }
+    return h ? 1 : 0;
 }
 
 /* jsp_game.cpp game_pad_filter, before everything else of Training: 1 = the pad read is ours */
@@ -491,7 +608,9 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     if (!g_shown) { if (jsp_ghost_menu_opened) jsp_ghost_menu_opened(row);   /* GT0: the game's No to a Restart asked by a ghost row */
         { static int shown_match = -1; const int gm = jsp_ghost_menu_match ? jsp_ghost_menu_match() : 0;   /* GT0: a ghost match began or ended: */
           if (gm != shown_match) { if (shown_match >= 0) { g_cat = 0; g_row = 0; g_scroll = 0; } shown_match = gm; } }   /* its first category */
-        g_shown = true; g_cover = true; g_focus = g_resume.show(now); g_prev = 0xFFFF; draw();
+        g_shown = true; g_cover = true; g_focus = g_resume.show(now); g_prev = 0xFFFF;
+        first_open_ghost();   /* GT1: the first pause of the session in Training opens on the "Fight <alias>" row */
+        draw();
         if (!g_owner_known) { g_owner_known = true; g_owner = (g_start_ms[1] > g_start_ms[0] && now - g_start_ms[1] < 3000) ? 1 : 0; }
         if (g_owner == 1) { std::printf("[trainmenu] this pause was opened by Player 2's pad: the game's rows are answered on it\n"); std::fflush(stdout); }
         if (logon()) { std::printf("[trainmenu] windows on (pause row %d) at %llu\n", row, now); std::fflush(stdout); } }
@@ -500,7 +619,10 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     const int dir = (cur & B_UP) ? 1 : (cur & B_DOWN) ? 2 : (cur & B_LEFT) ? 3 : (cur & B_RIGHT) ? 4 : 0;   /* a held direction repeats */
     if (dir && dir == g_hold_dir) { if (++g_hold > 24 && (g_hold % 8) == 0) pressed |= dir == 1 ? B_UP : dir == 2 ? B_DOWN : dir == 3 ? B_LEFT : B_RIGHT; }
     else { g_hold_dir = dir; g_hold = 0; }
-    if (!pressed) { if (now - g_drawn_at >= kReblitMs) draw(); return 1; }   /* the cached pictures again (another user may have had the layer) */
+    if (!pressed) {   /* a newly painted view (the worker), or the cached pictures again (another user may have had the layer) */
+        bool fresh; { std::lock_guard<std::mutex> lk(g_pmu); fresh = g_ready_gen != g_blit_gen; }
+        if (fresh) blit_ready(); else if (now - g_drawn_at >= kReblitMs) draw();
+        return 1; }   /* the cached pictures again (another user may have had the layer) */
     const std::vector<Cat>& cs = cats();
     if (g_cat >= (int)cs.size()) { g_cat = 0; g_row = 0; g_scroll = 0; }   /* GT0: the model can be built again (a ghost match began or ended) */
     const Cat& cat = cs[(size_t)g_cat];
