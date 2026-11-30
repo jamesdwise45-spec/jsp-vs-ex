@@ -47,6 +47,9 @@ CMAKE_FILES = ("installer/port/jsp/CMakeLists.txt",)
 CHANGELOG = "CHANGELOG.md"
 FIRST = "0.0.1"   # the pre-release version that needs no section
 PLAIN = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+# A test build (the online test pre-releases): X.Y.Z-testN in installer/VERSION only; everything else (CMake, CHANGELOG, the spans,
+# .recomp.json, CITATION.cff) keeps the release it is built on, X.Y.Z. bump still needs a plain version.
+TEST = re.compile(r"((0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))-test[1-9]\d*$")
 CMAKE_VERSION = re.compile(r"(project\(\s*\w+\s+VERSION\s+)(\S+)")
 HEADING = re.compile(r"^## .*$", re.M)
 PLAYERS = re.compile(r"^### For players[ \t]*$", re.M)
@@ -155,8 +158,11 @@ def check(root):
         version = read(root, VERSION_FILE).strip()
     except OSError:
         return [f"{VERSION_FILE}: missing"]
-    if parse(version) is None:
-        problems.append(f"{VERSION_FILE}: {version!r} is not a plain X.Y.Z")
+    t = TEST.match(version)
+    if t:
+        version = t.group(1)   # a test build: the rest of the tree names its release
+    elif parse(version) is None:
+        problems.append(f"{VERSION_FILE}: {version!r} is not a plain X.Y.Z (or X.Y.Z-testN)")
     for rel in CMAKE_FILES:
         try:
             found = cmake_version(read(root, rel))

@@ -115,9 +115,13 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "ANISO", "video: presentation only" }, { "SHARPEN", "video: presentation only" },
     { "DOWNSAMPLE", "video: presentation only (toolkit 8001, present-time filter)" },
     { "MODEL_PREVIEW", "video: presentation only (off in a rollback run)" },
-    // int/test16 LANE ANCHORS (D:\jsp-audit\workflow\INT16.md): each lane adds its kLocalOnly lines ONLY directly under its own anchor,
+    // int/test16 LANE ANCHORS: each lane adds its kLocalOnly lines ONLY directly under its own anchor,
     // one line per setting, so parallel lanes never edit the same lines. gfx-renderer (toolkit 8001-8009) keeps DOWNSAMPLE after SHARPEN.
     // anchor gfx-renderer 8001-8009
+    { "GRADE", "video: presentation only (toolkit 8003, colour grade; GRADE_EXPOSURE/CONTRAST/SATURATION/WARMTH)" },
+    { "BLOOM", "video: presentation only (toolkit 8004, present-time glow; BLOOM_STRENGTH/THRESHOLD)" },
+    { "LIGHT", "video: presentation only (toolkit 8005, present-time shadow lift / highlight shoulder; LIGHT_SHADOWS/SHOULDER)" },
+    { "HDR", "video: presentation only (toolkit 8007, HDR10 output when the display is in HDR mode; HDR_PAPER_WHITE/PEAK)" },
     // anchor gfx-cel 8011-8019
     { "CEL_SMOOTH", "video: presentation only (toolkit 8012, smooth two-tone terminator; off until its sheet is approved)" },
     // anchor gfx-fx 8021-8029
@@ -127,8 +131,17 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "PACE", "video: presentation only (toolkit 8031, when Present is called; the flip/vblank ticks are untouched)" },
     { "PRESENT_TEAR", "video: presentation only (toolkit 7940, tearing-allowed present)" },
     { "WAITABLE_SC", "video: presentation only (toolkit 7940, frame-latency waitable swap chain)" },
+    // anchor gfx-stutter 8041-8049
+    { "STUTTER_CSV", "video: diagnostic (toolkit 8041, per-batch timing CSV; host timers and a log file only)" },
+    // anchor gfx-refresh 8051-8059
+    { "REFRESH_MATCH", "video: presentation only (toolkit 8051, fullscreen sets the screen to 60/120/240 Hz; the game's clock is unchanged)" },
+    // anchor gfx-atmos 8061-8069
     // anchor gfx-autores (port/launcher settings)
+    // anchor t16-menuauto
+    { "JSP_MENU_AUTO", "menu only: the port's after-match menu presses on this PC (jsp_menu_auto.h; no peer reads it, the rollback agreement is the same by hand)" },
     // anchor hdtex 7990-7999
+    { "HD_TEXTURES", "video: presentation only (HD textures P3: the disc-locked pack, jsp_hdtex.cpp + toolkit 7996; never writes guest memory)" },
+    { "HDTEX_RAM_MB", "video: presentation only (toolkit 7996, RAM cache of decrypted HD textures)" },
     // anchor gt-native-ui
     { "JSP_GHOST_RECORD", "ghost recorder: this PC's own fights to local files (the Training menu's consented row; never synchronized)" },
     { "JSP_GHOST_RECORD_ONLINE", "ghost recorder: online matches to local files too (needs JSP_GHOST_RECORD; never uploaded or synchronized)" },

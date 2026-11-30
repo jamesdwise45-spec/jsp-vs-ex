@@ -571,7 +571,7 @@ static void test_settings()
     Flow f; f.code_on = true; f.be = &be; f.io = &io; f.update(snap_with(rooms_r3(), now)); f.open_hub(now); f.feed(0, now);
     press(f, B_L1, now); press(f, B_R1, now);
     CHECKF(f.set.m.nc == jpno::NC_ROLLBACK && !f.set.m.rb.host, "nc %d host %d net_on %d saved %d msg %s", f.set.m.nc, int(f.set.m.rb.host), int(f.set.m.net_on), f.set.m.nc_saved, f.set.m.msg.c_str());
-    { const std::vector<int> r = f.set.rows(ST_NETCODE); CHECK(r.size() == 8 && r[0] == jpno::R_NETCODE && r[3] == jpno::R_JOIN && r[4] == SR_MODE && r[5] == SR_PING && r[7] == SR_RESTORE); }
+    { const std::vector<int> r = f.set.rows(ST_NETCODE); CHECK(r.size() == 9 && r[0] == jpno::R_NETCODE && r[3] == jpno::R_JOIN && r[4] == SR_MODE && r[5] == SR_PING && r[7] == SR_MENUAUTO && r[8] == SR_RESTORE); }
     press(f, B_DOWN, now); press(f, B_RIGHT, now);   // Connection: Direct IP -> re-psn ...
     press(f, B_LEFT, now);                           // ... and back: edited, the join address still bad
     press(f, B_CIRCLE, now);
@@ -585,6 +585,12 @@ static void test_settings()
     Flow g; g.code_on = true; g.be = &b3; g.io = &i3; g.update(snap_with(rooms_r3(), now)); g.open_hub(now); g.feed(0, now);
     press(g, B_L1, now); press(g, B_R1, now);
     CHECK(g.set.m.nc == jpno::NC_ROLLBACK);
+    {   // test15 tester request: "Auto menu presses after a match" (JSP_MENU_AUTO), default Off, exactly "1" = On, local key, Restore turns it Off
+        const int mi = extra_index(SR_MENUAUTO);
+        CHECK(mi >= 0 && std::string(extras()[mi].key) == "JSP_MENU_AUTO" && !extras()[mi].dflt);
+        CHECK(!extra_on(mi, nullptr) && !extra_on(mi, "0") && !extra_on(mi, "") && !extra_on(mi, "yes") && !extra_on(mi, "10") && extra_on(mi, "1"));
+        CHECK(std::string(extra_text(mi, true)) == "1" && std::string(extra_text(mi, false)) == "0");
+    }
     while (g.set.row() != SR_BADGE) press(g, B_DOWN, now);
     press(g, B_RIGHT, now); CHECK(g.set.value(SR_BADGE) == "On");
     press(g, B_SQUARE, now); CHECK(g.dlg == D_RESTORE && g.dlg_btn == 1);

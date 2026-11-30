@@ -1,0 +1,90 @@
+Patch 8005 (after 8004): LIGHT, lighting / exposure shaping in the present pass (off by default).
+
+LIGHT=1: in linear light, after 8004's bloom and GRADE_EXPOSURE and before the rest of 8003's grade, by Rec.709 luma with the
+colour ratio kept: shadows below linear 0.18 get a gain of up to 1 + LIGHT_SHADOWS (default 0.25, 0..1), fading to none at 0.18,
+so pure black stays black; highlights above LIGHT_SHOULDER (default 0.8, 0.5..1; 1 = no shoulder) roll off softly toward white
+(e -> e / (1 + e / (1 - knee))) instead of clipping, which keeps bloom and a raised exposure from blowing out. Two of the present
+pass's 12 root constants (unused until now) carry the values. With RES_SCALE 1 or DOWNSAMPLE=0 the pass runs at the render size,
+as for GRADE. WARP host test: neutral values equal the plain filter, set values match a CPU reference within 0.5 / 255.
+Log: "[LIGHT] on: shadows .., shoulder ..". Presentation only: nothing the guest reads changes.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 7b1d45e..efdca98 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -681,6 +681,8 @@ static int s_grade_on = 0;                          /* 8003 GRADE */
+ static float s_grade[4] = { 0.0f, 1.06f, 1.12f, 0.03f };   /* 8003: exposure (stops), contrast, saturation, warmth: "remaster" preset */
+ static int s_bloom_on = 0;                          /* 8004 BLOOM */
+ static float s_bloom[2] = { 0.3f, 0.75f };          /* 8004: strength, threshold (linear luma of the finished picture) */
++static int s_light_on = 0;                          /* 8005 LIGHT */
++static float s_light[2] = { 0.25f, 0.8f };          /* 8005: shadow lift (0..1), highlight shoulder knee (linear luma; 1 = no shoulder) */
+ static ID3D12Resource* s_bl_rt[2];                  /* 8004: bloom targets, guest size / 4, RGBA16F, kept in PIXEL_SHADER_RESOURCE */
+ static u32 s_bl_w, s_bl_h;
+ static ID3D12DescriptorHeap* s_bl_rtv;              /* 8004: their 2 RTVs (their SRVs are slots FRAME_COUNT, +1 of s_ds_srv) */
+@@ -1398,6 +1400,14 @@ static int ds_init(u32 w, u32 h, UINT sc_flags)
+         "#endif\n"
+         "#if GRADE\n"
+         "  o *= exp2(g.x);\n"
++        "#endif\n"
++        "#if LIGHT\n"   /* 8005: shadow lift (gain up to 1 + b.z below linear 0.18, black stays black), soft shoulder above knee b.w */
++        "  { const float l0 = max(dot(o, float3(0.2126, 0.7152, 0.0722)), 1e-6), t = 1.0 - saturate(l0 / 0.18);\n"
++        "    float n = l0 * (1.0 + b.z * t * t);\n"
++        "    if (b.w < 1.0 && n > b.w) { const float e = n - b.w; n = b.w + e / (1.0 + e / (1.0 - b.w)); }\n"
++        "    o *= n / l0; }\n"
++        "#endif\n"
++        "#if GRADE\n"
+         "  const float l = dot(o, float3(0.2126, 0.7152, 0.0722));\n"
+         "  o = max(lerp(l.xxx, o, g.z), 0.0);\n"
+         "  o *= 1.0 + g.w * float3(1.0, 0.25, -1.0) * (2.0 * saturate(sqrt(l)) - 1.0);\n"
+@@ -1409,10 +1419,10 @@ static int ds_init(u32 w, u32 h, UINT sc_flags)
+         "#endif\n"   /* STAGE == 2 */
+         "}\n";
+     /* stage 0: the present pass (filter, 8004 bloom add, 8003 grade); 8004 stages 1 (bright pass into a float target) and 2 (blur) */
+-    const D3D_SHADER_MACRO defs[3][5] = {
+-        { { "DS_MODE", s_ds_mode == 2 ? "2" : "1" }, { "GRADE", s_grade_on ? "1" : "0" }, { "BLOOM", s_bloom_on ? "1" : "0" }, { "STAGE", "0" }, { NULL, NULL } },
+-        { { "DS_MODE", "1" }, { "GRADE", "0" }, { "BLOOM", "0" }, { "STAGE", "1" }, { NULL, NULL } },
+-        { { "DS_MODE", "1" }, { "GRADE", "0" }, { "BLOOM", "0" }, { "STAGE", "2" }, { NULL, NULL } } };
++    const D3D_SHADER_MACRO defs[3][6] = {   /* 8005: + LIGHT */
++        { { "DS_MODE", s_ds_mode == 2 ? "2" : "1" }, { "GRADE", s_grade_on ? "1" : "0" }, { "BLOOM", s_bloom_on ? "1" : "0" }, { "LIGHT", s_light_on ? "1" : "0" }, { "STAGE", "0" }, { NULL, NULL } },
++        { { "DS_MODE", "1" }, { "GRADE", "0" }, { "BLOOM", "0" }, { "LIGHT", "0" }, { "STAGE", "1" }, { NULL, NULL } },
++        { { "DS_MODE", "1" }, { "GRADE", "0" }, { "BLOOM", "0" }, { "LIGHT", "0" }, { "STAGE", "2" }, { NULL, NULL } } };
+     ID3DBlob *vb = NULL, *pb[3] = { NULL, NULL, NULL }, *err = NULL, *sig = NULL;
+     HRESULT hr = D3DCompile(vs, sizeof vs - 1, "ds_vs", NULL, NULL, "main", "vs_5_0", 0, 0, &vb, &err);
+     if (err) { err->lpVtbl->Release(err); err = NULL; }
+@@ -1537,7 +1547,7 @@ static void ds_present(u32 fi)
+     ID3D12Resource* rt = s_d3d.render_targets[fi];
+     if (!sb) return;
+     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+-    const int copy = (s_ds_sc_w == s_d3d.bb_w && s_ds_sc_h == s_d3d.bb_h && !s_grade_on && !s_bloom_on) || !s_ds_pso;   /* 8003/8004: a grade or bloom always draws */
++    const int copy = (s_ds_sc_w == s_d3d.bb_w && s_ds_sc_h == s_d3d.bb_h && !s_grade_on && !s_bloom_on && !s_light_on) || !s_ds_pso;   /* 8003/8004/8005: a grade, bloom or light always draws */
+     D3D12_RESOURCE_BARRIER b[2]; memset(b, 0, sizeof b);
+     for (int i = 0; i < 2; i++) { b[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b[i].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
+     b[0].Transition.pResource = rt; b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+@@ -1553,7 +1563,7 @@ static void ds_present(u32 fi)
+         D3D12_GPU_DESCRIPTOR_HANDLE gfi = g0; gfi.ptr += (u64)fi * sinc;                  /* the frame */
+         D3D12_GPU_DESCRIPTOR_HANDLE gbl[2] = { g0, g0 };                                   /* 8004: the bloom targets */
+         gbl[0].ptr += (u64)FRAME_COUNT * sinc; gbl[1].ptr += (u64)(FRAME_COUNT + 1) * sinc;
+-        float k[12] = { 0, 0, 0, 0, s_grade[0], s_grade[1], s_grade[2], s_grade[3], s_bloom[0], s_bloom[1], 0, 0 };   /* 8003, 8004 */
++        float k[12] = { 0, 0, 0, 0, s_grade[0], s_grade[1], s_grade[2], s_grade[3], s_bloom[0], s_bloom[1], s_light[0], s_light[1] };   /* 8003, 8004, 8005 */
+         cl->lpVtbl->SetGraphicsRootSignature(cl, s_ds_rs);
+         ID3D12DescriptorHeap* hp[] = { s_ds_srv };
+         cl->lpVtbl->SetDescriptorHeaps(cl, 1, hp);
+@@ -14131,6 +14141,18 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
+             if (bt && *bt) { float x = (float)atof(bt); s_bloom[1] = x < 0 ? 0 : x > 0.99f ? 0.99f : x; }
+             if (!s_ds_mode) s_ds_mode = 1;
+         }
++        /* 8005 LIGHT=1: lighting / exposure shaping in the same present pass, after the bloom and GRADE_EXPOSURE, before the rest
++         * of the grade: shadows brighter by up to 1 + LIGHT_SHADOWS (default 0.25, 0..1) below linear 0.18, pure black kept;
++         * highlights above LIGHT_SHOULDER (default 0.8, 0.5..1; 1 = none) roll off softly toward white instead of clipping. */
++        const char* lt = getenv("LIGHT");
++        if (lt && *lt && *lt != '0') {
++            s_light_on = 1;
++            const char* ls = getenv("LIGHT_SHADOWS"); const char* lk = getenv("LIGHT_SHOULDER");
++            if (ls && *ls) { float x = (float)atof(ls); s_light[0] = x < 0 ? 0 : x > 1 ? 1 : x; }
++            if (lk && *lk) { float x = (float)atof(lk); s_light[1] = x < 0.5f ? 0.5f : x > 1 ? 1 : x; }
++            if (!s_ds_mode) s_ds_mode = 1;
++            fprintf(stderr, "[LIGHT] on: shadows %.2f, shoulder %.2f%c", (double)s_light[0], (double)s_light[1], 10);
++        }
+     }
+     s_d3d.bb_w = RSZ(width, s_rs);
+     s_d3d.bb_h = RSZ(height, s_rs);

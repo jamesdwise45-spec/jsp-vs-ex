@@ -971,6 +971,37 @@ def settings_file(root, portable, env=None):
     return pathlib.Path(env["APPDATA"]) / APPDIR / "play_settings.txt"
 
 
+# Refresh-rate matching (toolkit patch 8051). The same rule and note as RefreshMatch in launcher/JStarsLauncher.cs and
+# JStarsLauncher19.cs (refresh_match_test.py checks all three): the game runs at 30 fps, so a screen rate is even when it is a multiple of
+# 30 or one below one (59 = 59.94 Hz); 144 Hz shows frames for 4, 5, 5, 5, 5 refreshes (judder). REFRESH_MATCH=auto makes fullscreen
+# use an even rate (rsx_refresh_pick.h); a window never changes the desktop mode.
+def refresh_even(hz):
+    return hz >= 30 and (hz % 30 == 0 or (hz + 1) % 30 == 0)
+
+
+def refresh_note(hz):
+    """The launchers' note for a screen at hz Hz, or None (even, or not known: 0 / 1 = hardware default)."""
+    if not hz or hz <= 1 or refresh_even(hz):
+        return None
+    return f"Your screen runs at {hz} Hz. For smoother motion, use {'120 Hz or 240 Hz' if hz >= 100 else '60 Hz'}, or Fullscreen."
+
+
+def primary_refresh():
+    """The primary screen's current refresh rate (EnumDisplaySettingsW, ENUM_CURRENT_SETTINGS); 0 when not known or not on Windows."""
+    if os.name != "nt":
+        return 0
+    import ctypes
+    import struct
+    dm = ctypes.create_string_buffer(220)                 # DEVMODEW
+    struct.pack_into("<H", dm, 68, 220)                    # dmSize
+    try:
+        if not ctypes.windll.user32.EnumDisplaySettingsW(None, -1, dm):
+            return 0
+    except (AttributeError, OSError):
+        return 0
+    return struct.unpack_from("<I", dm, 184)[0]           # dmDisplayFrequency
+
+
 def service_button(svc):
     """The text of the settings window's button that turns the offered service on (ServiceButtonText in the launchers)."""
     return f"Use {svc['label']}" + (" (TEST BUILD)" if svc["test"] else "")
@@ -1345,6 +1376,9 @@ def main(argv=None, ask=input):
                 "Friendly Match (2 vs 2); one player picks Create a Room, the other Search for a Room.")
         else:   # FIX (review): offline until the player selects a service
             say("Online is off until you choose an online server: settings window, Online tab (or in the game: Options > Port Settings > Online).")
+        note = refresh_note(primary_refresh())   # 8051: the screen's rate is uneven for 30 fps (the launchers show the same note)
+        if note:
+            say(f"[display] {note} (Display tab: Fullscreen (smoothest))")
     return 0
 
 

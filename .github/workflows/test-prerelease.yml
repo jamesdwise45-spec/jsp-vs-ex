@@ -74,22 +74,60 @@ jobs:
           cat > notes.md <<EOF
           Online test build $VERSION of draft PR Tsamiuy/jsp-vs-ex#248 (rollback for Online Battle). Not an official release of the project.
 
-          ## New in test16
+          ## J-Stars Victory VS+ PC port, test16
 
+          ### Install
           - **Uninstall test15 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test16 on every PC. **Everyone in the room needs test16.**
-          - **Fixed: the "stuck calling 0x0000000F" end of a fight.** In test15 a long online fight could end with this message. The cause was a race with the game's background file and sound threads during rollback. It is fixed. Please keep sending support bundles.
-          - **Resolution picked for your screen.** On the first start, the game picks a render scale that suits your screen and graphics card. A choice you already made is kept.
-          - **Safe mode for that pick.** If the picked scale runs too slowly in fights, the game steps it down by one for the next start and tells you on the main menu. If you choose a scale yourself, it is never changed.
-          - **Sharper picture at higher scales.** When the render scale is above 1, the picture is now properly scaled down to your window, so edges are smoother. DOWNSAMPLE=0 in play_settings.txt brings back the old look.
-          - **New graphics options, all off.** test16 has new look options (cel shading, effects, shadows, frame pacing). They are all off unless you turn them on, and they only change the picture, never the fight.
-          - **Training menu in the game's own art.** The Training pause menu now uses the game's own pictures and font.
-          - **Ghost Training (new, offline only).** In Training, on the opponent's COM Level row, press Right past 5 stars to pick Ghost. A ghost match is always a standard match: real KOs, the normal timer, no Training cheats. It is 1 player only and gives no rewards. It never runs online.
-          - **Record my fights (off by default).** The Training pause menu has a Record my fights row. It records your offline fights so we can build ghosts. It never records online. Support bundles include the recordings.
+
+          ### Fixes
+          - Online crash fixed: the game could close mid-match. The cause was a race between rollback and the game's background disc threads. Rollback now holds those threads still while it saves and restores, and waits until the disc loader is idle at each frame. Tested in full online matches.
+          - Rematch fix: after a rollback 1v1, if one player picks Leave and the other picks Fight again, the next fight no longer falls back to delay netcode and 2v2.
+          - Training: the ○ button no longer briefly opens the game's pause list on a busy PC.
+          - Training: the "Support Cooldown" row is now "Infinite Support" (On = no cooldown, Off = normal cooldown).
+          - Online: the port no longer presses menu buttons for you after a match. You go back to the room and start the next fight yourself. To get the automatic presses back, turn on "Auto menu presses after a match" (Online Settings > Netcode).
+          - Known: inviting a partner in Ranked doesn't work yet. Use a Friendly Match room to play with a friend.
+          - Known: online, a match can pause briefly while the game loads from disc.
+          - Ranked 2v2 with rollback (JSP_ROLLBACK_RANKED=1) now agrees on the players' places at the fight start. If rollback still turns off, send the support bundle: its 'ranked seats' lines say why.
+
+          ### Ghost Training (new)
+          - In Training, the pause menu offers "Fight <ghost> (Level)". The first pause takes you straight there.
+          - A ghost is a CPU opponent built from a real player's recorded matches.
+          - Ghost matches are standard 1v1 matches with no rewards. Your record against each ghost is kept on your PC.
+          - After a match you can see where you lost and practise that spot.
+          - Your own offline matches can be recorded to build your own ghost. It asks first and is off until you turn it on. In local 2-player, both players are recorded under their own names.
+          - Ghosts: "Also record online matches" (Training > ghost recording; off until you turn it on). Online matches can count toward your own ghost. Recordings stay on your PC and are never uploaded, and your opponent is saved only as "opponent".
+          - Your recordings are included in the support bundle.
+          - Ghosts are smarter: they follow up after landing a hit the way their player does.
+
+          ### New menus
+          - The pause, Training and Ghost menus have a new look, drawn from the game's own art at run time.
+
+          ### Graphics
+          - First start picks a good resolution for your screen, with a safe mode if something goes wrong.
+          - Downsampling is on by default when the render scale is above 1.
+          - Graphics: refresh-rate matching, the launcher's "Fullscreen (smoothest)" option.
+          - New "Remaster (recommended)" box at the top of the launcher's Graphics tab: tick it for the improved look (sharper image, smoother cel edges, softer effects and shadows, colour grading, bloom and lighting), untick it to go back to stock.
+          - Every graphics option only changes how the game looks on your screen. None affects online matches. Ranked keeps the original 16:9 picture.
+
+          ### HD texture pack (separate download, US disc only)
+          - The HD pack is attached below as numbered volume files (jsphd-<version>.pak.000, .001, ...), each with a .sha256 file.
+          - To install:
+            1. Download every volume.
+            2. Optional: check each one with \`certutil -hashfile <file> SHA256\` against its .sha256 file. Don't rename the volumes or join them into one file.
+            3. Put all the volumes in the \`hdtex\` folder inside your install folder (by default C:\Program Files\JSP Fan Revival; make the folder if it is not there). Windows will ask for permission.
+          - The pack only unlocks with your own US disc (BLUS31519). With any other disc the game uses the original textures.
+          - HD textures switch on once the pack is in the folder. You can untick "HD textures" in the launcher.
+          - The launcher's Graphics tab shows the pack status.
+          - Uninstalling the port leaves the \`hdtex\` folder in place: delete it by hand if you want the space back.
+          - Some menu screens (Gallery, J-Adventure, Shop, Customize) still use the original textures in this pack.
+
+          ### If something breaks
+          Start menu > "Make a support bundle", then send us the zip.
 
           ## From test15
 
           - **Uninstall test14 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test15 on every PC. **Everyone in the room needs test15.**
-          - **Ranked Match on rollback: off by default, please test it if you can get 4 PCs together.** A Rank Match is 2 vs 2 with a partner, so a ranked fight needs two pairs: 4 PCs, all on test15. To try it, add the line JSP_ROLLBACK_RANKED=1 to play_settings.txt on all 4 PCs (every PC must have the same setting, or rollback is cancelled for that fight with a message and the game's own netcode plays it). With it on, the Rank Match tile says ROLLBACK. If a player quits or disconnects before the final KO, the players who stayed get the win; if the games get out of step (a desync), the match gives no result. Please send the support bundles from all 4 PCs after a ranked session. Without the line, Rank Match plays on the game's own netcode as in test14.
+          - **Ranked Match on rollback: off by default, please test it if you can get 4 PCs together.** A Rank Match is 2 vs 2 with a partner, so a ranked fight needs two pairs: 4 PCs, all on test15. (In test16 this is the Ranked 2v2 line under Fixes: the PCs now agree on the players' places at the fight start.) To try it, add the line JSP_ROLLBACK_RANKED=1 to play_settings.txt on all 4 PCs (every PC must have the same setting, or rollback is cancelled for that fight with a message and the game's own netcode plays it). With it on, the Rank Match tile says ROLLBACK. If a player quits or disconnects before the final KO, the players who stayed get the win; if the games get out of step (a desync), the match gives no result. Please send the support bundles from all 4 PCs after a ranked session. Without the line, Rank Match plays on the game's own netcode as in test14.
           - **1 vs 1 starts as 1 vs 1.** In test14 a host who pressed "Go to battle" quickly could start before the other PC confirmed 1 vs 1, so the fight came out 2 vs 2 or rollback was refused. The host's start now waits for the confirmation (a few seconds at most). If the other PC never confirms, press Go to battle again: about 15 s after your first press the room carries on as 2 vs 2.
           - **"Unlock everything" now says so.** Online fights need Unlock everything and the Training cheats off. In test14 every fight was refused with a vague message. Now both PCs say which option is on and on whose PC: close the game, untick it in the launcher and start again.
           - **Online menu shortcuts finish now.** Create a Room, joining from the Rooms list and Rank Match take you through the game's own screens for you. In test14 any button press stopped them halfway. Now the menu says "Opening Friendly Match for you". Circle stops it, and so does holding the stick. If a screen does not come, it stops by itself and gives you the controls back (within about 30 s).

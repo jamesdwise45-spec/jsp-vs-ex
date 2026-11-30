@@ -111,6 +111,7 @@ static bool clock_diag() { static const bool v = [] { const char* e = std::geten
 #include "jsp_net_native_fight.h"   // ENHANCEMENT (native fight takeover): arm / disarm around the rollback session
 #include "jsp_net_ranked.h"         // ENHANCEMENT (test14, Ranked Match): room kind, ranked rules, score upload hold
 #include "jsp_net_pick_flow.h"      // ENHANCEMENT (post-game / pick, JSP_ROLLBACK_PICK=1): the prompt, the pick round, the pair for the builder (pure, host-tested)
+#include "jsp_menu_auto.h"          // ENHANCEMENT (test15 tester request): JSP_MENU_AUTO, the after-match auto presses (default off; pure, host-tested)
 #include "jsp_net_pick_drive.h"     // ENHANCEMENT (post-game / pick): the pad gate, the notice-box Cross, the joiner's Ready Cross (pure, host-tested)
 #include "jsp_net_pick_own.h"       // FIX (pick7): the planned seats, the predicted fighter map, the match-end rule (pure, host-tested)
 #include "jsp_net_menu4.h"          // ENHANCEMENT (test13, JSP_ROLLBACK_PICK_MULTI=1): the menu's players, slots and send peers for 3-4 players; the leave rule (pure, host-tested)
@@ -122,6 +123,7 @@ static_assert(jspf::kTagPostgame == jspnet::kLinkTagPostgame && jspf::kTagPick =
 static_assert((int)jspnet::kLinkTagRanked != (int)jspnet::kLinkTagPostgame && (int)jspnet::kLinkTagRanked != (int)jspnet::kLinkTagPick && jspnet::kLinkTagRanked != 'O' && jspnet::kLinkTagRanked != 'J',
               "the ranked end report has its own first byte (menu 'P' / 'C', 1v1 'O', handshake 'J')");   // FIX (test15 review M5)
 #include "jsp_net_four.h"           // ENHANCEMENT (4-player online): pairing, slot claim, mesh factory, leaver rules (pure, host-tested)
+#include "jsp_net_seat.h"           // FIX (test17, Ranked 2 vs 2): the rollback slots follow the builder's records, agreed by every PC (pure, host-tested)
 #include "jsp_session_reader.h"
 #include "jsp_session_manifest.h"
 #include "jsp_mods_glue.h"   // rollback_gate, kModsNotAsListed (ENHANCEMENT, mods)
@@ -901,6 +903,8 @@ extern "C" int (*g_ps3_usleep_hook)(ppu_context* ctx, uint64_t usec);
 uint64_t g_regs_saved = 0, g_regs_restored = 0, g_regs_skipped = 0, g_regs_allow = 0;
 uint64_t g_regs_hold_fail = 0, g_regs_raced = 0;   // FIX (test16): helper threads that could not be held; DIAGNOSTIC: copies during which the marker changed (only without the hold)
 bool regs_hold_on();   // below
+std::atomic<bool> g_net_quit{false};   // FIX (test16 review): the window is closing (jsp_net_quitting): waits that keep the PCs in step stop at once
+void regs_prime();    // below
 double g_hold_ms = 0; uint64_t g_holds = 0, g_hold_renders = 0;   // FIX (hold at the boundary while no tick may run): totals for the end line   // helper thread registers (regs_save / regs_restore below)
 std::atomic<bool> g_cri_on{false}; std::atomic<uint32_t> g_cri_go{0}, g_cri_ack{0}; std::atomic<int> g_cri_parked{0}; std::atomic<DWORD> g_cri_tid{0};
 HANDLE g_cri_ev = nullptr; uint64_t g_cri_cycles = 0, g_cri_timeouts = 0; double g_cri_wait_ms = 0;
@@ -946,6 +950,7 @@ void fs_find_threads()
 {
     g_fs_n = 0;
     g_regs_allow = 0;
+    regs_prime();   // FIX (test16 review): the hold's settings are read here, never first inside a hold
     for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char nm[64] = {}; if (!ps3_ppu_thread_view(t, o, nm)) continue;
         if (!std::strncmp(nm, "CRI", 3)) g_regs_allow |= jtb::thread_bit(t);   // the register save / restore covers the sound library's threads only (a shared wait wrapper)
         if (!std::strncmp(nm, "CRI FS", 6) && g_fs_n < 16) g_fs_tids[g_fs_n++] = t; }
@@ -1145,16 +1150,21 @@ bool regs_hold_on() { static const bool v = [] { char b[8] = {}; const char* g =
 // TEST (repro, only with JSP_ROLLBACK_ALLOW_DEBUG=1): JSP_NET_REGS_RACE_US=N waits N us between the census and the copy (save and write-back). With the hold off
 // a CRI thread can leave its wait inside the gap (the race of the t15-e crash, minutes instead of days); with the hold on it cannot move.
 uint32_t regs_race_us() { static const uint32_t v = [] { char b[16] = {}; const char* g = gated_get("JSP_NET_REGS_RACE_US", b, sizeof b); const long n = g && *g ? std::atol(g) : 0; return (uint32_t)(n < 0 ? 0 : n > 20000 ? 20000 : n); }(); return v; }
-void regs_race_gap() { const uint32_t us = regs_race_us(); if (!us) return; const int64_t t0 = qpc_now(); while (qpc_ms(t0, qpc_now()) * 1000.0 < (double)us) YieldProcessor(); }
+// FIX (test16 review, blocker): every setting is read BEFORE the hold. The two above are function-local statics whose first call reads a setting (settings
+// mutex, heap, getenv); a held CRI thread can own one of those locks, and the sim thread would then wait forever inside the hold. regs_prime() runs them at
+// the match start (fs_find_threads), and regs_save / regs_restore read them again into locals before jth::Hold; the hold region uses only those locals,
+// the toolkit's lock-free tables (ps3_ppu_thread_view / _ctx, ps3_hle_thread_census), QueryPerformanceCounter and static PODs.
+void regs_prime() { (void)regs_hold_on(); (void)regs_race_us(); (void)thread_regs_on(); (void)qpc_ms(0, 0); }
+void regs_race_gap(uint32_t us) { if (!us) return; const int64_t t0 = qpc_now(); while (qpc_ms(t0, qpc_now()) * 1000.0 < (double)us) YieldProcessor(); }
 // Suspends the alive guest threads of `mask` (bit tid - 1 set in *held for each one held). No stdio, no allocation.
-void regs_hold(jth::Hold& h, uint64_t mask, uint64_t* held)
+void regs_hold(jth::Hold& h, uint64_t mask, uint64_t* held, bool hold_on)
 {
     *held = 0;
     for (uint32_t t = 1; t < 65; t++) {
         if (!jtb::has_thread(mask, t)) continue;
         uint64_t o[5] = {}; char nm[64];
         if (!ps3_ppu_thread_view(t, o, nm)) continue;
-        if (!regs_hold_on()) { *held |= jtb::thread_bit(t); continue; }   // the test15 way: counted as held, nothing suspended
+        if (!hold_on) { *held |= jtb::thread_bit(t); continue; }   // the test15 way: counted as held, nothing suspended
         if (h.add((DWORD)o[0])) *held |= jtb::thread_bit(t); else g_regs_hold_fail++;
     }
 }
@@ -1166,9 +1176,10 @@ void regs_save(uint32_t tick)
     if (!g_regs) g_regs = new TickRegs[kRegRing];
     TickRegs& R = g_regs[tick % kRegRing]; R.tick = tick; R.mask = 0;
     static RegsCensus C, C2; uint64_t held = 0;
-    jth::Hold h; regs_hold(h, g_regs_allow, &held);   // nothing below may print or allocate until h.release()
+    const bool hold_on = regs_hold_on(); const uint32_t race_us = regs_race_us();   // FIX (test16 review): settings are read before the hold, never inside it
+    jth::Hold h; regs_hold(h, g_regs_allow, &held, hold_on);   // nothing below may print, allocate, lock or read a setting until h.release()
     regs_census(&C);
-    regs_race_gap();
+    regs_race_gap(race_us);
     for (uint32_t t = 1; t < 65; t++) {
         if (!jtb::has_thread(g_regs_allow, t) || !jrg::regs_save_ok(jtb::has_thread(held, t), C.alive[t] != 0, C.kind[t], C.unrel[t] != 0)) continue;   // running guest code, unreliable or not held: nothing safe to take
         ppu_context* c = ps3_ppu_thread_ctx(t); if (!c) continue;
@@ -1202,16 +1213,17 @@ uint32_t regs_restore(uint32_t tick)   // returns the write-backs skipped by thi
     static RegsCensus C, C2; uint64_t held = 0;
     struct Skip { uint32_t t, kind, lr; uint64_t sp; jrg::RegSkip why; };
     static Skip sk[65]; int nsk = 0; uint64_t wrote = 0; uint32_t raced = 0;
+    const bool hold_on = regs_hold_on(); const uint32_t race_us = regs_race_us();   // FIX (test16 review): settings are read before the hold, never inside it
     {
-        jth::Hold h; regs_hold(h, R.mask, &held);   // FIX (test16): nothing below may print or allocate until h.release()
+        jth::Hold h; regs_hold(h, R.mask, &held, hold_on);   // FIX (test16): nothing below may print, allocate, lock or read a setting until h.release()
         regs_census(&C);
-        regs_race_gap();
+        regs_race_gap(race_us);
         for (uint32_t t = 1; t < 65; t++) {
             if (!jtb::has_thread(R.mask, t)) continue;
             const ThrRegs& r = R.t[t];
             ppu_context* c = ps3_ppu_thread_ctx(t);
             const uint64_t sp_now = c ? c->gpr[1] : 0;
-            jrg::RegSkip why = regs_hold_on() ? jrg::regs_skip_kind(true, C.alive[t] != 0 && c, jtb::has_thread(held, t), r.kind, r.lr, r.gpr[1], C.kind[t], C.lr[t], sp_now)
+            jrg::RegSkip why = hold_on ? jrg::regs_skip_kind(true, C.alive[t] != 0 && c, jtb::has_thread(held, t), r.kind, r.lr, r.gpr[1], C.kind[t], C.lr[t], sp_now)
                                               : jrg::regs_skip_kind(true, C.alive[t] != 0, r.kind, r.lr, C.kind[t], C.lr[t]);   // the test15 rule (JSP_NET_REGS_HOLD=0)
             if (why == jrg::RegSkip::None && !c) why = jrg::RegSkip::Ended;
             if (why != jrg::RegSkip::None) { if (nsk < 65) sk[nsk++] = {t, C.kind[t], C.lr[t], sp_now, why}; continue; }   // not parked in the same wait: leave it
@@ -1319,39 +1331,67 @@ bool nullcall_tick()
 // jrg::kLoaderWaitMs) before the session iteration until the loader sits in its idle wait (lr 0x0052E658) on two samples in a row, so the saves and restores of
 // that iteration see it idle; after jrg::kLoaderMissesOff timeouts in a row the wait is off for the match. Off by default: the idle site was confirmed in 2 matches
 // only, a loader that the main thread must feed would cost every boundary its timeout, and the waits add hitches during loads (KO cut-ins, the fight end).
+extern "C" int ps3_ppu_thread_regs(uint32_t tid, uint64_t* io, int set);   // patch 7916: io[0..17] = r14..r31, io[18] lr, io[19] ctr, io[20] cr, io[21] r1
 uint32_t g_ld_tid = 0; jrg::LoaderGate g_ld; double g_ld_wait_ms = 0, g_ld_wait_max = 0;
-bool loader_wait_on() { static const bool v = [] { char b[8] = {}; return jsp_setting_get("JSP_NET_LOADER_WAIT", b, sizeof b) && b[0] == '1'; }(); return v; }
+uint64_t g_ld_word_unknown = 0, g_ld_posted = 0;   // FIX (test16): looks without a readable job word; looks that found a job posted in the idle wait
+double g_ld_spent_ms = 0; uint64_t g_ld_budget_out = 0, g_ld_stopped = 0, g_ld_short = 0;   // FIX (test16 review): this iteration's loader waits; waits skipped on a used-up budget; waits stopped by a failure / quit
+// FIX (test16, ON by default now; JSP_NET_LOADER_WAIT=0 turns it off): int16-proof-b and crifs-2b-fix each ended on a site refusal of the loader (tid 18 idle at the
+// save and in a job at the restore, and the reverse). With the wait the saves see the loader idle, so "busy at the save" cannot happen while the wait is on, and
+// the other direction gets the long site wait (jsy::Cfg::idle_lr). The off switch after jrg::kLoaderMissesOff timeouts keeps a loader that never idles from costing every tick.
+bool loader_wait_on() { static const bool v = [] { char b[8] = {}; return !(jsp_setting_get("JSP_NET_LOADER_WAIT", b, sizeof b) && b[0] == '0'); }(); return v; }
 void loader_start()
 {
-    g_ld_tid = 0; g_ld = jrg::LoaderGate(); g_ld_wait_ms = g_ld_wait_max = 0;
+    g_ld_tid = 0; g_ld = jrg::LoaderGate(); g_ld_wait_ms = g_ld_wait_max = 0; g_ld_word_unknown = g_ld_posted = 0; g_ld_spent_ms = 0; g_ld_budget_out = g_ld_stopped = g_ld_short = 0;
     if (!loader_wait_on() || g.bench) return;
     for (uint32_t t = 1; t < 65; t++) { uint64_t o[5] = {}; char nm[64] = {}; if (ps3_ppu_thread_view(t, o, nm) && !std::strcmp(nm, "sp_file_server_load_thread")) { g_ld_tid = t; break; } }
-    std::fprintf(stderr, "[net] loader boundary wait (JSP_NET_LOADER_WAIT=1): %s\n", g_ld_tid ? ("guest tid " + std::to_string(g_ld_tid)).c_str() : "the loader thread was not found, no wait");
+    std::fprintf(stderr, "[net] loader boundary wait (on; JSP_NET_LOADER_WAIT=0 turns it off): %s\n", g_ld_tid ? ("guest tid " + std::to_string(g_ld_tid)).c_str() : "the loader thread was not found, no wait");
 }
 bool loader_idle_once()
 {
     static uint32_t kind[65], id[65], obj[65], lr[65]; static uint8_t alive[65], unrel[65]; uint32_t ov = 0, ub = 0;
     ps3_hle_thread_census(kind, id, obj, lr, alive, unrel, &ov, &ub);
-    return jrg::loader_idle(alive[g_ld_tid] != 0, kind[g_ld_tid], lr[g_ld_tid]);
+    // FIX (test16, the exact test, jrg::loader_idle_exact): the job word [r24 + 0x34] of a loader in its idle wait (r24 = io[10]: io[0..17] = r14..r31, patch 7916)
+    bool known = false; uint32_t word = 0; const bool at_idle = alive[g_ld_tid] && kind[g_ld_tid] != 0 && lr[g_ld_tid] == jrg::kLoaderIdleLr;
+    if (at_idle) {
+        uint64_t io[22] = {};
+        if (ps3_ppu_thread_regs(g_ld_tid, io, 0)) {
+            const uint32_t obj24 = (uint32_t)io[10];
+            if (obj24 >= 0x10000u && guest_word_readable(obj24 + jrg::kLoaderJobWord)) { word = vm_read32(obj24 + jrg::kLoaderJobWord); known = true; }
+        }
+    }
+    if (at_idle && !known) g_ld_word_unknown++;   // FIX (test16 review): only a look at the idle site that could not read the word (busy looks never read it)
+    if (known && word) g_ld_posted++;
+    return jrg::loader_idle_exact(alive[g_ld_tid] != 0, kind[g_ld_tid], lr[g_ld_tid], known, word);
 }
+// FIX (test16 review, should-fix a): the loader waits of one main-loop iteration share one budget (jrg::kLoaderTickBudgetMs, g_ld_spent_ms); loader_iteration_begin() starts it.
+void loader_iteration_begin() { g_ld_spent_ms = 0; }
 void loader_wait()
 {
     if (!g_ld_tid || g_ld.off) return;
-    const int64_t t0 = qpc_now(); bool idle = false;
+    const double bound = jrg::loader_bound_ms(g_ld_spent_ms);
+    if (bound <= 0.0) { g_ld_budget_out++; return; }   // this iteration's budget is used up (a give-up was already said)
+    const int64_t t0 = qpc_now(); bool idle = false, stopped = false;
     for (int spins = 0;; spins++) {
         if (loader_idle_once()) { YieldProcessor(); if (loader_idle_once()) { idle = true; break; } }
-        if (qpc_ms(t0, qpc_now()) > jrg::kLoaderWaitMs) break;
-        if (spins > 20) { Sleep(0); if ((spins & 63) == 0) g.sess.poll(); }
+        if (qpc_ms(t0, qpc_now()) > bound) break;
+        if (spins > 20) {
+            Sleep(0); if ((spins & 63) == 0) g.sess.poll();
+            // FIX (test16 review, should-fix b): a failed session or a closing window ends the wait at once (the boundary then ends the match / the process quits)
+            if (jrg::loader_wait_stop(g.sess.failed(), g_net_quit.load(std::memory_order_relaxed))) { stopped = true; break; }
+        }
     }
-    const double ms = qpc_ms(t0, qpc_now()); g_ld_wait_ms += ms; if (ms > g_ld_wait_max) g_ld_wait_max = ms;
-    if (!idle && g_ld.timeouts < 5) std::fprintf(stderr, "[net] loader still busy after %.0f ms at tick %u\n", jrg::kLoaderWaitMs, g.done_now);
+    const double ms = qpc_ms(t0, qpc_now()); g_ld_spent_ms += ms; g_ld_wait_ms += ms; if (ms > g_ld_wait_max) g_ld_wait_max = ms;
+    if (stopped) { g_ld_stopped++; return; }   // not a timeout: the gate's count and its off switch are untouched
+    if (!jrg::loader_outcome_counts(idle, bound)) { g_ld_short++; return; }   // FIX (test16 review C1): a budget-shortened wait that ended busy is not a timeout
+    if (!idle && g_ld.timeouts < 20)   // FIX (test16): the barrier's give-up is a determinism risk: said plainly
+        std::fprintf(stderr, "[net] loader barrier: the file loader is still busy after %.0f ms at tick %u; the tick runs anyway (its load may land on a different tick on the other PC)\n", ms, g.done_now);
     if (g_ld.result(idle)) std::fprintf(stderr, "[net] loader boundary wait off for this match: %d timeouts in a row\n", jrg::kLoaderMissesOff);
 }
 void loader_end()
 {
     if (!g_ld_tid) return;
-    std::fprintf(stderr, "[net] loader boundary waits: %llu, mean %.3f ms, max %.1f ms, %llu timeouts%s\n", (unsigned long long)g_ld.waits, g_ld.waits ? g_ld_wait_ms / (double)g_ld.waits : 0.0,
-                 g_ld_wait_max, (unsigned long long)g_ld.timeouts, g_ld.off ? " (turned off)" : "");
+    std::fprintf(stderr, "[net] loader boundary waits: %llu, mean %.3f ms, max %.1f ms, %llu timeouts%s; skipped (iteration budget used up) %llu, cut short by the budget and still busy %llu, stopped (session failed / quitting) %llu; job posted in the idle wait %llu looks, job word unreadable at the idle site %llu looks\n", (unsigned long long)g_ld.waits, g_ld.waits ? g_ld_wait_ms / (double)g_ld.waits : 0.0,
+                 g_ld_wait_max, (unsigned long long)g_ld.timeouts, g_ld.off ? " (turned off)" : "", (unsigned long long)g_ld_budget_out, (unsigned long long)g_ld_short, (unsigned long long)g_ld_stopped, (unsigned long long)g_ld_posted, (unsigned long long)g_ld_word_unknown);
     g_ld_tid = 0;
 }
 // DIAGNOSTIC (JSP_NET_PAGE_DUMP=N, test runs only): every N session ticks of a CONFIRMED tick (a save of a final frame, hash_only), a fingerprint of every committed
@@ -1395,7 +1435,7 @@ void report_start()
     // FIX (test13): the rollback guards in effect (jsp_rb_guard.h)
     for (const char* k : {"JSP_NET_NULLCALL_GUARD", "JSP_NET_REGS_SKIP_FAIL", "JSP_NET_LOADER_WAIT"}) {
         char v[16] = {}; const bool set = jsp_setting_get(k, v, sizeof v) && v[0];
-        g_rep.add_setting(k, set ? v : !std::strcmp(k, "JSP_NET_NULLCALL_GUARD") ? "1 (default)" : "0 (default)");
+        g_rep.add_setting(k, set ? v : (!std::strcmp(k, "JSP_NET_NULLCALL_GUARD") || !std::strcmp(k, "JSP_NET_LOADER_WAIT")) ? "1 (default)" : "0 (default)");
     }
     // FIX (test14 review): the sound barrier's switches as resolved (folded into the build word: two PCs that differ are refused)
     g_rep.add_setting("sound barrier", jfi::switch_text(fs_mode(), ps3_lwcond_wake_on() != 0, cri_per_tick()));
@@ -1505,6 +1545,8 @@ struct Ranked {
     // FIX (test15 review round 2, R2-M1): the team of each rollback slot (= room record) at the session start (jrk::kTeamUnknown = not read), per match
     uint8_t slot_team[4] = { jrk::kTeamUnknown, jrk::kTeamUnknown, jrk::kTeamUnknown, jrk::kTeamUnknown };
     unsigned held_seen = 0;     // FIX (R2-L4): ps3_np_score_held() last logged with its room
+    // FIX (test17, diagnostics of the seat agreement): the native room this PC is in, the one before it (a ranked pair room), how the link was planned
+    uint64_t cur_room = 0, prev_room = 0; std::string plan_claim;
 } g_rk;
 // FIX (test15 review round 2, R2-M1): the teams of the room's records (rollback slot s = room record s), read at a ranked session's start. The room data
 // R = *(0x0095839C), record r at R + 0x68 + 0x24 r, +0x16 team (0 / 1), +0x1A COM (jsp_net_native_fight.cpp jsp_native_fight_map reads the same; US 1.00
@@ -1523,6 +1565,16 @@ void rk_read_teams()
 // FIX (test15 review M5): the ranked end reports (jrk::Reports, kLinkTagRanked). Pump mutex: the pump thread receives and sends, the main thread queues and reads.
 jrk::Reports g_rk_reps;
 uint8_t g_rk_tx_buf[jrk::kReportLen] = {}; int g_rk_tx_left = 0; uint64_t g_rk_tx_next = 0;
+// FIX (test17, Ranked 2 vs 2 on rollback, jsp_net_seat.h): the seat agreement of the current match. Pump mutex: the pump thread receives and repeats the
+// seats, the main thread makes this PC's seat (seat_prepare) and decides at the session start (seat_agree).
+struct SeatState {
+    uint32_t match = 0; bool on = false;      // on: this match's seats are being collected (a ranked link of 3-4 players)
+    bool own_ready = false; jseat::Seat own; int own_said = -1;
+    jseat::Seats got; bool decided = false;
+    uint8_t tx[jseat::kLen] = {}; uint64_t tx_next = 0, tx_until = 0;
+};
+SeatState g_seat;
+void seat_reset(uint32_t match) { g_seat = SeatState(); g_seat.match = match; }   // under the pump mutex
 std::atomic<bool> g_rk_agree{false};        // ENHANCEMENT (test15): the open link has the ranked rules (Policy::agree), for pump_tick (Ack flag, host decision)
 std::atomic<uint64_t> g_rk_ranked_ms{0}, g_rk_friendly_ms{0};
 std::atomic<uint8_t> g_rk_ev{0};            // evidence bits since the last native_poll
@@ -1838,6 +1890,11 @@ void pump_tick(uint64_t t)
     if (g_rk_tx_left > 0 && g.link && g.plan_ready && t >= g_rk_tx_next) {
         g_rk_tx_left--; g_rk_tx_next = t + 100;
         for (const PeerSlots& r : g.plan.remotes) g.link->send(r.peer, g_rk_tx_buf, jrk::kReportLen);
+    }
+    // FIX (test17, Ranked 2 vs 2): this PC's seat to every other PC, repeated (datagrams; a slower PC may still be loading), for this match only
+    if (g_seat.own_ready && g_seat.match == g.match_k && g.link && g.plan_ready && t >= g_seat.tx_next && t < g_seat.tx_until) {
+        g_seat.tx_next = t + jseat::kTxEveryMs;
+        for (const PeerSlots& r : g.plan.remotes) g.link->send(r.peer, g_seat.tx, jseat::kLen);
     }
     // ENHANCEMENT (test14, online 1 vs 1): before the ended-match return below (the room between matches is where the next build happens)
     if (g.phase.load() != Phase::Off && g.link && g_one.is_open() && !g.plan.remotes.empty()) {
@@ -2421,6 +2478,89 @@ void load_feed()
     std::fprintf(stderr, "[net] TEST: %zu recorded input ticks from %s drive the local player (skipped %u)%s\n", g.feed.size(), fp, skip,
                  g.feed.empty() ? " (NONE: the file is missing or empty; the pad is used)" : "");
 }
+// FIX (test17, Ranked 2 vs 2 on rollback, jsp_net_seat.h; testers' test15 bundles, room 64): a ranked room's records are empty before its first fight, so a
+// 3-4 player ranked link is planned by the member order, and the builder then seats the players by pair (records 1/4/2/3): three PCs refused the session.
+// Each PC now sends its seat (member, plan slot, place in the builder's records) once the builder filled the records, and every PC remaps the rollback slots
+// at the session start from the seats of all PCs, checked against its own records (jseat::decide), or refuses. Ranked links of 3-4 players only.
+bool seat_read(jsp4::RoomView* rv, uint16_t* me)   // two readings of the records that agree (racy guest reads)
+{
+    jsp4::RoomView a, b; uint16_t ma = 0, mb = 0; uint8_t ca[4] = {1, 1, 1, 1}, cb[4] = {1, 1, 1, 1};
+    if (!jsp_native_room_read(a.member, ca, &ma) || !jsp_native_room_read(b.member, cb, &mb)) return false;
+    for (int i = 0; i < 4; i++) { a.com[i] = ca[i] != 0; b.com[i] = cb[i] != 0; if (a.com[i] != b.com[i] || a.member[i] != b.member[i]) return false; }
+    if (ma != mb) return false;
+    *rv = a; *me = ma; return true;
+}
+// This PC's seat, once the records are exact (main thread: every tick while armed, and at the session start). Cheap once made.
+void seat_prepare()
+{
+    if (!jseat::applies(g_rk.link, (int)g.plan.total_players) || test_bots()) return;
+    std::lock_guard<std::mutex> lk(g.pump.mutex());
+    if (g_seat.match != g.match_k) seat_reset(g.match_k);
+    g_seat.on = true;
+    if (g_seat.own_ready || g_seat.decided) return;
+    jsp4::RoomView rv; uint16_t me = 0;
+    if (!seat_read(&rv, &me)) return;
+    jseat::Seat s;
+    const jseat::Own o = jseat::own_seat(rv, me, (int)g.plan.total_players, g.plan.local_first, &s);
+    if ((int)o != g_seat.own_said) {
+        g_seat.own_said = (int)o;
+        if (o != jseat::Own::Ok) std::fprintf(stderr, "[net] ranked seats: this PC's seat waits: %s (member %u, records %s)\n", jseat::own_text(o), (unsigned)me, jseat::records_text(rv).c_str());
+    }
+    if (o != jseat::Own::Ok) return;
+    g_seat.own = s; g_seat.own_ready = true; g_seat.got.got(s.plan_slot, s);
+    jseat::encode(g.plan.session_id, g.match_k, s, g_seat.tx);
+    g_seat.tx_next = 0; g_seat.tx_until = now_ms() + jseat::kTxForMs;
+    std::fprintf(stderr, "[net] ranked seats: this PC (member %u, rollback slot %u of the plan) is in place %u of the builder records %s: sent to the other PCs\n",
+                 (unsigned)s.member, (unsigned)s.plan_slot, (unsigned)s.record + 1, jseat::records_text(rv).c_str());
+}
+std::string seat_list(const jseat::Seats& ss, int n)   // "slot 0: member 1 place 1, slot 1: -, ..." for the log block
+{
+    std::string t;
+    for (int i = 0; i < n && i < 4; i++)
+        t += (i ? ", " : "") + std::string("slot ") + std::to_string(i) + ": " +
+             ((ss.have >> i & 1) ? "member " + std::to_string((unsigned)ss.s[i].member) + " place " + std::to_string((unsigned)ss.s[i].record + 1) : std::string("-"));
+    return t;
+}
+// At the session start: waits (the game thread holds; at most jseat::kWaitMs) for the seat of every slot, decides and, agreed, remaps g.plan. "" = agreed;
+// else the on-screen refusal (starts "Rollback off"): the session is refused and the handshake Cancel ends the match on every PC (the game's own netcode plays).
+std::string seat_agree()
+{
+    const int n = (int)g.plan.total_players;
+    const uint8_t old_slot = g.plan.local_first;
+    const uint64_t t0 = GetTickCount64();
+    jseat::Verdict v = jseat::Verdict::Wait; jseat::Map mp; std::string why; jseat::Seats seen; jsp4::RoomView rv; uint16_t me = 0;
+    bool own = false, rd = false, fits = true;
+    for (;;) {
+        seat_prepare();
+        if (!rd) rd = seat_read(&rv, &me);
+        {
+            std::lock_guard<std::mutex> lk(g.pump.mutex());
+            own = g_seat.own_ready;
+            if (own && rd) v = jseat::decide(g_seat.got, n, rv, &mp, &why);
+            seen = g_seat.got;
+            const bool last = v != jseat::Verdict::Wait || GetTickCount64() - t0 >= jseat::kWaitMs;
+            if (last) g_seat.decided = true;   // later seats of this match are ignored
+            if (v == jseat::Verdict::Agreed) fits = jseat::apply(g.plan, mp);   // under the pump mutex: the pump thread reads g.plan.remotes
+            if (last) break;
+        }
+        Sleep(5);
+    }
+    std::fprintf(stderr, "[net] ranked seats, match %u, %u ms at the fight start: this PC member %u, rollback slot %u of the plan; builder records here %s; seats: %s\n",
+                 (unsigned)g.match_k, (unsigned)(GetTickCount64() - t0), (unsigned)me, (unsigned)old_slot, rd ? jseat::records_text(rv).c_str() : "not readable", seat_list(seen, n).c_str());
+    if (v == jseat::Verdict::Agreed && fits) {
+        std::fprintf(stderr, "[net] ranked seats: AGREED: %s; %s (this PC: rollback slot %u -> %u)\n", jseat::map_text(mp, n, seen).c_str(),
+                     mp.identity(n) ? "the plan already had the builder's places, nothing moves" : "the rollback slots now follow the builder's records on every PC",
+                     (unsigned)old_slot, (unsigned)g.plan.local_first);
+        return std::string();
+    }
+    std::string r;
+    if (v == jseat::Verdict::Agreed) r = jseat::refuse_text("the plan does not have one player per PC");
+    else if (v == jseat::Verdict::Refuse) r = jseat::refuse_text(why);
+    else if (!rd || !own) { jseat::Seat s; r = jseat::refuse_text(std::string("this PC's own seat: ") + (rd ? jseat::own_text(jseat::own_seat(rv, me, n, old_slot, &s)) : "the room records are not readable")); }
+    else r = jseat::wait_text(seen.have, n);
+    std::fprintf(stderr, "[net] ranked seats: REFUSED on this PC: %s\n", r.c_str());
+    return r;
+}
 void start_session(ppu_context* c)
 {
     load_feed();   // TEST: a recorded fight drives the local player (JSP_ROLLBACK_INPUTS; nothing without it)
@@ -2481,6 +2621,8 @@ void start_session(ppu_context* c)
             }
         }
     }
+    // FIX (test17, Ranked 2 vs 2 on rollback): a ranked 3-4 player link takes the builder's places, agreed by every PC, before the slot check below
+    if (native_online && why.empty() && !test_bots() && jseat::applies(g_rk.link, (int)g.plan.total_players)) why = seat_agree();
     if (native_online && why.empty()) {
         const int slot = jsp_native_fight_slot();
         if (slot != (int)g.plan.local_first)   // with 3-4 players the claims made them equal (HELO claim = room record index); a mismatch means the records moved
@@ -2592,9 +2734,10 @@ void start_session(ppu_context* c)
     audio_lock_start();
     jsp_stepper_lockstep_start(g.sess.host_abort_handle());   // FIX (rollback determinism): 2 vblanks per flip in the live ticks too (jsp_stepper.cpp); the frame clock's failure goes to this session's keepalive worker
     guest_clock_start();
+    regs_prime();   // FIX (test16 review): the register hold's settings, read before any hold (also when the sound barrier is off)
     cri_lock_start();
     nullcall_start();   // FIX (test13): the NULL-call loop guard (JSP_NET_NULLCALL_GUARD)
-    loader_start();     // STRUCTURAL (test13): the loader boundary wait (JSP_NET_LOADER_WAIT=1 only)
+    loader_start();     // STRUCTURAL (test13): the loader boundary wait (FIX test16: on unless JSP_NET_LOADER_WAIT=0)
     jsp_sound_preload_fight_start();   // FIX (test8 sound-barrier hitches): logs how much of the sound archive is still in RAM, reads the rest again
     show("Connecting to opponent...");
 }
@@ -2772,6 +2915,7 @@ void boundary(ppu_context* c)
         end_with(t, quiet); return;
     }
     if (ph == Phase::Handshake && g.m2_started.load()) { g.phase = Phase::Armed; ph = Phase::Armed; log("phase", "armed (settings agreed, waiting for the first fight tick)"); }
+    if (ph == Phase::Armed && g_rk.link) seat_prepare();   // FIX (test17, Ranked 2 vs 2): this PC's seat as soon as the builder filled the records
     // ENHANCEMENT (same-link rematch): a match re-armed after a fight waits until that fight is off the screen, then forgets it (the hash anchored again on the ended
     // fight's scene would freeze the next fight's count), so the session starts at the NEXT fight's anchor. jsp_net_match_begin releases it at once.
     if (ph == Phase::Armed && g.fresh_gate) {
@@ -2812,7 +2956,8 @@ void boundary(ppu_context* c)
     }
     // FIX (test13, room 34): a guest thread loops on NULL calls (the guest state is broken): end now, the other PCs are told why (the gate gave up on it already)
     if (nullcall_tick()) { g.sess.abort(kNullCallEnd); send_failure_cancel(); end_with(std::string("Match ended: ") + kNullCallEnd); return; }
-    if (loader_wait_on() && !g.bench) loader_wait();   // STRUCTURAL (test13, off by default): the saves / restores of this iteration see the loader idle
+    loader_iteration_begin();   // FIX (test16 review): one loader-wait budget for this iteration
+    if (loader_wait_on() && !g.bench) loader_wait();   // STRUCTURAL (test13; on by default since test16): the saves / restores of this iteration see the loader idle
     const int64_t hz_s0 = hz.armed ? qpc_now() : 0;   // DIAGNOSTIC (per-hitch line): the session part (GekkoNet update, the save or restore it calls, the time-sync stretch)
     const uint64_t u0 = g.glue->updates();
     jsx::Op op = g.glue->iteration(true);   // update is called whenever the stepper has nothing queued (skipping it for pacing stalled both peers in a two-copy test)
@@ -2842,7 +2987,7 @@ void boundary(ppu_context* c)
         const int64_t h0 = qpc_now();
         while (op.kind != jsx::OpKind::Run && qpc_ms(h0, qpc_now()) < 400.0 && !g.sess.failed()) {
             Sleep(1); g.sess.poll();
-            if (loader_wait_on()) loader_wait();   // STRUCTURAL (test13, off by default): as before the first iteration
+            if (loader_wait_on()) loader_wait();   // STRUCTURAL (test13; on by default since test16): as before the first iteration
             const uint64_t u1 = g.glue->updates();
             const int64_t hu0 = hz.armed ? qpc_now() : 0;   // DIAGNOSTIC (per-hitch line): the update and any save it calls are session time, not hold
             op = g.glue->iteration(true);
@@ -3225,6 +3370,20 @@ bool conn_open(const Conn& c, std::string* why, jpno::Refusal* code)
                 }
                 return;
             }
+            if (n && d[0] == jseat::kTag) {   // FIX (test17, Ranked 2 vs 2): another PC's seat (jsp_net_seat.h), of this link's current match only
+                uint64_t sid = 0; uint32_t mk = 0; jseat::Seat s;
+                if (g.plan_ready && g_rk.link && jseat::decode(d, n, &sid, &mk, &s) && sid == g.plan.session_id && mk == g.match_k) {
+                    if (g_seat.match != mk) seat_reset(mk);
+                    g_seat.on = jseat::applies(g_rk.link, (int)g.plan.total_players);
+                    if (g_seat.on && !g_seat.decided) {   // the sender's slot as this PC's plan has it (the plan is remapped only once decided)
+                        int from = -1; for (const PeerSlots& r : g.plan.remotes) if (r.peer == peer && r.count == 1) from = r.first_slot;
+                        if (g_seat.got.got(from, s))
+                            std::fprintf(stderr, "[net] ranked seats: PC %u (rollback slot %d) is member %u in place %u of its builder records\n", (unsigned)peer, from, (unsigned)s.member, (unsigned)s.record + 1);
+                        else if (g_seat.got.clash) std::fprintf(stderr, "[net] ranked seats: a seat of PC %u does not fit the plan: %s\n", (unsigned)peer, g_seat.got.clash_text.c_str());
+                    }
+                }
+                return;
+            }
             if (g.flow.route(peer, d, n, ms)) {   // ENHANCEMENT (post-game / pick): a 'P' / 'C' message of that peer (before match_peek: it belongs to the match that ended)
                 if (!g.flow.is_open() && g.flow.off_hellos() == 1)   // FIX (pick7): the other PC asks for the menu, this one runs none (once per link)
                     std::fprintf(stderr, "[net] postgame: the other PC has JSP_ROLLBACK_PICK=1, %s: the after-match menu stays off on both PCs for this link\n",
@@ -3264,7 +3423,8 @@ void conn_close()
           if (g_one.cool_until() > t) std::fprintf(stderr, "[net] 1v1: link closed: the host's start waits %llu s (the other PC may still hold 1 vs 1)\n", (unsigned long long)(jsp1::kCooldownMs / 1000));
       }
       g_one_block = 0; g_one_plan_block = 0; g_one_offer_now = -1; g_one_link = false;
-      g_rk_reps = jrk::Reports(); g_rk_tx_left = 0; }   // FIX (test15 review M5): the end reports belong to the link (a running watch ends at its time)
+      g_rk_reps = jrk::Reports(); g_rk_tx_left = 0;   // FIX (test15 review M5): the end reports belong to the link (a running watch ends at its time)
+      seat_reset(0); }                                  // FIX (test17): and so do the seats
     g.rz.reset(); g.rrz = nullptr;    // the rendezvous uses the re-psn client and the hub: first
     g.rp.reset();                     // leaves the room, closes the server connection, takes its hooks off the mux
     g.hub.reset();
@@ -3436,6 +3596,7 @@ void native_poll()
     if (g_vmsg_until && (now >= g_vmsg_until || g_hud_idle == 0)) { g_vmsg_until = 0; if (g.shown == g_vmsg) show(""); }   // the version mismatch line: until the fight or its time
     uint64_t room = 0; int members = 0, max = 0, own = 0; char peer[64] = {};
     const int st = ps3_np_matching2_room(&room, &members, &max, &own, peer, (int)sizeof peer);
+    if (st == 2 && room && room != g_rk.cur_room) { g_rk.prev_room = g_rk.cur_room; g_rk.cur_room = room; }   // FIX (test17, diagnostics): a ranked pair room comes before its battle room
     const int mp = max_players(), want = st == 2 ? jsp4::link_players(members, test_bots(), mp) : 0;   // ENHANCEMENT (4-player online): 2..4, 0 = no link
     // ENHANCEMENT (test14, Ranked Match, jsp_net_ranked.h): the room's kind (from the scene that drives the matching) and what a link may do in it
     // FIX (review 1, 2): logged per room in every mode; acted on only with JSP_ROLLBACK_RANKED_DETECT=1, and only when a link OPENS (an open link keeps its rules)
@@ -3591,6 +3752,7 @@ void native_poll()
         }
         std::fprintf(stderr, "[net] native room %llu: slot claim by %s (member %u, records %u/%u/%u/%u)\n", (unsigned long long)room, jsp4::claim_text(cl), (unsigned)me,
                      (unsigned)rv.member[0], (unsigned)rv.member[1], (unsigned)rv.member[2], (unsigned)rv.member[3]);
+        g_rk.plan_claim = std::string(jsp4::claim_text(cl)) + " (member " + std::to_string((unsigned)me) + ", records " + jseat::records_text(rv) + ")";   // FIX (test17, diagnostics)
         if (peer[0]) expect.push_back(rollback_name(peer));   // ASSUMPTION: patch 7924 names only the first other member; the others stay unnamed in a give-up text
     }
     // ENHANCEMENT (test14): the link takes the rules of the room's kind now, for its whole life (set before the pump thread starts; conn_close clears them)
@@ -3600,6 +3762,9 @@ void native_poll()
     if (!g_nat.link) { g_rk.link = false; g_rk.lp = jrk::Policy(); g_rk_decides.store(false); g_rk_agree.store(false); }   // not opened (a refusal before conn_open): no rules left behind
     if (g_nat.link && g_rk.link)
         log("ranked", "rollback link for a ranked room (JSP_ROLLBACK_RANKED=1, EXPERIMENTAL): one fight, no after-match menu, the host decides go / cancel before Start, the takeover arms once the other PC's session is connected");
+    if (g_nat.link && g_rk.link && want > 2)   // FIX (test17, diagnostics): the first line of the seat block of this link
+        std::fprintf(stderr, "[net] ranked seats: room %llu (this PC was in room %llu before it), %d players, slot claim by %s; the places are agreed from the builder's records at the fight start\n",
+                     (unsigned long long)room, (unsigned long long)g_rk.prev_room, want, g_rk.plan_claim.c_str());
 }
 // A newer match of the other side was seen (the pump's match_peek): follow it while this side is armed or waiting. An ended match follows only on a link that
 // re-arms by itself (native); a start-up or lobby link that ended stays ended (unchanged) unless jsp_net_match_begin arms it.
@@ -3736,8 +3901,14 @@ void pick_frame()
     const uint32_t edges = g_pk_edges.exchange(0);
     const unsigned long long rs = jsp_native_room_seen_ms();
     const bool fight_now = g_hud_idle < 5, room_now = rs && now - rs < 500 && g_hud_idle >= kHudIdleFrames;
-    static const int skip = pk_setting("JSP_PICK_SKIP", 1), host_start = pk_setting("JSP_PICK_HOST_START", 1), join_ready = pk_setting("JSP_PICK_JOIN_READY", 2),
-                     native_page_set = pk_setting("JSP_PICK_NATIVE_PAGE", 0);
+    // ENHANCEMENT (test15 tester request, owner: default off): JSP_MENU_AUTO=1 lets the port press through the screens, the host's start, the joiner's
+    // Ready and the notice boxes for the players (test15's behaviour); off (the default), the players press themselves (jsp_menu_auto.h)
+    static const bool menu_auto = [] { char b[8] = {}; return jsp_setting_get(jma::kKey, b, sizeof b) && jma::on(b); }();
+    static const jma::Presses mp = jma::presses(menu_auto, pk_setting("JSP_PICK_SKIP", 1), pk_setting("JSP_PICK_HOST_START", 1), pk_setting("JSP_PICK_JOIN_READY", 2));
+    static const int skip = mp.skip, host_start = mp.host_start, join_ready = mp.join_ready, native_page_set = pk_setting("JSP_PICK_NATIVE_PAGE", 0);
+    static const bool box_cross = mp.box;
+    { static bool said = false; if (!said) { said = true; std::fprintf(stderr, "[net] postgame: automatic menu presses %s (%s=%s)\n", menu_auto ? "on" : "off: the players press through the screens and the room",
+                                                                       jma::kKey, menu_auto ? "1" : "0, the default"); } }
     static const bool native_sel = [] { char b[8] = {}; return jsp_setting_get(jsps::kKey, b, sizeof b) && jsps::key_on(b); }();
     static const int native_page = native_sel ? 0 : native_page_set;   // JSP_PICK_NATIVE_SELECT=1 replaces the host-only page
     bool page_give_up = false;
@@ -3927,7 +4098,10 @@ void pick_frame()
         if (g_nat.link) {
             const uint64_t room = g_nat.room;
             native_close(self ? "post-game: this player left" : "post-game: the round ended without this link");
-            if (self) g_nat.given_up = room;
+            // FIX (test15 field): with 2 players this PC's own Leave no longer gives the room up (jspm4::leave_gives_room_up): the room is paired again
+            // (fresh tries: this link worked), so a fight that still starts in it is rollback with the 1 vs 1 agreement, never the delay 2 vs 2
+            if (jspm4::leave_gives_room_up(nplayers, act)) g_nat.given_up = room;
+            else if (jspm4::leave_pairs_again(nplayers, act)) { g_nat.tries = 0; log("native room", "post-game leave: the room is paired again while this game is still in it (rollback and 1 vs 1 stay)"); }
             // ENHANCEMENT (test13, 3-4 players): another player chose to go (or its game froze / its window closed): the room goes on for the others, and the
             // link is planned again for them once the leaver is out of the room (native_poll, jspm4::leave_gate; at most jspm4::kLeaveWaitMs)
             else if (jspm4::leave_wait_applies(nplayers, act, pg_reason)) {
@@ -3970,7 +4144,7 @@ void pick_frame()
     // the player's own Square in the last 30 s (their Battle settings page), not while the picker holds the pad, not on the host's native-page steps.
     // The fight's own loading (the host's "Go to battle" worked) also hides the room page: once the online loading scene ran after the room was reached,
     // no more Crosses this round (BoxCross::loading; a Cross there could skip a screen on one PC only).
-    {   // jspd::BoxCross (host-tested)
+    if (box_cross) {   // jspd::BoxCross (host-tested); JSP_MENU_AUTO off: the player closes the box
         jspd::BoxIn bi;
         bi.reached = jspd::box_reached(u.drive == PkDrive::Room || u.drive == PkDrive::Start, u.drive == PkDrive::Manual, u.room_seen);   // FIX (review N1)
         bi.room_now = room_now; bi.fight_now = fight_now; bi.capture = capture; bi.blocked = block && open; bi.room_since = u.room_since; bi.loading_seen = jsp_native_loading_seen_ms();
@@ -3992,6 +4166,10 @@ void pick_frame()
     // "Fight again" (its end-of-fight menu), "Select character", "Battle Character" / "Support Character" (the room), "Leave the room?" (its
     // own confirm). Buttons are the game's glyphs in its guide strip, not words.
     using jpskin::Guide; using jpskin::Line;
+    // JSP_MENU_AUTO off: the host's start is by hand; once every PC is in the room with the picks agreed (the start block lets its Cross through) the room
+    // band (or the locked Character Select window) says so, for as long as it holds
+    const char* const kReadyByHand = jma::kReadyByHand;
+    const bool host_ready_by_hand = jma::host_ready_by_hand(host_start, host, start_ok, u.drive == PkDrive::Room, u.ps.active());
     if (u.drive == PkDrive::Prompt) {
         if (u.leave_ask && !v.locked && v.outcome == jspg::PENDING) {
             pn.kind = jpskin::DIALOG; pn.title = "Leave the match?"; pn.rows = { { pk_word("BUT_017", "Leave"), "" } }; pn.sel = 0;
@@ -4038,8 +4216,9 @@ void pick_frame()
         pn.kind = jpskin::MENU; pn.title = "Character Select"; pn.room = true;   // the same window, settled: same place and width
         pn.lines.push_back(Line{ round_status, jpskin::WHITE });
         for (const std::string& l : who) pn.lines.push_back(Line{ l, jpskin::GREY });
-    } else if (u.drive == PkDrive::ToRoom) pn.band = (rematch ? pk_word("PAU_011", "Fight again") : pk_word("PAU_009", "Re-select character(s)")) + ": back to the room...";
-    else if (u.drive == PkDrive::Room) { pn.band = native_page == 1 && host && picking && u.page != 9 ? "Choose on the Battle settings page, then come back to the room" : round_status; pn.room = true; }
+        if (host_ready_by_hand) pn.lines.push_back(Line{ kReadyByHand, jpskin::AMBER });   // JSP_MENU_AUTO off: in the window, never under it
+    } else if (u.drive == PkDrive::ToRoom) pn.band = (rematch ? pk_word("PAU_011", "Fight again") : pk_word("PAU_009", "Re-select character(s)")) + jma::to_room_tail(skip);
+    else if (u.drive == PkDrive::Room) { pn.band = native_page == 1 && host && picking && u.page != 9 ? "Choose on the Battle settings page, then come back to the room" : host_ready_by_hand ? kReadyByHand : round_status; pn.room = true; }
     else if (u.drive == PkDrive::Start) { pn.band = "Starting the next fight..."; pn.room = true; }   // room bands: top left, under the room's header
     if (now < u.notice_until && (pn.band.empty() || u.drive == PkDrive::Off || u.drive == PkDrive::Manual)) pn.band = u.notice;
     const std::string key = pn.key();
@@ -4082,6 +4261,15 @@ extern "C" void jsp_net_game_install(void)
         const uint32_t folded = jfi::fold_build(net_build, fm, wake, cpt);
         if (folded != net_build) std::fprintf(stderr, "[net] sound barrier switches not at their defaults (%s): build word %08x -> %08x (the other PCs need the same values)\n",
                                               jfi::switch_text(fm, wake, cpt).c_str(), net_build, folded);
+        net_build = folded;
+    }
+    // FIX (test16 review, should-fix c): the loader barrier and the snapshot site rule's idle-site wait, folded the same way (jrg::fold_guard_build; defaults: unchanged).
+    // JSP_SNAPSHOT_SITE_IDLE is read as jsp_snapshot.cpp reads it (the environment).
+    {
+        const char* si = std::getenv("JSP_SNAPSHOT_SITE_IDLE"); const bool site_idle = !(si && si[0] == '0'); const bool ld = loader_wait_on();
+        const uint32_t folded = jrg::fold_guard_build(net_build, ld, site_idle);
+        if (folded != net_build) std::fprintf(stderr, "[net] rollback guard switches not at their defaults (JSP_NET_LOADER_WAIT=%d JSP_SNAPSHOT_SITE_IDLE=%d): build word %08x -> %08x (the other PCs need the same values)\n",
+                                              ld ? 1 : 0, site_idle ? 1 : 0, net_build, folded);
         net_build = folded;
     }
     g_net_build = net_build;
@@ -4287,6 +4475,7 @@ extern "C" int jsp_pick_pressing(void)
 // for the first datagrams to leave the socket. A fight in progress is left to the session's own disconnect. JSP_PICK_QUIT_TELL=0: as before (nothing).
 extern "C" void jsp_net_quitting(void)
 {
+    g_net_quit.store(true);   // FIX (test16 review): the loader barrier stops waiting (any phase)
     if (!g_installed || g.bench || !pick_on() || !pick_quit_tell_on()) return;
     bool told = false; int n = 2;
     {

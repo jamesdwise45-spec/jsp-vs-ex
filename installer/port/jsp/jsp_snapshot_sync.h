@@ -124,6 +124,13 @@ struct Cfg {
     // site_refuse_ms instead of site_wait_ms. If it is still away then, the gate REFUSES the restore (GateResult::site_refused, ok = false, nothing was copied): the
     // caller ends the fight in order instead of running on with a helper thread out of step with the restored memory. Safe threads keep the short give-up.
     unsigned site_refuse_ms = 0; uint64_t site_safe_mask = 0;
+    // FIX (test16, int16-proof-b: "site REFUSED: tid 18 lr 0x0052E658 -> 0x00000000, parked at another wait site", the session ended): a thread whose save-time
+    // site is one of its IDLE waits (idle_lr; the port adds the file loader's 0x0052E658 and the park roles' idle sites) and that is parked elsewhere now is in the middle of a job it took
+    // after the save: it comes back to that idle wait when the job ends, so it gets the long wait (site_refuse_ms) like a running thread, not the 50 ms refusal.
+    // The opposite direction (busy at the save, idle now: test13 review, 0x00538404 -> 0x0052E658) still cannot come back and is still refused at once.
+    uint32_t idle_lr[8] = {}; int n_idle = 0;
+    void add_idle(uint32_t lr) { if (n_idle < 8) idle_lr[n_idle++] = lr; }
+    bool is_idle(uint32_t lr) const { for (int i = 0; i < n_idle; i++) if (idle_lr[i] == lr) return true; return false; }
     bool strict = false;                    // JSP_SNAPSHOT_SYNC_STRICT=1: threads running guest code or unclassified HLE calls also block
     uint32_t self_tid = 0;                  // the calling (main) thread: not suspended, not judged
     uint32_t nid_parked[16]; int n_parked = 0;     // HLE imports that block waiting for something (sys_lwcond_wait, timers, ...)
@@ -210,7 +217,7 @@ inline Verdict judge(const View& v, const View* saved, const Cfg& c)
             if (saved->t_kind[t] == v.t_kind[t] && saved->t_id[t] == v.t_id[t] && saved->t_lr[t] == v.t_lr[t]) continue;
             if (!d.site_moved) { d.site_tid = (uint32_t)t; d.site_lr_was = saved->t_lr[t]; d.site_lr_now = v.t_lr[t]; }
             d.site_moved++; d.site_mask |= jtb::thread_bit((uint32_t)t);
-            if (classify_thread(v.t_kind[t], v.t_id[t], c) != TC::Parked) d.site_running |= jtb::thread_bit((uint32_t)t);
+            if (classify_thread(v.t_kind[t], v.t_id[t], c) != TC::Parked || c.is_idle(saved->t_lr[t])) d.site_running |= jtb::thread_bit((uint32_t)t);   // FIX (test16): idle at the save = can come back
         }
     if (d.site_moved) { d.notes |= NSiteMoved; if (c.block_site) d.reasons |= SiteMoved; }
     if (c.roles) {   // park points

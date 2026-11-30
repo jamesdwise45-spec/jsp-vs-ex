@@ -480,6 +480,98 @@ inline Art load_art(jmods::Io& io, std::vector<std::string>& log)
     return art;
 }
 
+// ---- the Training / Ghost menu's "Style A" pieces (lane menu-a; the owner 2026-11-29: "Style A", the Battle Modes look) ------------------
+// The Main Menu's screen parts and the label pictures the menu's two cut-out faces are made from (jsp_label_face.h). Read at run time from
+// the player's disc copy like everything above; the repository keeps only these names. Every piece is optional: the painter falls back
+// piece by piece (jsp_train_skin.h).
+struct LabelSrc { std::string name, text; Image img; };   // a pre-rendered label picture and the US words on it
+struct MenuA {
+    Image comic_up[7], comic_dn[7];        // common_bg: the comic strips (0 red, 5 purple, ...)
+    Image title_bar;                       // main_title_bar_000: the dark diagonal title slab
+    Image sweep, fire;                     // main_menu_pl_001 (gold sweep of the selected row), main_menu_fire_001 (flame, additive)
+    Image help_pl, gold_line;              // main_pl_000 (help bar), map_line_001 (thin gold line)
+    Image deco, band2;                     // pause_pldeco_000 (panel corner), pause_gurade_001
+    Image yaz;                             // yazirusi_000 (Options' value arrow, pointing right)
+    Image grade0, grade1;                  // grade_ar_000 / 001: the volume bar track and fill
+    Image level[10];                       // level_000..009: the chevrons (yellow to red)
+    Image locked;                          // locked_000: the padlock
+    std::vector<LabelSrc> chrome_off, chrome_on, gold;
+    bool frame_ok() const { return comic_up[0].ok() && comic_dn[0].ok() && title_bar.ok() && sweep.ok() && help_pl.ok() && gold_line.ok(); }
+};
+// The US words of the label pictures (texture name -> text); the cutter needs the text to name the letters it finds.
+inline const std::vector<std::pair<const char*, const char*>>& menu2_words()
+{
+    static const std::vector<std::pair<const char*, const char*>> w = {
+        { "cross_000", "Download Save Data" }, { "cross_001", "Upload Save Data" }, { "freebattle_000", "2 Players" }, { "freebattle_001", "1 Player" },
+        { "gallery_000", "Battle Replay" }, { "gallery_003", "Character Info" }, { "main_000", "Pursuit Arc" }, { "main_001", "Investigation Arc" },
+        { "main_002", "Hope Arc" }, { "main_003", "Dynamic Arc" }, { "mainmode_000", "Continue" }, { "mainmode_001", "New Game" },
+        { "online_000", "Player Settings" }, { "online_001", "Battle Records" }, { "online_002", "Rankings" }, { "online_003", "Friendly Match" },
+        { "online_004", "Rank Match" }, { "option_000", "Cross-Save" }, { "option_001", "BGM Editor" }, { "option_002", "Sound Settings" },
+        { "option_003", "Display Settings" }, { "option_004", "Control Settings" }, { "replay_000", "Delete Replay Data" }, { "replay_001", "Watch Replay" } };
+    return w;
+}
+inline MenuA load_menu_a(jmods::Io& io, std::vector<std::string>& log)
+{
+    MenuA m;
+    // an SRD / SRDV pair two packages deep: <cpk entry _m / _v> > <inner _m / _v pak> > <srd / srdv>
+    auto pair = [&](const jmods::Archive& a, const std::string& m_path, const std::string& inner, const std::string& srd, Bytes& s, Bytes& v,
+                    std::map<std::string, std::pair<Bytes, Bytes>>& cache) {
+        auto& c = cache[m_path];
+        if (c.first.empty() && c.second.empty()) {
+            std::string v_path = m_path; const size_t k = v_path.rfind("_m.pak"); if (k != std::string::npos) v_path.replace(k, 6, "_v.pak");
+            if (!cpk_get(io, a, m_path, c.first) || !cpk_get(io, a, v_path, c.second)) { c.first.clear(); c.second.clear(); }
+        }
+        std::string iv = inner; const size_t k = iv.rfind("_m.pak"); if (k != std::string::npos) iv.replace(k, 6, "_v.pak");
+        Bytes pm, pv;
+        if (c.first.empty() || !stpk_get(c.first, inner, pm) || !stpk_get(c.second, iv, pv) || !stpk_get(pm, srd, s) || !stpk_get(pv, srd + "v", v)) {
+            log.push_back(srd + ": not found"); return false;
+        }
+        return true;
+    };
+    std::map<std::string, std::pair<Bytes, Bytes>> cache;
+    const jmods::Archive p = jmods::load_archive(io, "partition_op_progress_ps3.cpk");
+    if (p.rows.empty()) log.push_back("partition_op_progress_ps3.cpk: " + (p.err.empty() ? std::string("no entries") : p.err));
+    else {
+        Bytes s, v;
+        const std::string mm = "progress/mainmenu/progress_scene_mainmenu_US_m.pak";
+        if (pair(p, mm, "mainmenu_US_m.pak", "main_menu_US.srd", s, v, cache)) { m.sweep = srd_image(s, v, "main_menu_pl_001.png"); m.fire = srd_image(s, v, "main_menu_fire_001.png"); }
+        if (pair(p, mm, "mainmenu_US_m.pak", "main_menu2_US.srd", s, v, cache))
+            for (const auto& w : menu2_words()) {
+                LabelSrc a{ std::string("menu2_off_tx_") + w.first, w.second, srd_image(s, v, std::string("menu2_off_tx_") + w.first + ".png") };
+                LabelSrc b{ std::string("menu2_on_tx_") + w.first, w.second, srd_image(s, v, std::string("menu2_on_tx_") + w.first + ".png") };
+                if (a.img.ok()) m.chrome_off.push_back(std::move(a));
+                if (b.img.ok()) m.chrome_on.push_back(std::move(b));
+            }
+        if (pair(p, mm, "mainmenu_US_m.pak", "main_title2_US.srd", s, v, cache)) {
+            m.title_bar = srd_image(s, v, "main_title_bar_000.png");
+            static const char* const t[8] = { "J-Adventure", "Free Battle", "J-Customize", "J-Point Shop", "Online Battle", "Gallery", "Options", "Arcade" };
+            for (int i = 0; i < 8; i++) { LabelSrc a{ "main_title_tx_00" + std::to_string(i), t[i], srd_image(s, v, "main_title_tx_00" + std::to_string(i) + ".png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
+        }
+        if (pair(p, mm, "mainmenu_US_m.pak", "main_title_US.srd", s, v, cache)) { LabelSrc a{ "_rgb8_main_title_tx_000", "Main Menu", srd_image(s, v, "_rgb8_main_title_tx_000.png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
+        if (pair(p, mm, "mainmenu_US_m.pak", "main_pl_US.srd", s, v, cache)) m.help_pl = srd_image(s, v, "main_pl_000.png");
+        if (pair(p, "progress/bg/progress_bg_ALL_m.pak", "common_bg_ALL_m.pak", "common_bg.srd", s, v, cache))
+            for (int i = 0; i < 7; i++) { m.comic_up[i] = srd_image(s, v, "comic_up_00" + std::to_string(i) + ".png"); m.comic_dn[i] = srd_image(s, v, "comic_dn_00" + std::to_string(i) + ".png"); }
+        if (pair(p, "progress/option/progress_scene_option_ALL_m.pak", "option_screen_ALL_m.pak", "option_screen.srd", s, v, cache)) {
+            m.yaz = srd_image(s, v, "yazirusi_000.png"); m.grade0 = srd_image(s, v, "grade_ar_000.png"); m.grade1 = srd_image(s, v, "grade_ar_001.png");
+            for (int i = 0; i < 10; i++) m.level[i] = srd_image(s, v, "level_00" + std::to_string(i) + ".png");
+        }
+        if (pair(p, "progress/option/progress_scene_option_US_m.pak", "option_title_US_m.pak", "option_title_US.srd", s, v, cache)) {
+            static const char* const t[4] = { "Control Settings", "Display Settings", "Sound Settings", "BGM Editor" };
+            for (int i = 0; i < 4; i++) { LabelSrc a{ "option_title_tx_00" + std::to_string(i), t[i], srd_image(s, v, "option_title_tx_00" + std::to_string(i) + ".png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
+        }
+        const std::string ms = "progress/map_select/progress_scene_map_select_US_m.pak";
+        if (pair(p, ms, "map_select_bgm_US_m.pak", "bgmselect_US.srd", s, v, cache)) { m.gold_line = srd_image(s, v, "map_line_001.png"); m.locked = srd_image(s, v, "locked_000.png"); }
+        if (pair(p, ms, "map_select_map_US_m.pak", "mapselect_US.srd", s, v, cache)) { LabelSrc a{ "map_title_tx_000", "Stage Select", srd_image(s, v, "map_title_tx_000.png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
+        if (pair(p, ms, "map_select_time_US_m.pak", "timeselect_US.srd", s, v, cache)) { LabelSrc a{ "map_title_tx_002", "Time Limit", srd_image(s, v, "map_title_tx_002.png") }; if (a.img.ok()) m.gold.push_back(std::move(a)); }
+    }
+    const jmods::Archive b = jmods::load_archive(io, "partition_op_battle_ps3.cpk");
+    Bytes s, v;
+    if (!b.rows.empty() && pair(b, "battle/resident/battle_resident_ALL_m.pak", "pause_menu_ALL_m.pak", "pause_menu_ALL_PS3.srd", s, v, cache)) {
+        m.deco = srd_image(s, v, "pause_pldeco_000.png"); m.band2 = srd_image(s, v, "pause_gurade_001.png");
+    }
+    return m;
+}
+
 }  // namespace jpart
 
 #endif
