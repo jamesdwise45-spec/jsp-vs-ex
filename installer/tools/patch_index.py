@@ -65,7 +65,7 @@ def describe(path):
     return what, files, (named or funcs), envs
 
 
-# int/test16 lane anchors (D:/jsp-audit/workflow/INT16.md): one generated row at the END of each lane's patch range, so two lanes'
+# int/test16 lane anchors: one generated row at the END of each lane's patch range, so two lanes'
 # rows never touch the same lines of INDEX.md (a merge of two lanes then has no textual conflict here). (last number, lane, range)
 LANE_ANCHORS = [("7999", "hdtex", "7990-7999"), ("8009", "gfx-renderer", "8001-8009"), ("8019", "gfx-cel", "8011-8019"),
                 ("8029", "gfx-fx", "8021-8029"), ("8039", "gfx-pace", "8031-8039")]

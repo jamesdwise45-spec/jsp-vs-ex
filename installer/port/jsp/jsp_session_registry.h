@@ -119,7 +119,7 @@ inline constexpr LocalSetting kLocalOnly[] = {
     { "LIGHT", "video: presentation only (toolkit 8005, present-time shadow lift / highlight shoulder; LIGHT_SHADOWS/SHOULDER)" },
     { "HDR", "video: presentation only (toolkit 8007, HDR10 output when the display is in HDR mode; HDR_PAPER_WHITE/PEAK)" },
     { "MODEL_PREVIEW", "video: presentation only (off in a rollback run)" },
-    // int/test16 LANE ANCHORS (D:\jsp-audit\workflow\INT16.md): each lane adds its kLocalOnly lines ONLY directly under its own anchor,
+    // int/test16 LANE ANCHORS: each lane adds its kLocalOnly lines ONLY directly under its own anchor,
     // one line per setting, so parallel lanes never edit the same lines. gfx-renderer (toolkit 8001-8009) keeps DOWNSAMPLE after SHARPEN.
     // anchor gfx-renderer 8001-8009
     // anchor gfx-cel 8011-8019
