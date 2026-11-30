@@ -86,6 +86,7 @@ jobs:
           - Training: the "Support Cooldown" row is now "Infinite Support" (On = no cooldown, Off = normal cooldown).
           - Known: inviting a partner in Ranked doesn't work yet. Use a Friendly Match room to play with a friend.
           - Known: online, a match can pause briefly while the game loads from disc.
+          - Ranked 2v2 with rollback (JSP_ROLLBACK_RANKED=1) now agrees on the players' places at the fight start. If rollback still turns off, send the support bundle: its 'ranked seats' lines say why.
 
           ### Ghost Training (new)
           - In Training, the pause menu offers "Fight <ghost> (Level)". The first pause takes you straight there.
@@ -102,14 +103,14 @@ jobs:
           - First start picks a good resolution for your screen, with a safe mode if something goes wrong.
           - Downsampling is on by default when the render scale is above 1.
           - New "Remaster (recommended)" box at the top of the launcher's Graphics tab: tick it for the improved look (sharper image, smoother cel edges, softer effects and shadows, colour grading, bloom and lighting), untick it to go back to stock.
-          - Every graphics option only changes how the game looks on your screen. None affects online matches. Ranked stays 16:9.
+          - Every graphics option only changes how the game looks on your screen. None affects online matches. Ranked keeps the original 16:9 picture.
 
           ### HD texture pack (separate download, US disc only)
           - The HD pack is attached below as numbered volume files (jsphd-<version>.pak.000, .001, ...), each with a .sha256 file.
           - To install:
             1. Download every volume.
             2. Optional: check each one with \`certutil -hashfile <file> SHA256\` against its .sha256 file.
-            3. Make a folder named \`hdtex\` next to jsp-launcher.exe and put all the volumes in it.
+            3. Put all the volumes in the \`hdtex\` folder inside your install folder (by default C:\Program Files\JSP Fan Revival; make the folder if it is not there). Windows will ask for permission.
           - The pack only unlocks with your own US disc (BLUS31519). With any other disc the game uses the original textures.
           - HD textures switch on once the pack is in the folder. You can untick "HD textures" in the launcher.
           - The launcher's Graphics tab shows the pack status.
@@ -121,7 +122,7 @@ jobs:
           ## From test15
 
           - **Uninstall test14 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test15 on every PC. **Everyone in the room needs test15.**
-          - **Ranked Match on rollback: off by default, please test it if you can get 4 PCs together.** A Rank Match is 2 vs 2 with a partner, so a ranked fight needs two pairs: 4 PCs, all on test15. To try it, add the line JSP_ROLLBACK_RANKED=1 to play_settings.txt on all 4 PCs (every PC must have the same setting, or rollback is cancelled for that fight with a message and the game's own netcode plays it). With it on, the Rank Match tile says ROLLBACK. If a player quits or disconnects before the final KO, the players who stayed get the win; if the games get out of step (a desync), the match gives no result. Please send the support bundles from all 4 PCs after a ranked session. Without the line, Rank Match plays on the game's own netcode as in test14.
+          - **Ranked Match on rollback: off by default, please test it if you can get 4 PCs together.** A Rank Match is 2 vs 2 with a partner, so a ranked fight needs two pairs: 4 PCs, all on test15. (In test16 this is the Ranked 2v2 line under Fixes: the PCs now agree on the players' places at the fight start.) To try it, add the line JSP_ROLLBACK_RANKED=1 to play_settings.txt on all 4 PCs (every PC must have the same setting, or rollback is cancelled for that fight with a message and the game's own netcode plays it). With it on, the Rank Match tile says ROLLBACK. If a player quits or disconnects before the final KO, the players who stayed get the win; if the games get out of step (a desync), the match gives no result. Please send the support bundles from all 4 PCs after a ranked session. Without the line, Rank Match plays on the game's own netcode as in test14.
           - **1 vs 1 starts as 1 vs 1.** In test14 a host who pressed "Go to battle" quickly could start before the other PC confirmed 1 vs 1, so the fight came out 2 vs 2 or rollback was refused. The host's start now waits for the confirmation (a few seconds at most). If the other PC never confirms, press Go to battle again: about 15 s after your first press the room carries on as 2 vs 2.
           - **"Unlock everything" now says so.** Online fights need Unlock everything and the Training cheats off. In test14 every fight was refused with a vague message. Now both PCs say which option is on and on whose PC: close the game, untick it in the launcher and start again.
           - **Online menu shortcuts finish now.** Create a Room, joining from the Rooms list and Rank Match take you through the game's own screens for you. In test14 any button press stopped them halfway. Now the menu says "Opening Friendly Match for you". Circle stops it, and so does holding the stick. If a screen does not come, it stops by itself and gives you the controls back (within about 30 s).
