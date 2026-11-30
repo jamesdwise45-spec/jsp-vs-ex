@@ -84,6 +84,7 @@ jobs:
           - Rematch fix: after a rollback 1v1, if one player picks Leave and the other picks Fight again, the next fight no longer falls back to delay netcode and 2v2.
           - Training: the ○ button no longer briefly opens the game's pause list on a busy PC.
           - Training: the "Support Cooldown" row is now "Infinite Support" (On = no cooldown, Off = normal cooldown).
+          - Online: the port no longer presses menu buttons for you after a match. You go back to the room and start the next fight yourself. To get the automatic presses back, turn on "Auto menu presses after a match" (Online Settings > Netcode).
           - Known: inviting a partner in Ranked doesn't work yet. Use a Friendly Match room to play with a friend.
           - Known: online, a match can pause briefly while the game loads from disc.
           - Ranked 2v2 with rollback (JSP_ROLLBACK_RANKED=1) now agrees on the players' places at the fight start. If rollback still turns off, send the support bundle: its 'ranked seats' lines say why.
@@ -94,7 +95,9 @@ jobs:
           - Ghost matches are standard 1v1 matches with no rewards. Your record against each ghost is kept on your PC.
           - After a match you can see where you lost and practise that spot.
           - Your own offline matches can be recorded to build your own ghost. It asks first and is off until you turn it on. In local 2-player, both players are recorded under their own names.
+          - Ghosts: "Also record online matches" (Training > ghost recording; off until you turn it on). Online matches can count toward your own ghost. Recordings stay on your PC and are never uploaded, and your opponent is saved only as "opponent".
           - Your recordings are included in the support bundle.
+          - Ghosts are smarter: they follow up after landing a hit the way their player does.
 
           ### New menus
           - The pause, Training and Ghost menus have a new look, drawn from the game's own art at run time.
@@ -102,6 +105,7 @@ jobs:
           ### Graphics
           - First start picks a good resolution for your screen, with a safe mode if something goes wrong.
           - Downsampling is on by default when the render scale is above 1.
+          - Graphics: refresh-rate matching, the launcher's "Fullscreen (smoothest)" option.
           - New "Remaster (recommended)" box at the top of the launcher's Graphics tab: tick it for the improved look (sharper image, smoother cel edges, softer effects and shadows, colour grading, bloom and lighting), untick it to go back to stock.
           - Every graphics option only changes how the game looks on your screen. None affects online matches. Ranked keeps the original 16:9 picture.
 
