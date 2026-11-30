@@ -1087,9 +1087,10 @@ void cc_rebuild_finish()
     const jgb::BuildResult r = g_rb_job->result();
     jgw::Host::Rebuilt out; out.online = std::min<uint32_t>(g_rb_online, r.matches); out.before = g_rb_old.matches;
     const std::string nw = g_rb_path + ".new", bak = g_rb_path + ".old";
-    if (!r.ok) {
+    const bool cancelled = g_rb_job->progress().cancel.load();   // a cancel that came after the build finished still keeps the old ghost
+    if (!r.ok || cancelled) {
         std::remove(nw.c_str());
-        out.cancelled = g_rb_job->progress().cancel.load();
+        out.cancelled = cancelled;
         out.why = out.cancelled ? g_rb_stop : r.why;
         say("Rebuild my ghost: %s; the old ghost is kept", out.cancelled ? "stopped" : "not rebuilt", "");
         if (!out.cancelled) say("Rebuild my ghost: the builder said: %s", r.why.c_str());
