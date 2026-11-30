@@ -389,6 +389,25 @@ static void test_gate_site()
         CHECK(!g.ok && g.site_refused && !g.site_gave_up && g.site_refuse_why == 1 && g.verdict.site_running == 0 && g.site_lr_now == 0xB0u);
         CHECK(ms >= 10.0 && ms < 80.0);
     }
+    {   // FIX (test16, int16-proof-b): the same thread, but its save-time site (0xA0) is one of its IDLE waits: it is mid-job now and comes back, so the long wait
+        jsy::Cfg ci = c; ci.add_idle(0xA0u);
+        {   // back at its idle site after 40 ms (past site_wait_ms 10, inside site_refuse_ms 80): restored, not refused
+            SiteOps o; o.back_at = SC::now() + std::chrono::milliseconds(40);
+            const jsy::GateResult g = jsy::gate(o, jsy::Mode::Wait, &saved, 0, ci, 15000);
+            CHECK(g.ok && !g.site_refused && !g.site_gave_up && g.site_waited && g.verdict.site_moved == 0);
+        }
+        {   // never back: refused only after site_refuse_ms (why 2: "still running"-class wait), never given up
+            SiteOps o; o.never = true; const auto t0 = SC::now();
+            const jsy::GateResult g = jsy::gate(o, jsy::Mode::Wait, &saved, 0, ci, 15000);
+            const double ms = ms_since(t0);
+            CHECK(!g.ok && g.site_refused && !g.site_gave_up && g.site_refuse_why == 2 && ms >= 80.0);
+        }
+        {   // the old rule without the idle site: the 40 ms job is refused at 10 ms
+            SiteOps o; o.back_at = SC::now() + std::chrono::milliseconds(40);
+            const jsy::GateResult g = jsy::gate(o, jsy::Mode::Wait, &saved, 0, c, 15000);
+            CHECK(!g.ok && g.site_refused && g.site_refuse_why == 1);
+        }
+    }
     {   // ... and one that is back at its site before site_wait_ms is restored as before
         SiteOps o; o.back_at = SC::now() + std::chrono::milliseconds(4);
         const jsy::GateResult g = jsy::gate(o, jsy::Mode::Wait, &saved, 0, c, 15000);

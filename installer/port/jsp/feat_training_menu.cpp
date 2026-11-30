@@ -43,6 +43,7 @@
 #if JSP_US_CODE
 #include "jsp_train_skin.h"   // before windows.h (std::min / std::max)
 #include "jsp_ghost_gt.h"     // GT1: jgt::Panel (the ghost screens' data) and the explainer text
+#include "jsp_ghost_ui.h"     // creative control (lane 5): jgw::Model, the Ghost Workshop
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -96,6 +97,14 @@ extern "C" __attribute__((weak)) void jsp_ghost_menu_closed(void);
 extern "C" __attribute__((weak)) void jsp_ghost_menu_opened(int game_row);   // the windows came up: the game's pause list is back on this row
 /* GT1 (feat_ghost_training.cpp): everything the ghost screens show; the "Fight <alias> (Level)" label is set when a ghost can be fought */
 extern "C++" __attribute__((weak)) bool jsp_ghost_gt_panel2(jgt::Panel* p);
+/* GHOST CREATIVE CONTROL (lane 5; GHOST_CREATIVE_CONTROL_DESIGN.md 10, 10A, L.5). The glue (lane 4, feat_ghost_training.cpp) owns one
+ * jgw::Model (jsp_ghost_ui.h) and opens it from "My Ghost..."; while it is active (the Workshop is open, or a Why? card came from an
+ * after-match Advice row) this menu draws the Workshop (jsp_train_skin.h GHOST WORKSHOP) and gives it the pad. Absent hooks: no Workshop.
+ *   jsp_ghost_ws()            the Model (nullptr: none)
+ *   jsp_ghost_menu_keys(row)  a ghost row's extra buttons (jgt::RowKeys: 1 Square, 2 Triangle, 4 Select); jsp_ghost_menu_change(row, dir)
+ *                             then gets dir 3 Square, 4 Triangle, 5 Select (the jgw::Key numbers) besides -1 / +1 / +2 */
+extern "C++" __attribute__((weak)) jgw::Model* jsp_ghost_ws(void);
+extern "C" __attribute__((weak)) int jsp_ghost_menu_keys(int row);
 
 static int envi_a(const char* k, int d) { const char* e = std::getenv(k); return e && *e ? std::atoi(e) : d; }
 /* ---- the game's art: read once, kept for the process ---- */
@@ -215,7 +224,8 @@ bool enabled() { static const bool v = envi("TRAIN_MENU", 1) != 0; return v; }
 bool logon() { static const bool v = envi("TRAIN_MENU_LOG", 0) == 1; return v; }
 bool layer_free() { return !(jsp_port_menu_overlay_held && jsp_port_menu_overlay_held()) && !(jsp_net_overlay_held && jsp_net_overlay_held()); }
 
-enum { B_SELECT = 0x0001, B_START = 0x0008, B_UP = 0x0010, B_RIGHT = 0x0020, B_DOWN = 0x0040, B_LEFT = 0x0080, B_CIRCLE = 0x2000, B_CROSS = 0x4000 };
+enum { B_SELECT = 0x0001, B_START = 0x0008, B_UP = 0x0010, B_RIGHT = 0x0020, B_DOWN = 0x0040, B_LEFT = 0x0080, B_CIRCLE = 0x2000, B_CROSS = 0x4000,
+       B_L1 = 0x0400, B_R1 = 0x0800, B_TRIANGLE = 0x1000, B_SQUARE = 0x8000 };   /* the last four: the Ghost Workshop's added keys (design 10) */
 using jptskin::Cat; using jptskin::Opt;
 using jptskin::K_ONOFF; using jptskin::K_STARS; using jptskin::K_BEHAVIOR; using jptskin::K_ACTION; using jptskin::K_GHOST;
 using jptskin::V_STARS; using jptskin::V_BEHAVIOR; using jptskin::V_STAMINA; using jptskin::V_COOLDOWN; using jptskin::V_BURST; using jptskin::V_FREECAM;
@@ -255,7 +265,7 @@ int value_of(int id)
     case V_STARS: return train_opt_value(0, -1);
     case V_BEHAVIOR: return train_opt_value(1, -1);
     case V_STAMINA: return jsp_tr_flag(0, -1);
-    case V_COOLDOWN: return train_opt_value(2, -1) ? 0 : 1;   /* shown as the cooldown being On / Off */
+    case V_COOLDOWN: return train_opt_value(2, -1) ? 1 : 0;   /* FIX (test15 report): the row is "Infinite Support": On = no cooldown */
     case V_BURST: return train_opt_value(3, -1);
     case V_FREECAM: return jsp_tr_flag(1, -1);
     case V_HIDEHUD: return jsp_tr_flag(2, -1);
@@ -270,7 +280,7 @@ void change(const Opt& o, int dir)
     case V_STARS: train_opt_value(0, (v + (dir < 0 ? 5 : 1)) % 6); break;
     case V_BEHAVIOR: if (train_opt_value(0, -1) == 0) train_opt_value(1, (v + (dir < 0 ? 3 : 1)) % 4); break;
     case V_STAMINA: jsp_tr_flag(0, !v); break;
-    case V_COOLDOWN: train_opt_value(2, v ? 1 : 0); break;   /* On -> the "off" switch set */
+    case V_COOLDOWN: train_opt_value(2, !v); break;   /* Infinite Support On = the no-cooldown switch set */
     case V_BURST: train_opt_value(3, !v); break;
     case V_FREECAM: jsp_tr_flag(1, !v); break;
     case V_HIDEHUD: jsp_tr_flag(2, !v); break;
@@ -375,6 +385,7 @@ jptskin::View make_view(const jptskin::Set& S)
     if (g_focus == 0) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, close } };
     else if (n && (cat.opts[(size_t)g_row].kind == K_ACTION || (cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_kind && jsp_ghost_menu_kind(cat.opts[(size_t)g_row].id - V_GHOST0) == 1))) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, back } };
     else v.guide = { { jpart::PG_LEFT, jpart::PG_RIGHT, sw }, { jpart::PG_CIRCLE, -1, back } };
+    if (g_focus == 1 && n && cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_keys) v.extra_keys = jsp_ghost_menu_keys(cat.opts[(size_t)g_row].id - V_GHOST0);   /* creative control */
     return v;
 }
 
@@ -410,7 +421,15 @@ struct PaintShared {
     std::mutex mu; std::condition_variable cv;
     std::shared_ptr<const jptskin::View> pending;            /* the newest view to paint (older ones are skipped) */
     std::shared_ptr<const Ready> ready;                      /* the newest painted pictures */
+    /* GHOST WORKSHOP: its own view and pictures (the same worker paints them) */
+    std::shared_ptr<const struct WsReady> ws_ready; std::shared_ptr<const jptskin::WsView> ws_pending; unsigned long long ws_gen = 0;
+    Cached wcard, wpanel, whelp, wguide, wtoast; std::vector<jptskin::Pic> wback; std::string wdlg_key;
+    std::vector<jptskin::Pic> wdlg, wdlg_in; std::shared_ptr<const jptskin::WsSprites> wspr;
 };
+/* the Workshop's painted pictures; dialog: the card / setup step with its numbers counting up (6 frames, count 0..1), dialog_in: its
+ * scale-in (4 frames); geom: where everything is */
+struct WsReady { std::vector<jptskin::Pic> back; jptskin::Pic card, panel, help, guide, toast; std::vector<jptskin::Pic> dialog, dialog_in; std::string dlg_key, toast_text;
+                 jptskin::WsGeom geom; std::shared_ptr<const jptskin::WsSprites> spr; std::shared_ptr<const jptskin::WsView> view; };
 PaintShared& g_ps = *new PaintShared;   // never freed (see above)
 Cached &g_pl = g_ps.pl, &g_pr = g_ps.pr, &g_pg = g_ps.pg, &g_ph = g_ps.ph;
 std::vector<jptskin::Pic>& g_back = g_ps.back; std::string& g_back_key = g_ps.back_key;
@@ -419,14 +438,66 @@ std::shared_ptr<const jptskin::View>& g_pending = g_ps.pending;
 std::shared_ptr<const Ready>& g_ready = g_ps.ready;
 unsigned long long g_ready_gen = 0, g_blit_gen = 0, g_clear_gen = 0;
 bool g_worker = false;
+
+/* ---- GHOST WORKSHOP: the worker's half (paints; jsp_train_skin.h GHOST WORKSHOP) ---- */
+/* the Training menu's guide strip in the Workshop's glyph numbers, plus a ghost row's extra buttons */
+std::vector<jptskin::WsKey> guide_keys(const jptskin::View& v)
+{
+    std::vector<jptskin::WsKey> k;
+    for (const jpskin::Guide& g : v.guide) {
+        const int gl = g.glyph == jpart::PG_CROSS ? 0 : g.glyph == jpart::PG_CIRCLE ? 1 : (g.glyph == jpart::PG_UP || g.glyph == jpart::PG_DOWN) ? 2 : 3;
+        if (gl == 1) {   /* the extra buttons before Back */
+            if (v.extra_keys & jgt::kKeyTriangle) k.push_back({ 5, "Why?" });
+            if (v.extra_keys & jgt::kKeySquare) k.push_back({ 4, "Use suggested" });
+            if (v.extra_keys & jgt::kKeySelect) k.push_back({ 6, "Reset" });
+        }
+        k.push_back({ gl, g.s });
+    }
+    return k;
+}
+/* the dialog's frames: its numbers counting up, and its scale-in (from the first) */
+constexpr int kDlgCount = 6, kDlgIn = 4;
+void paint_ws(const jptskin::Set& S, const std::shared_ptr<const jptskin::WsView>& wv, unsigned long long cg)
+{
+    PaintShared& P = g_ps; const jptskin::WsView& v = *wv;
+    LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    if (!P.wspr) P.wspr = std::make_shared<const jptskin::WsSprites>(jptskin::ws_sprites(S));
+    if (P.wback.empty()) P.wback = jptskin::paint_ws_back(S, v);
+    { const std::string k = v.key_card(); if (k != P.wcard.key) { P.wcard.pic = jptskin::paint_ws_card(S, v); P.wcard.key = k; } }
+    { const std::string k = v.key_panel(); if (k != P.wpanel.key) { P.wpanel.pic = jptskin::paint_ws_panel(S, v); P.wpanel.key = k; } }
+    { const std::string k = v.help; if (k != P.whelp.key || P.whelp.pic.px.empty()) { P.whelp.pic = jptskin::paint_ws_help(S, v.help); P.whelp.key = k; } }
+    { std::string k; for (const jptskin::WsKey& w : v.keys) k += std::to_string(w.glyph) + w.word + '\x1f';
+      if (k != P.wguide.key) { P.wguide.pic = jptskin::paint_ws_guide(S, v.keys); P.wguide.key = k; } }
+    { const std::string& k = v.toast; if (k != P.wtoast.key) { P.wtoast.pic = k.empty() ? jptskin::Pic() : jptskin::paint_ws_toast(S, k); P.wtoast.key = k; } }
+    const bool dlg = v.screen == jgw::kScrWhy || v.screen == jgw::kScrSetup;
+    { const std::string k = dlg ? v.key_dialog() : std::string();
+      if (k != P.wdlg_key) {
+          P.wdlg.clear(); P.wdlg_in.clear();
+          if (dlg) {
+              for (int i = 0; i < kDlgCount; i++) P.wdlg.push_back(jptskin::paint_ws_dialog(S, v, float(i) / float(kDlgCount - 1)));
+              static const float sc[kDlgIn] = { 0.55f, 0.78f, 0.92f, 0.98f };
+              if (!P.wdlg.empty() && !P.wdlg[0].px.empty()) for (float s : sc) P.wdlg_in.push_back(jptskin::scale_pic(P.wdlg[0], s));
+          }
+          P.wdlg_key = k; } }
+    auto r = std::make_shared<WsReady>();
+    r->back = P.wback; r->card = P.wcard.pic; r->panel = P.wpanel.pic; r->help = P.whelp.pic; r->guide = P.wguide.pic; r->toast = P.wtoast.pic; r->toast_text = v.toast;
+    r->dialog = P.wdlg; r->dialog_in = P.wdlg_in; r->dlg_key = P.wdlg_key; r->geom = jptskin::ws_geom(S, v); r->spr = P.wspr; r->view = wv;
+    QueryPerformanceCounter(&t1);
+    { std::lock_guard<std::mutex> lk(g_pmu); if (cg == g_clear_gen) { P.ws_ready = r; P.ws_gen++; } }
+    if (logon()) { std::printf("[trainmenu] workshop painted in %.1f ms (worker)\n", double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart)); std::fflush(stdout); }
+}
+
 void paint_worker()
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     for (;;) {
-        std::shared_ptr<const jptskin::View> pv; unsigned long long cg;
-        { std::unique_lock<std::mutex> lk(g_pmu); g_pcv.wait(lk, [] { return g_pending != nullptr; }); pv = g_pending; g_pending = nullptr; cg = g_clear_gen; }
+        std::shared_ptr<const jptskin::View> pv; std::shared_ptr<const jptskin::WsView> wv; unsigned long long cg;
+        { std::unique_lock<std::mutex> lk(g_pmu); g_pcv.wait(lk, [] { return g_pending != nullptr || g_ps.ws_pending != nullptr; });
+          pv = g_pending; g_pending = nullptr; wv = g_ps.ws_pending; g_ps.ws_pending = nullptr; cg = g_clear_gen; }
         const jptskin::Set* S = tm_set();
         if (!S) continue;
+        if (wv) paint_ws(*S, wv, cg);   /* GHOST WORKSHOP */
+        if (!pv) continue;
         const jptskin::View& v = *pv;
         const bool a = S->style_a();
         LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
@@ -439,7 +510,11 @@ void paint_worker()
             { const std::string k = v.key_left(); if (k != g_pl.key) { g_pl.pic = jptskin::paint_left(*S, v); g_pl.key = k; } }
             { const std::string k = v.key_right(); if (k != g_pr.key) { g_pr.pic = jptskin::paint_right(*S, v); g_pr.key = k; } }
         }
-        { const std::string k = v.key_guide(); if (k != g_pg.key) { g_pg.pic = jptskin::paint_guide(*S, v); g_pg.key = k; } }
+        { const std::string k = v.key_guide(); if (k != g_pg.key) {
+            g_pg.pic = jptskin::Pic();
+            if (a && v.extra_keys) g_pg.pic = jptskin::paint_ws_guide(*S, guide_keys(v));   /* a ghost row's Square / Triangle / Select (the Workshop's strip) */
+            if (g_pg.pic.px.empty()) g_pg.pic = jptskin::paint_guide(*S, v);
+            g_pg.key = k; } }
         auto r = std::make_shared<Ready>();
         r->a = a; r->l = g_pl.pic; r->r = g_pr.pic; r->g = g_pg.pic;
         if (a) { r->back = g_back; r->h = g_ph.pic; }
@@ -462,7 +537,7 @@ void blit_ready()
     g_blit_gen = gen; g_drawn_at = GetTickCount64();
 }
 /* windows gone: nothing painted for them is shown again (the next pause waits for its own paint) */
-void clear_ready() { std::lock_guard<std::mutex> lk(g_pmu); g_ready = nullptr; g_pending = nullptr; g_clear_gen++; }
+void clear_ready() { std::lock_guard<std::mutex> lk(g_pmu); g_ready = nullptr; g_pending = nullptr; g_ps.ws_ready = nullptr; g_ps.ws_pending = nullptr; g_clear_gen++; }
 void draw()
 {
     const jptskin::Set* S = tm_set();
@@ -494,6 +569,265 @@ void go(int game_row, const char* what)
     if (game_row == 2 && g_owner == 1) { g_skill_mirror = true; g_skill_away = false; }   /* the Skill Table of a pause Player 2 opened */
     jsp_tr_pause_set_row(game_row);
     std::printf("[trainmenu] %s (the game's pause row %d) at %llu\n", what, game_row, GetTickCount64()); std::fflush(stdout);
+}
+
+/* ---- GHOST WORKSHOP: the pad thread's half (the view from the Model, the motion clock, the blits; design 10A.2) ----
+ * Full pictures are painted on the worker only when what they show changes (10A.4); the motion is blits of those pictures and of the
+ * sprites at moved positions or cut widths, every poll while something moves (at most one compose per 15 ms), so a frame costs a copy. */
+constexpr double kFrame = 1000.0 / 60.0;   /* the design counts motion in 60 Hz frames */
+inline double ease(double t) { t = t < 0 ? 0 : t > 1 ? 1 : t; return 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t); }   /* ease-out cubic */
+inline double frames(unsigned long long now, unsigned long long at) { return now < at ? -1.0 : double(now - at) / kFrame; }
+struct WsAnim {
+    int gen = -1, toast_n = -1, setup_prev = 0; bool open = false, card_mode = false;
+    std::shared_ptr<const jptskin::WsView> view;           /* the newest view built (the worker paints it) */
+    unsigned long long open_at = 0, cursor_at = 0, dlg_at = 0, toast_at = 0, flip_at = 0, last_compose = 0;
+    int cursor_row = -2; std::string dlg_seen, toast_seen;
+    double meter_from = 0, meter_to = 0; unsigned long long meter_at = 0;
+    struct Sl { double from = 0, to = 0; unsigned long long at = 0; int lit = 0; unsigned long long flash_at = 0, fire_at = 0; int flash_slot = -1; bool init = false, fired = false; } sl[jgh::kSliders];
+    double bp_from[3] = {}, bp_to[3] = {}, be_from[3] = {}, be_to[3] = {}; unsigned long long bar_at = 0; std::string bar_sit;
+};
+WsAnim g_wa;
+double eased(double from, double to, unsigned long long now, unsigned long long at, double nframes)
+{
+    const double t = frames(now, at);
+    return t < 0 ? from : from + (to - from) * ease(t / nframes);
+}
+double meter_now(unsigned long long now) { return eased(g_wa.meter_from, g_wa.meter_to, now, g_wa.meter_at, g_wa.meter_from == 0 && g_wa.open_at == g_wa.meter_at ? 10.0 : 8.0); }
+double slider_now(const WsAnim::Sl& s, unsigned long long now) { return eased(s.from, s.to, now, s.at, 8.0); }
+
+/* the guide strip of the Workshop (design 10A.1): what the buttons do here */
+std::vector<jptskin::WsKey> ws_keys(const jgw::Model& m)
+{
+    using K = jptskin::WsKey;
+    if (m.screen() == jgw::kScrWhy) {
+        const jgw::Model::Card& c = m.card();
+        std::vector<K> k;
+        k.push_back({ 0, c.kind == 1 ? std::string("OK") : jgt::tip(c.act1.empty() ? std::string("OK") : c.act1, 30) });
+        if (!c.act2.empty()) k.push_back({ 4, jgt::tip(c.act2, 30) });
+        k.push_back({ 1, "Close" });
+        return k;
+    }
+    if (m.screen() == jgw::kScrSetup) {
+        const jgw::Model::Setup s = m.setup();
+        std::vector<K> k{ { 0, s.take } };
+        if (!s.change.empty()) k.push_back({ 4, s.change });
+        k.push_back({ 1, s.back });
+        return k;
+    }
+    if (m.focus() == 0) return { { 2, "Page" }, { 0, "Pick" }, { 7, "Page" }, { 1, "Close" } };
+    const int r = m.sel_row(), kd = m.kind(r), xk = m.row_keys(r);
+    std::vector<K> k;
+    if (kd == jgw::kValue) k.push_back({ 3, "Change" });
+    if (kd == jgw::kAction) k.push_back({ 0, m.reset_asked() ? std::string("Yes, reset") : "Pick" });
+    if (xk & jgt::kKeySquare) k.push_back({ 4, "Use suggested" });
+    if (xk & jgt::kKeyTriangle) k.push_back({ 5, "Why?" });
+    if ((xk & jgt::kKeySelect) && !m.reset_asked()) k.push_back({ 6, "Reset" });
+    k.push_back({ 7, "Page" });
+    k.push_back({ 1, "Back" });
+    return k;
+}
+/* the view from the Model (pad thread: the Model and the glue's Host are read here only) */
+std::shared_ptr<const jptskin::WsView> ws_view(jgw::Model& m)
+{
+    auto v = std::make_shared<jptskin::WsView>();
+    jgt::Panel p; if (jsp_ghost_gt_panel2) jsp_ghost_gt_panel2(&p);
+    v->name = m.ghost_name(); v->tags = jgt::tags_text(p.tags); v->level = p.level; v->level_word = jgt::level_name(p.level);
+    v->portrait = m.portrait(); v->costume = m.portrait_costume(); v->practice = !m.own(); v->still = m.still_you();
+    for (int c = 0; c < m.cats(); c++) v->cats.push_back(m.cat_name(c));
+    v->cat = m.sel_cat(); v->focus = m.focus(); v->rtitle = m.cat_name(m.sel_cat());
+    const std::vector<int> rows = m.rows_of(m.sel_cat());
+    for (int r : rows) {
+        jptskin::WsRow w; w.label = m.label(r); w.value = m.value(r); w.kind = m.kind(r); w.type = m.row_type(r); w.sel = r == m.sel_row() && m.focus() == 1;
+        w.keys = m.row_keys(r);
+        const jgw::Model::Visual vi = m.visual(r);
+        w.dim = vi.dim; w.step = vi.slider_step; w.sugg = vi.suggested; w.sugg_step = vi.suggested_step; w.floor_lo = vi.floor_lo; w.floor_hi = vi.floor_hi; w.meter = vi.meter;
+        v->rows.push_back(w);
+    }
+    { int at = 0; for (size_t i = 0; i < rows.size(); i++) if (rows[i] == m.sel_row()) at = int(i);
+      static int scroll = 0; v->show_bars = m.sel_cat() == jgw::kCatSimple; const int vis = jptskin::ws_visible_rows(*v);   /* 7 rows, or 5 with the bars */
+      if (at < scroll) scroll = at; if (at >= scroll + vis) scroll = at - vis + 1; if (scroll > std::max(0, int(rows.size()) - vis)) scroll = std::max(0, int(rows.size()) - vis);
+      v->scroll = scroll; }
+    v->show_bars = m.sel_cat() == jgw::kCatSimple;
+    if (v->show_bars) { const jgw::Model::Bars b = m.bars(); v->bars.ok = b.ok; v->bars.situation = b.situation; v->bars.n = b.n;
+                        for (int i = 0; i < 3; i++) { v->bars.words[i] = jgw::bar_words(b, i); v->bars.plain[i] = b.plain[i]; v->bars.edited[i] = b.edited[i]; } }
+    v->help = m.focus() == 0 ? std::string("Simple: style and three sliders. Suggested: tips from your own matches.") : m.help(m.sel_row());
+    v->keys = ws_keys(m);
+    v->screen = m.screen();
+    if (v->screen == jgw::kScrWhy) { const jgw::Model::Card& c = m.card(); jptskin::WsCard& w = v->card;
+        w.kind = c.kind; w.title = c.title; w.from = c.from; w.big_a = c.big_a; w.big_b = c.big_b; w.label_a = c.label_a; w.label_b = c.label_b;
+        w.size_a = c.size_a; w.size_b = c.size_b; w.act1 = c.act1; w.act2 = c.act2; w.pa = c.pa; w.pb = c.pb; w.bars = c.bars; w.lines = c.lines; }
+    if (v->screen == jgw::kScrSetup) { const jgw::Model::Setup s = m.setup(); jptskin::WsSetup& w = v->setup;
+        w.step = s.step; w.steps = s.steps; w.title = s.title; w.body = s.body; w.body2 = s.body2; w.take = s.take; w.change = s.change; w.back = s.back; }
+    v->toast = m.toast_text();
+    return v;
+}
+/* what moved: start the motion of each piece that changed (called when the Model's gen moves) */
+void ws_targets(const jgw::Model& m, const jptskin::WsView& v, unsigned long long now)
+{
+    WsAnim& a = g_wa;
+    const bool opening = m.is_open() && !a.open;
+    if (opening) { a.open_at = now; a.meter_from = 0; a.meter_to = v.still; a.meter_at = now; a.cursor_at = now; for (WsAnim::Sl& s : a.sl) s.init = false; a.bar_sit.clear(); }
+    a.open = m.is_open();
+    if (!opening && std::fabs(v.still - a.meter_to) > 1e-6) { a.meter_from = meter_now(now); a.meter_to = v.still; a.meter_at = now; }
+    const int cr = v.focus == 1 ? m.sel_row() : -1;
+    if (cr != a.cursor_row) { a.cursor_row = cr; a.cursor_at = now; }
+    int stagger = 0;   /* "Use suggested / preset change: all sliders animate to their new steps one row after another (2 frames apart)" */
+    for (const jptskin::WsRow& r : v.rows) {
+        if (r.type != jgw::R_SLIDER) continue;
+        int id = -1; for (int i = 0; i < m.rows() && id < 0; i++) if (m.row_type(i) == jgw::R_SLIDER && m.label(i) == r.label) id = m.row_slider(i);
+        if (id < 0 || id >= jgh::kSliders) continue;
+        WsAnim::Sl& s = a.sl[id];
+        if (!s.init) { s.from = s.to = r.step; s.lit = r.step; s.at = now; s.init = true; s.fired = r.sugg && r.step == r.sugg_step; continue; }
+        if (std::lround(s.to) != r.step) {
+            s.from = slider_now(s, now); s.to = r.step; s.at = now + (unsigned long long)(stagger * 2 * kFrame); stagger++;
+            s.fired = false;
+        }
+    }
+    if (v.show_bars && v.bars.ok) {
+        const bool same = v.bars.situation == a.bar_sit;
+        for (int i = 0; i < 3; i++) {
+            const double cp = same ? eased(a.bp_from[i], a.bp_to[i], now, a.bar_at, 8) : 0, ce = same ? eased(a.be_from[i], a.be_to[i], now, a.bar_at, 8) : 0;
+            a.bp_from[i] = same ? cp : 0; a.be_from[i] = same ? ce : 0; a.bp_to[i] = v.bars.plain[i]; a.be_to[i] = v.bars.edited[i];
+        }
+        a.bar_at = now; a.bar_sit = v.bars.situation;   /* a new situation grows its bars from 0; a new edit eases them */
+    }
+    if (a.setup_prev > 0 && m.setup_step() == 0 && m.is_open()) a.flip_at = now;   /* the guided setup's last card reveals the ghost card */
+    a.setup_prev = m.setup_step();
+}
+/* a picture cut to its first w columns (the overlay copies rows with the picture's own stride) */
+void blit_cut(const jptskin::Pic& p, int x, int y, int w)
+{
+    if (p.px.empty() || w <= 0) return;
+    jsp_overlay_blit_rgba(x, y, std::min(w, p.w), p.h, p.px.data(), p.w * 4);
+}
+void blit_at(const jptskin::Pic& p, int x, int y) { if (!p.px.empty()) jsp_overlay_blit_rgba(x, y, p.w, p.h, p.px.data(), p.w * 4); }
+/* one frame; true while something still moves */
+bool ws_compose(unsigned long long now)
+{
+    std::shared_ptr<const WsReady> rp; std::shared_ptr<const Ready> menu;
+    { std::lock_guard<std::mutex> lk(g_pmu); rp = g_ps.ws_ready; menu = g_ready; }
+    if (!rp || !rp->spr || !layer_free()) return rp == nullptr;   /* not painted yet: try again next poll */
+    const WsReady& r = *rp; const jptskin::WsGeom& G = r.geom; const jptskin::WsSprites& sp = *r.spr; const jptskin::WsView& v = *r.view;
+    WsAnim& a = g_wa;
+    bool moving = false;
+    /* the dialog and the toast start moving when their pictures are there */
+    if (!r.dlg_key.empty() && r.dlg_key != a.dlg_seen) { a.dlg_seen = r.dlg_key; a.dlg_at = now; }
+    if (r.dlg_key.empty()) a.dlg_seen.clear();
+    if (!r.toast_text.empty() && r.toast_text != a.toast_seen && a.toast_at == 1) { a.toast_seen = r.toast_text; a.toast_at = now; }
+    if (!jsp_overlay_begin(1280, 720)) return true;
+    if (a.open) {
+        const double fo = frames(now, a.open_at);
+        const double strip = ease(fo / 8.0), slide = ease(fo / 6.0);
+        moving |= fo < 10;
+        for (const jptskin::Pic& p : r.back) blit_at(p, p.x, p.y + int((p.y < 360 ? -(p.y + p.h) : (720 - p.y)) * (1.0 - strip)));   /* comic strips slide in */
+        /* the ghost card: slides from the left on open; flips (scale X 1 -> 0 -> 1) when the setup finished */
+        const double ff = frames(now, a.flip_at);
+        int cx = r.card.x - int((r.card.x + r.card.w) * (1.0 - slide));
+        if (a.flip_at && ff >= 0 && ff < 10) { moving = true; const jptskin::Pic f = jptskin::scale_pic_x(r.card, float(std::fabs(std::cos(3.14159265 * ff / 10.0)))); blit_at(f, f.x, f.y); }
+        else blit_at(r.card, cx, r.card.y);
+        /* Still you: the meter fills from 0 when the Workshop opens, then eases to each new value */
+        const double mv = meter_now(now); moving |= std::fabs(mv - a.meter_to) > 0.002;
+        blit_at(sp.meter_track, G.meter.x + (cx - r.card.x), G.meter.y);
+        blit_cut(sp.meter_fill, G.meter.x + (cx - r.card.x), G.meter.y, int(G.meter.w * std::clamp(mv, 0.0, 1.0) + 0.5));
+        blit_at(r.panel, r.panel.x, r.panel.y);
+        /* the cursor sweep grows left to right (6 frames) */
+        for (size_t k = 0; k < G.row.size(); k++) {
+            const int i = v.scroll + int(k);
+            if (i >= int(v.rows.size())) break;
+            const jptskin::WsRow& row = v.rows[size_t(i)];
+            if (row.sel) { const double fc = frames(now, a.cursor_at); moving |= fc < 6; blit_cut(sp.cursor, G.row[k].x, G.row[k].y, int(G.row[k].w * ease(fc / 6.0) + 0.5)); }
+            /* a slider's chevrons: eased, one lit after another; a flash on the newest; a flame when it reaches the suggested step */
+            if (row.type != jgw::R_SLIDER || k >= G.slot.size() || G.slot[k].size() < 7) continue;
+            int id = -1; for (int s = 0; s < jgh::kSliders && id < 0; s++) if (g_wa.sl[s].init && jgw::slider_label(s) == row.label) id = s;
+            WsAnim::Sl* s = id >= 0 ? &a.sl[id] : nullptr;
+            const double shown = s ? slider_now(*s, now) : row.step;
+            const int lit = int(std::lround(shown));
+            if (s) {
+                moving |= std::fabs(shown - s->to) > 0.01;
+                if (lit != s->lit) { s->flash_slot = 3 + (std::abs(lit) > std::abs(s->lit) ? lit : s->lit); s->lit = lit; s->flash_at = now; }
+                if (!s->fired && row.sugg && lit == row.sugg_step && std::fabs(shown - s->to) < 0.01 && s->to == row.sugg_step && row.sugg_step != 0) { s->fired = true; s->fire_at = now; }
+            }
+            for (int q = 0; q < 7; q++) {   /* lit / unlit per slot (lane 5b's rule), then the hollow suggested step over its slot */
+                const jptskin::WsRect& R = G.slot[k][size_t(q)];
+                blit_at(jptskin::ws_slot_lit(lit, q) ? sp.chev_on[q] : sp.chev_off[q], R.x, R.y);
+            }
+            if (row.sugg) { const int q = jptskin::ws_slot_of(row.sugg_step); if (!jptskin::ws_slot_lit(lit, q)) { const jptskin::WsRect& R = G.slot[k][size_t(q)]; blit_at(sp.chev_sugg[q], R.x, R.y); } }
+            if (s && s->flash_slot >= 0 && s->flash_slot < 7) { const double fl = frames(now, s->flash_at); if (fl >= 0 && fl < 3) { moving = true; const jptskin::WsRect& R = G.slot[k][size_t(s->flash_slot)]; const jptskin::Pic& f = sp.flash[std::min(2, int(fl))]; blit_at(f, R.x + (R.w - f.w) / 2, R.y + (R.h - f.h) / 2); } }
+            if (s && s->fire_at) { const double fl = frames(now, s->fire_at); if (fl >= 0 && fl < 6) { moving = true; const jptskin::WsRect& R = G.slot[k][size_t(jptskin::ws_slot_of(row.sugg_step))]; const jptskin::Pic& f = sp.fire[std::min(2, int(fl / 2))]; blit_at(f, R.x + (R.w - f.w) / 2, R.y + R.h - f.h); } }
+        }
+        /* "Your ghost here": the bars ease from "you" to "edited" (8 frames) */
+        if (v.show_bars && v.bars.ok) for (int i = 0; i < v.bars.n && i < 3; i++) {
+            const jptskin::WsRect& B = G.bar[i];
+            const double pp = eased(a.bp_from[i], a.bp_to[i], now, a.bar_at, 8), pe = eased(a.be_from[i], a.be_to[i], now, a.bar_at, 8);
+            moving |= frames(now, a.bar_at) < 8;
+            blit_at(sp.bar_track, B.x, B.y);
+            blit_cut(sp.bar_plain, B.x, B.y, int(B.w * std::clamp(pp, 0.0, 1.0) + 0.5));
+            blit_cut(sp.bar_edit, B.x, B.y, int(B.w * std::clamp(pe, 0.0, 1.0) + 0.5));
+        }
+        blit_at(r.help, r.help.x, r.help.y);
+        blit_at(r.guide, r.guide.x, r.guide.y);
+    } else if (menu) {   /* a Why? card from an after-match Advice row: the Training menu under it */
+        if (menu->a) { for (const jptskin::Pic& p : menu->back) blit_at(p, p.x, p.y); blit_at(menu->h, menu->h.x, menu->h.y); }
+        blit_at(menu->l, menu->l.x, menu->l.y); blit_at(menu->r, menu->r.x, menu->r.y);
+        if (v.screen != 0) blit_at(r.guide, r.guide.x, r.guide.y); else blit_at(menu->g, menu->g.x, menu->g.y);
+    }
+    /* the dialog: scales in (the game's Free Battle box does, 6 frames), its two big numbers count up (10 frames) */
+    if (v.screen != 0 && !r.dialog.empty()) {
+        const double fd = frames(now, a.dlg_at);
+        const int nin = int(r.dialog_in.size());
+        if (fd >= 0 && fd < nin * 1.5 && nin) { const jptskin::Pic& p = r.dialog_in[size_t(std::min(nin - 1, int(fd / 1.5)))]; blit_at(p, p.x, p.y); moving = true; }
+        else { const int ci = std::min(int(r.dialog.size()) - 1, int(std::max(0.0, fd - nin * 1.5) / 10.0 * double(r.dialog.size() - 1) + 0.5));
+               const jptskin::Pic& p = r.dialog[size_t(ci)]; blit_at(p, p.x, p.y); moving |= ci < int(r.dialog.size()) - 1; }
+    }
+    /* the toast: slides down (4 frames), stays 2 s */
+    if (!r.toast.px.empty() && a.toast_at > 1) {
+        const double ft = frames(now, a.toast_at);
+        if (ft >= 0 && ft * kFrame < 2000.0) { moving = true; blit_at(r.toast, r.toast.x, r.toast.y - int((r.toast.y + r.toast.h) * (1.0 - ease(ft / 4.0)))); }
+    }
+    jsp_overlay_end();
+    a.last_compose = now; g_drawn_at = now;
+    return moving;
+}
+/* the Model may be active: build its view when it changed, run the motion. Returns true when the Workshop owns the screen this poll. */
+bool ws_poll(jgw::Model* m, unsigned long long now, bool force)
+{
+    const jptskin::Set* S = tm_set();
+    if (!m || !S) return false;
+    const int tn = m->toast_serial();
+    if (tn != g_wa.toast_n) { const bool first = g_wa.toast_n < 0; g_wa.toast_n = tn; if (!first) { g_wa.toast_at = 1; g_wa.toast_seen.clear(); } }   /* 1: waiting for its picture */
+    if (!m->active()) {
+        if (g_wa.open || g_wa.card_mode) { g_wa.open = false; g_wa.card_mode = false; g_wa.gen = -1; force = true; }
+        /* a toast from an after-match Advice row (Cross applied a ghost setting): shown over the menu */
+        if (g_wa.toast_at == 1 || (g_wa.toast_at > 1 && frames(now, g_wa.toast_at) * kFrame < 2100.0)) {
+            if (m->gen() != g_wa.gen) { g_wa.gen = m->gen(); g_wa.view = ws_view(*m); { std::lock_guard<std::mutex> lk(g_pmu); g_ps.ws_pending = g_wa.view; } g_pcv.notify_one(); }
+            if (now - g_wa.last_compose >= 15) ws_compose(now);
+            return true;
+        }
+        return false;
+    }
+    if (!jptskin::ws_ok(*S)) { std::printf("[trainmenu] Ghost Workshop: the game's Style A art is not all there; closed\n"); std::fflush(stdout); m->close(); return false; }
+    g_wa.card_mode = !m->is_open();
+    bool lost; { std::lock_guard<std::mutex> lk(g_pmu); lost = !g_ps.ws_ready && !g_ps.ws_pending; }   /* the windows went and came back: paint again */
+    if (m->gen() != g_wa.gen || force || lost) {
+        g_wa.gen = m->gen();
+        g_wa.view = ws_view(*m);
+        ws_targets(*m, *g_wa.view, now);
+        { std::lock_guard<std::mutex> lk(g_pmu); if (!g_worker) { g_worker = true; std::thread(paint_worker).detach(); } g_ps.ws_pending = g_wa.view; }
+        g_pcv.notify_one();
+    }
+    static bool moving = true; static unsigned long long seen_gen = 0;
+    unsigned long long wg; { std::lock_guard<std::mutex> lk(g_pmu); wg = g_ps.ws_gen; }
+    if (force || wg != seen_gen || (moving && now - g_wa.last_compose >= 15) || now - g_wa.last_compose >= kReblitMs) { seen_gen = wg; moving = ws_compose(now); }
+    return true;
+}
+/* the pad: one press a poll, in the Workshop's own buttons (menu buttons, never the fight key config: design 10) */
+jgw::Key ws_key(uint16_t pressed)
+{
+    static const struct { uint16_t b; jgw::Key k; } map[] = { { B_UP, jgw::kUp }, { B_DOWN, jgw::kDown }, { B_LEFT, jgw::kLeft }, { B_RIGHT, jgw::kRight },
+        { B_CROSS, jgw::kCross }, { B_CIRCLE, jgw::kCircle }, { B_START, jgw::kStart }, { B_SQUARE, jgw::kSquare }, { B_TRIANGLE, jgw::kTriangle },
+        { B_SELECT, jgw::kSelect }, { B_L1, jgw::kL1 }, { B_R1, jgw::kR1 } };
+    for (const auto& e : map) if (pressed & e.b) return e.k;
+    return jgw::Key(0);
 }
 }
 
@@ -643,6 +977,20 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     const int dir = (cur & B_UP) ? 1 : (cur & B_DOWN) ? 2 : (cur & B_LEFT) ? 3 : (cur & B_RIGHT) ? 4 : 0;   /* a held direction repeats */
     if (dir && dir == g_hold_dir) { if (++g_hold > 24 && (g_hold % 8) == 0) pressed |= dir == 1 ? B_UP : dir == 2 ? B_DOWN : dir == 3 ? B_LEFT : B_RIGHT; }
     else { g_hold_dir = dir; g_hold = 0; }
+    /* GHOST CREATIVE CONTROL: while the Model is active (the Workshop, or a Why? card from an Advice row) it has the pad and the screen */
+    if (jgw::Model* ws = jsp_ghost_ws ? jsp_ghost_ws() : nullptr) {
+        const bool was = ws->active();
+        if (was && pressed) {
+            if (const jgw::Key k = ws_key(pressed)) {
+                ws->press(k);
+                const int gr = jsp_ghost_menu_go ? jsp_ghost_menu_go() : 0;   /* a drill or a restart asked of the game (the glue's request) */
+                if (gr >= 1 && gr <= 5) { g_wa = WsAnim(); go(gr, "Ghost Workshop"); hide_windows("the Ghost Workshop asked the game"); return 1; }
+            }
+            pressed = 0;
+        }
+        if (ws_poll(ws, now, false) && (was || !pressed)) return 1;   /* a toast over the menu: a press goes on to the menu (it then redraws) */
+        if (was) { g_wa.gen = -1; draw(); return 1; }   /* the Workshop closed: the Ghost category again */
+    }
     if (!pressed) {   /* a newly painted view (the worker), or the cached pictures again (another user may have had the layer) */
         bool fresh; { std::lock_guard<std::mutex> lk(g_pmu); fresh = g_ready_gen != g_blit_gen; }
         if (fresh) blit_ready(); else if (now - g_drawn_at >= kReblitMs) draw();
@@ -670,8 +1018,17 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
         else if (o.kind == K_GHOST) {   /* GT0: value rows change, action rows act on Cross, read-only and locked rows do nothing */
             const int gi = o.id - V_GHOST0, gk = jsp_ghost_menu_kind ? jsp_ghost_menu_kind(gi) : 0;
             const bool act = gk == 1 ? (pressed & B_CROSS) != 0 : gk == 0 ? (pressed & (B_LEFT | B_RIGHT | B_CROSS)) != 0 : false;
+            /* CREATIVE CONTROL: a row's extra buttons (Advice: Triangle Why?, Square the ghost part; Style: Square use suggested) */
+            const int xk = jsp_ghost_menu_keys ? jsp_ghost_menu_keys(gi) : 0;
+            const int xd = (pressed & B_TRIANGLE) && (xk & jgt::kKeyTriangle) ? jgw::kTriangle : (pressed & B_SQUARE) && (xk & jgt::kKeySquare) ? jgw::kSquare
+                         : (pressed & B_SELECT) && (xk & jgt::kKeySelect) ? jgw::kSelect : 0;
+            if (xd && !act) {
+                change(o, xd); redraw = true;
+                if (jgw::Model* ws = jsp_ghost_ws ? jsp_ghost_ws() : nullptr) if (ws_poll(ws, now, true)) return 1;   /* a Why? card or a toast */
+            }
             if (act) {
                 change(o, (pressed & B_LEFT) ? -1 : (pressed & B_CROSS) ? 2 : 1); redraw = true;   /* 2 = Cross */
+                if (jgw::Model* ws = jsp_ghost_ws ? jsp_ghost_ws() : nullptr) if (ws->active()) { g_wa.gen = -1; ws_poll(ws, now, true); return 1; }   /* My Ghost... opened it */
                 const int gr = jsp_ghost_menu_go ? jsp_ghost_menu_go() : 0;
                 if (gr >= 1 && gr <= 5) { go(gr, o.label.c_str()); hide_windows("a ghost row asked the game"); return 1; }
             }

@@ -504,10 +504,8 @@ inline const char* row_label(int id)
     case G_HOUSE: return "House ghost filled in";
     case G_CPU: return "CPU filled in";
     case G_PUNISH: return "Learned to punish you";
-    case G_WINS: return "Wins - losses";
-    case G_VS: return "Your record";
     case G_DELETE: return "Delete my recordings";
-    case G_LOST: return "Where you lost";
+    case G_LOST: return "Where you took damage";
     case G_GOTO: return "Their go-to punish";
     case G_DRILL: return "Practice this";
     case G_ONLINE: return "Also record online matches";
@@ -528,8 +526,6 @@ inline const char* row_help(int id)
     case G_RECORD: return kRecordHelp;
     case G_BACK: return "Restarts this fight with the practice rules and your settings as they were.";
     case G_SURE: return "How much of the ghost's play this answer comes from.";
-    case G_WINS: return "Your wins and losses against ghosts this session. No J-Points or records.";
-    case G_VS: return "Your wins and losses against this ghost at this level, kept on this PC (ghost_progress.txt).";
     case G_DELETE: return "Deletes every fight recording on this PC. Cross, then Cross again to confirm.";
     case G_LOST: return "Where the ghost did most of its damage to you in the last match.";
     case G_GOTO: return "The moves the ghost hit you with right after your attacks, most used first.";
@@ -600,12 +596,6 @@ struct Progress {
         else { r->losses++; r->streak = 0; }
     }
 };
-inline std::string vs_value(const Progress::Row* r)
-{
-    if (!r) return "No matches yet";
-    char b[64]; std::snprintf(b, sizeof b, "%u - %u, best run %u", r->wins, r->losses, r->best);
-    return b;
-}
 
 // ---- GT1: style tags, worked out from the ghost's own tables when it loads (GHOST_SMART_PLAN.md 4.3; no file format change) -------------
 // Counts every choice of the most exact table (L0, else L1; distance band = nibble 0 of the key) by its chunk's class, direction and presses. Up to two
@@ -817,7 +807,7 @@ inline std::string drill_help(const Report& r, bool on)
 {
     const Drill d = drill_of(r);
     if (on) return "Drill: " + d.text + ". Practice rules. Select + Triangle brings the ghost close again. Start Ghost Match fights for real.";
-    if (!d.ok) return "Finish a ghost match first: the drill puts you where you lost.";
+    if (!d.ok) return "Finish a ghost match first: the drill puts you where you took the most damage.";
     return "Cross: practice " + d.text + ". Practice rules: no KO, health refills, no timer. The ghost keeps playing.";
 }
 

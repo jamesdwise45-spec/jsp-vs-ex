@@ -26,6 +26,65 @@ using System.Windows.Forms;
 
 namespace JStarsLauncher
 {
+    // ---- RefreshMatch: the screen's refresh rate and the game's 30 fps (toolkit patch 8051). The same rule and note as firstrun.py
+    // (refresh_even, refresh_note); refresh_match_test.py checks both launchers carry this block unchanged and that C# and Python agree.
+    // A rate is even for 30 fps when it is a multiple of 30 or one below one (59 = 59.94 Hz): 60, 120, 240 show every frame for the
+    // same number of refreshes; 144 shows them for 4, 5, 5, 5, 5. "Fullscreen (smoothest)" writes FULLSCREEN=1 and REFRESH_MATCH=auto:
+    // the game then switches the screen to 120 Hz (or 60 / 240) while it is fullscreen and in front, and puts the player's rate back.
+    static class RefreshMatch
+    {
+        public const string Key = "REFRESH_MATCH";
+
+        public static bool Even(int hz) { return hz >= 30 && (hz % 30 == 0 || (hz + 1) % 30 == 0); }
+
+        // The note for a screen at hz, or null when there is nothing to say (even, or the rate is not known: 0 / 1 = hardware default).
+        public static string Note(int hz)
+        {
+            if (hz <= 1 || Even(hz)) return null;
+            return "Your screen runs at " + hz + " Hz. For smoother motion, use " + (hz >= 100 ? "120 Hz or 240 Hz" : "60 Hz") + ", or Fullscreen.";
+        }
+
+        // The primary screen's current refresh rate (EnumDisplaySettings, ENUM_CURRENT_SETTINGS); 0 = not known.
+        public static int CurrentHz()
+        {
+            try
+            {
+                var dm = new byte[220];                       // DEVMODEW
+                dm[68] = 220; dm[69] = 0;                     // dmSize
+                if (!EnumDisplaySettingsW(null, -1, dm)) return 0;
+                return BitConverter.ToInt32(dm, 184);         // dmDisplayFrequency
+            }
+            catch (Exception) { return 0; }
+        }
+
+        // True when the settings lines already ask for it (REFRESH_MATCH=auto or 1).
+        public static bool On(List<string> other)
+        {
+            foreach (string l in other)
+            {
+                int eq = l.IndexOf('=');
+                if (eq > 0 && l.Substring(0, eq).Trim() == Key)
+                {
+                    string v = l.Substring(eq + 1).Trim();
+                    return v.Equals("auto", StringComparison.OrdinalIgnoreCase) || v == "1";
+                }
+            }
+            return false;
+        }
+
+        // The one-click "Fullscreen (smoothest)": REFRESH_MATCH=auto, once, in the lines the window writes back (FULLSCREEN is the
+        // window's own radio button).
+        public static void UseSmoothest(List<string> other)
+        {
+            other.RemoveAll(delegate (string l) { int eq = l.IndexOf('='); return eq > 0 && l.Substring(0, eq).Trim() == Key; });
+            other.Add(Key + "=auto");
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool EnumDisplaySettingsW(string device, int mode, [In, Out] byte[] dm);
+    }
+    // ---- end RefreshMatch
+
     static class Program
     {
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -458,6 +517,16 @@ namespace JStarsLauncher
         static readonly string[] AnisoIds = { "1", "2", "4", "8", "16" };
         static readonly string[] SharpIds = { "0", "25", "50", "75", "100" };
         CheckBox pipeBox;   // PIPE for the game: two-thread drawing (toolkit patches 2912, 7907), on by default
+        // HD textures P3: HD_TEXTURES for the game (on unless the file says 0), and the pack's status from jsp-launcher.exe --hdtex-status.
+        CheckBox hdTexBox;
+        Label hdTexStatus;
+        LinkLabel hdTexLink;
+        // The HD texture pack is hosted as release assets of the fork (volumes under 2 GB each, plus a .sha256 per volume).
+        // The one place for its address: the release tag is set by the integration lane for each release. The release step must
+        // attach the pack to that release, or the "Download..." link opens a release page without it.
+        const string HdPackRepo = "jamesdwise45-spec/jsp-vs-ex";
+        const string HdPackTag = "test-0.7.1-test16";
+        static string HdPackPage() { return "https://github.com/" + HdPackRepo + "/releases/tag/" + HdPackTag; }
         CheckBox menuBox;   // MENU_PAGES for the game: the two-page Main Menu (and 3v3 with it), on by default; only the off choice is written
         CheckBox viewerBox; // MODEL_PREVIEW for the game: the 3D model on 1 Player Character Select, off by default
         CheckBox unlockBox;                  // ENHANCEMENT (opt-in): one start with everything unlocked; never saved to the settings file
@@ -554,6 +623,7 @@ namespace JStarsLauncher
             LoadOnline();
             loading = false;
             PresetInit();   // the Remaster look box follows what was loaded (block "Remaster preset (form)")
+            Shown += delegate { RefreshHdTexStatus(); };   // HD textures P3: the pack status once the window exists
             if (autoResNote == null) autoResNote = AutoRes.SafeNote(otherLines);   // the last start stepped an automatic resolution down
             if (autoResNote != null) Status(autoResNote);
             RefreshKeyBoxes();
@@ -733,6 +803,17 @@ namespace JStarsLauncher
             rbFull = new RadioButton { Text = "Fullscreen (borderless; F11 switches in the game)", Location = P(110, y), AutoSize = true };
             rbWindow.CheckedChanged += delegate { winBox.Enabled = rbWindow.Checked; SaveIfReady(); };
             p.Controls.Add(rbWindow); p.Controls.Add(rbFull);
+            // RefreshMatch (toolkit 8051): a screen at a rate uneven for 30 fps (144, 165, 75 Hz ...) gets a short note beside
+            // "Display mode" and a one-click "Fullscreen (smoothest)" (FULLSCREEN=1 and REFRESH_MATCH=auto), on rows the tab already has.
+            string refreshNote = RefreshMatch.Note(RefreshMatch.CurrentHz());
+            if (refreshNote != null)
+            {
+                p.Controls.Add(new Label { Text = refreshNote, Location = P(110, y - 20), AutoSize = true, ForeColor = Color.DarkGoldenrod, Font = new Font("Segoe UI", 8F) });
+                var smoothLink = new LinkLabel { Text = "Fullscreen (smoothest)", Location = P(450, y + 2), AutoSize = true };
+                smoothLink.LinkClicked += delegate { RefreshMatch.UseSmoothest(otherLines); rbFull.Checked = true; SaveIfReady();
+                    Status("Fullscreen (smoothest): while the game is in front it sets the screen to an even refresh rate, then puts yours back."); };
+                p.Controls.Add(smoothLink);
+            }
             y += 34;
 
             p.Controls.Add(new Label { Text = "Window size", Location = P(16, y), AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
@@ -846,6 +927,22 @@ namespace JStarsLauncher
             p.Controls.Add(new Label {
                 Text = "Texture filtering keeps floors and far ground sharp at flat angles. Sharpening is for fights only (US disc only for now).",
                 Location = P(16, y), AutoSize = true, ForeColor = SystemColors.GrayText });
+            y += 30;
+            // HD_TEXTURES: the disc-locked HD texture pack in <install>\hdtex\ (next start). The status line is jsp-launcher.exe's.
+            hdTexBox = new CheckBox { Text = "HD textures", Location = P(16, y), AutoSize = true, Checked = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) };
+            hdTexBox.CheckedChanged += delegate { SaveIfReady(); RefreshHdTexStatus(); };
+            p.Controls.Add(hdTexBox);
+            hdTexLink = new LinkLabel { Text = "Download...", Location = P(250, y + 2), AutoSize = true, Visible = false };
+            hdTexLink.LinkClicked += delegate { try { Process.Start(HdPackPage()); } catch (Exception) { } };
+            p.Controls.Add(hdTexLink);
+            y += 24;
+            hdTexStatus = new Label { Text = installed ? "Checking the HD texture pack..." : "HD textures need the installed game (jsp-launcher.exe).",
+                                      Location = P(34, y), AutoSize = true, ForeColor = SystemColors.GrayText };
+            p.Controls.Add(hdTexStatus);
+            y += 22;
+            p.Controls.Add(new Label {
+                Text = "Upscaled textures from the HD pack, unlocked by your own game disc (US disc only for now). Takes effect at the next start.",
+                Location = P(34, y), AutoSize = true, ForeColor = SystemColors.GrayText });
             return p;
         }
 
@@ -1077,9 +1174,9 @@ namespace JStarsLauncher
             if (presetBox == null) return;
             int st = PresetState();
             presetBox.CheckState = st == RemasterPreset.On ? CheckState.Checked : st == RemasterPreset.Custom ? CheckState.Indeterminate : CheckState.Unchecked;
-            presetNote.Text = st == RemasterPreset.On ? "On: smoother edges and cel shading, soft effects and shadows. Click to go back to the game's own look."
+            presetNote.Text = st == RemasterPreset.On ? "On: richer colour, soft glow and lighting, smoother edges, cel shading, effects and shadows. Click to go back to the game's own look."
                             : st == RemasterPreset.Custom ? "Custom: some of its options were changed. Click to turn the whole preset on."
-                            : "Off: the game's own look. Click to turn on smoother edges and cel shading, soft effects and shadows.";
+                            : "Off: the game's own look. Click for richer colour, soft glow and lighting, smoother edges, cel shading, effects and shadows.";
         }
         // ---- end Remaster preset (form)
 
@@ -2153,7 +2250,7 @@ namespace JStarsLauncher
                     int eq = t.IndexOf('=');
                     if (t.Length == 0 || t.StartsWith("#") || eq <= 0) continue;
                     string k = t.Substring(0, eq).Trim(), v = t.Substring(eq + 1).Trim();
-                    if (k == "RES_SCALE" || k == "FULLSCREEN" || k == "WINDOW_SIZE" || k == "BOOST_OFF_ON_EXIT" || k == "UI_SCALE" || k == "AA_MODE" || k == "FX_FULL" || k == "TITLE_STATS" || k == "FPS_COUNTER" || k == "ANISO" || k == "SHARPEN" || k == "PIPE" || k == "PIPE_SEEN" || k == "MENU_PAGES" || k == "MODEL_PREVIEW" ||
+                    if (k == "RES_SCALE" || k == "FULLSCREEN" || k == "WINDOW_SIZE" || k == "BOOST_OFF_ON_EXIT" || k == "UI_SCALE" || k == "AA_MODE" || k == "FX_FULL" || k == "TITLE_STATS" || k == "FPS_COUNTER" || k == "ANISO" || k == "SHARPEN" || k == "PIPE" || k == "PIPE_SEEN" || k == "MENU_PAGES" || k == "MODEL_PREVIEW" || k == "HD_TEXTURES" ||
                         k == "SHADOW_SCALE" || k == "SHADOW_RANGE" || k == "MODEL_DETAIL" || k == "OBJECT_DISTANCE" ||
                         k == "INPUT_MODE" || k == "MOUSE_SENS" || k.StartsWith("PAD_KEY_") || k.StartsWith("KB_KEY_") ||
                         k.StartsWith("KBM_KEY_") || k.StartsWith("PAD_BTN_"))
@@ -2192,6 +2289,7 @@ namespace JStarsLauncher
             int shp = 2;   // SHARPEN: the nearest step to a hand-written value
             if (cur.TryGetValue("SHARPEN", out s)) { int v; if (int.TryParse(s.Trim(), out v)) shp = Math.Max(0, Math.Min(4, (v + 12) / 25)); }
             sharpBox.SelectedIndex = shp;
+            hdTexBox.Checked = !(cur.TryGetValue("HD_TEXTURES", out s) && s.Trim() == "0");   // on unless the file says 0 (the game's rule)
             // Two-thread drawing is on by default (toolkit patch 7907). A file written before that has PIPE=0 for everyone who never touched the box:
             // PIPE counts only when the same file carries PIPE_SEEN=2 (written by this window from now on), otherwise the box shows the default (on).
             pipeBox.Checked = !(cur.TryGetValue("PIPE_SEEN", out s) && s == "2" && cur.TryGetValue("PIPE", out s) && s != "1");
@@ -2240,6 +2338,41 @@ namespace JStarsLauncher
             }
         }
 
+        // The pack's status as jsp-launcher.exe --hdtex-status prints it (the same check the game makes), shown under the box.
+        void RefreshHdTexStatus()
+        {
+            if (hdTexStatus == null || !installed || launcherExe == null || !File.Exists(launcherExe)) return;
+            if (!hdTexBox.Checked) { hdTexStatus.Text = "Off: the game uses the original textures."; hdTexLink.Visible = false; return; }
+            hdTexStatus.Text = "Checking the HD texture pack...";
+            string exePath = launcherExe, dir = root;
+            new Thread(delegate () {
+                string line = "";
+                try
+                {
+                    var psi = new ProcessStartInfo(exePath, "--hdtex-status") { UseShellExecute = false, CreateNoWindow = true,
+                                                                               RedirectStandardOutput = true, WorkingDirectory = dir };
+                    using (Process pr = Process.Start(psi))
+                    {
+                        var outTask = pr.StandardOutput.ReadToEndAsync();   // read while waiting, so the 30 s limit really applies
+                        if (!pr.WaitForExit(30000)) { try { pr.Kill(); } catch (Exception) { } line = "HD textures: the status check took over 30 s"; }
+                        else line = outTask.Wait(5000) ? outTask.Result.Trim() : "";
+                    }
+                }
+                catch (Exception) { line = ""; }
+                string text = HdTexText(line);
+                bool offer = line.StartsWith("HD textures: not installed");
+                try { BeginInvoke((MethodInvoker)delegate { hdTexStatus.Text = text; hdTexLink.Visible = offer; }); } catch (Exception) { }
+            }) { IsBackground = true }.Start();
+        }
+        static string HdTexText(string line)
+        {
+            if (line.StartsWith("HD textures: on ")) return "Pack installed " + line.Substring("HD textures: on ".Length);
+            if (line.StartsWith("HD textures: not installed")) return "Not installed. The pack goes in the hdtex folder of the install folder.";
+            if (line.StartsWith("HD textures: disc not matched")) return "Disc not matched: your disc folder is not a supported J-Stars disc, so the original textures are used.";
+            if (line.StartsWith("HD textures: ")) return line.Substring("HD textures: ".Length);
+            return "The status could not be read (jsp-launcher.exe --hdtex-status).";
+        }
+
         void SaveIfReady() { if (!loading) SaveSettings(); }
 
         void SaveSettings()
@@ -2260,6 +2393,7 @@ namespace JStarsLauncher
             lines.Add("PIPE_SEEN=2");   // marks PIPE below as a choice made with the on-by-default window
             lines.Add("PIPE=" + (pipeBox.Checked ? "1" : "0"));
             if (!menuBox.Checked) lines.Add("MENU_PAGES=0");   // on is the default: nothing is written for it
+            if (!hdTexBox.Checked) lines.Add("HD_TEXTURES=0");   // on is the default: nothing is written for it
             lines.Add("MODEL_PREVIEW=" + (viewerBox.Checked ? "1" : "0"));
             lines.Add("SHADOW_SCALE=" + (shadowBox.SelectedIndex + 1));
             lines.Add("SHADOW_RANGE=" + (shadowRangeBox.SelectedIndex == 1 ? "2" : "1"));
@@ -2750,8 +2884,9 @@ namespace JStarsLauncher
     static class RemasterPreset
     {
         public const int Stock = 0, On = 1, Custom = 2;
-        public static readonly string[] Keys = { "DOWNSAMPLE", "CEL_SMOOTH", "FX_SOFT", "SHADOW_PCF" };
-        static readonly string[] Values = { "1", "1", "1", "1" };
+        // GRADE / BLOOM / LIGHT (toolkit 8003-8005, their defaults): the look of SHEET_remaster.jpg that the owner approved
+        public static readonly string[] Keys = { "DOWNSAMPLE", "CEL_SMOOTH", "FX_SOFT", "SHADOW_PCF", "GRADE", "BLOOM", "LIGHT" };
+        static readonly string[] Values = { "1", "1", "1", "1", "1", "1", "1" };
         public const int MinShadowScale = 2;   // SHADOW_PCF needs SHADOW_SCALE 2 or more; FX_SOFT needs FX_FULL (the window's Full-size effects box)
         public static string Value(string key) { int i = Array.IndexOf(Keys, key); return i < 0 ? null : Values[i]; }
         // What the key does when it is unset (the game's own look): DOWNSAMPLE is already 1 by default when RES_SCALE > 1.

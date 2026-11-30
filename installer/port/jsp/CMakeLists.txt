@@ -238,6 +238,7 @@ add_executable(${PROJECT_NAME}
     jsp_discord.cpp    # ENHANCEMENT: Discord Rich Presence and Join/Invite over the local Discord app's IPC pipe (JSP_DISCORD=0 off)
     jsp_online_menu.cpp # ENHANCEMENT: the layout B online menus (hub, Rooms, Online Settings) over the game's own art, off unless JSP_ONLINE_MENU_B=1
     jsp_online_roomdata.cpp # ENHANCEMENT: the room tag of this game's rooms and the Rooms page's room list over toolkit patch 7943 (JSP_ROOM_ADVERT=0 / JSP_ROOM_LIST=0 off)
+    jsp_hdtex.cpp      # ENHANCEMENT: the disc-locked HD texture pack (HD_TEXTURES=0 off; toolkit 7996 g_hdtex_provider)
     jsp_mods.cpp       # ENHANCEMENT: the mods folder (mods.txt, JSP_MODS_LIST/JSP_MODS_DIR, JSP_MODS=0 off): virtual CPK archives through toolkit patch 6502
     feat_menu_pages.cpp  # ENHANCEMENT: two-page main menu, on by default (MENU_PAGES=0 off); Battle Modes page with Training Mode and Impossible Mode rows
     feat_training_opts.cpp  # ENHANCEMENT: more Training options (CPU Level / Behavior, position resets and saved positions, Support cooldown, Infinite Victory Burst, key line); TRAIN_OPTS=0 off

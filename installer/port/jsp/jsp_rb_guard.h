@@ -8,8 +8,10 @@
 //   2. Desync first: when one batch of session events holds a Desync and a Disconnected (the PC that found the split leaves right after it), the Desync is handled
 //      first, so the log and the report name it (room 38: the PC that split saw only "Connection lost").
 //   3. Helper-thread register write-back: why one was skipped (the log line of every skip).
-//   4. Loader boundary wait (JSP_NET_LOADER_WAIT, off by default): the bounded wait for the file loader thread at its idle site, with an off switch for the match after
-//      kLoaderMissesOff timeouts in a row (a loader that never goes idle at a boundary must not cost every tick its timeout).
+//   4. Loader boundary wait (JSP_NET_LOADER_WAIT, on by default since test16): the bounded wait for the file loader thread at its idle site, with an off switch for the match after
+//      kLoaderMissesOff timeouts in a row (a loader that never goes idle at a boundary must not cost every tick its timeout). FIX (test16 review): one budget per
+//      main-loop iteration (kLoaderTickBudgetMs), and the wait stops on a session failure or a closing window.
+//   5. Switch agreement (test16 review): JSP_NET_LOADER_WAIT and JSP_SNAPSHOT_SITE_IDLE folded into the build word.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -94,9 +96,40 @@ inline const char* regs_skip_name(RegSkip s)
 
 // ---- 4. Loader boundary wait ------------------------------------------------------------------------------------------------------------------------------------
 constexpr uint32_t kLoaderIdleLr = 0x0052E658u;   // sp_file_server_load_thread's idle wait (room 34: where it sat at a clean save)
-constexpr double kLoaderWaitMs = 100.0;           // per boundary
+// FIX (test16, loader determinism barrier; crifs-b-2b desync at tick 3908, camera, after "loader still busy after 100 ms" on both PCs): a loader job that spans a
+// tick boundary finishes on the PC's timing, so its result lands on different ticks on the two PCs. The boundary now waits until the loader is idle up to
+// kLoaderWaitMs = 2000 (was 100): a job taken in tick T is done before T + 1 runs, on every PC and in every re-run.
+constexpr double kLoaderWaitMs = 2000.0;          // one wait
+// FIX (test16 review, should-fix a): a main-loop iteration can call the wait more than once (before the session update, then again in each pass of the hold for
+// a tick), and three give-ups in a row were 3 x 2 s at one boundary, close to the session's 5 s disconnect grace. All the waits of one iteration now share
+// kLoaderTickBudgetMs; with the 400 ms hold for a tick on top that stays well under the grace.
+constexpr double kLoaderTickBudgetMs = 2000.0;
+constexpr double kLoaderHoldMs = 400.0;           // jsp_net_game.cpp: the hold for a tick (render-only frame) waits at most this long
+constexpr double kDisconnectGraceMs = 5000.0;     // GekkoNet's disconnect timeout (jsp_net_session.h disconnect_timeout_ms default)
+static_assert(kLoaderTickBudgetMs + kLoaderHoldMs < kDisconnectGraceMs - 1000.0, "the loader barrier must stay well under the disconnect grace");
+// The bound of the next wait in an iteration that already spent `spent_ms` in loader waits: 0 = no wait at all (the budget is used up).
+inline double loader_bound_ms(double spent_ms)
+{
+    if (!(spent_ms < kLoaderTickBudgetMs)) return 0.0;
+    return std::min(kLoaderWaitMs, kLoaderTickBudgetMs - spent_ms);
+}
+// FIX (test16 review C1): only a full-length wait (bound = kLoaderWaitMs) that ends busy is a timeout of the gate (jrg::LoaderGate::result, its off switch). A
+// wait the iteration budget cut short (say 0.1 s left) says nothing about the loader: not counted, else the barrier could switch itself off too soon. An idle
+// outcome always counts (it resets the run of timeouts).
+inline bool loader_outcome_counts(bool idle, double bound_ms) { return idle || bound_ms >= kLoaderWaitMs; }
+// FIX (test16 review, should-fix b): the wait stops at once when the session failed or the window is closing (nothing to keep in step any more).
+inline bool loader_wait_stop(bool session_failed, bool quitting) { return session_failed || quitting; }
 constexpr int kLoaderMissesOff = 3;               // timeouts in a row that turn the wait off for the rest of the match
 inline bool loader_idle(bool alive, uint32_t kind, uint32_t lr) { return !alive || (kind != 0 && lr == kLoaderIdleLr); }   // an ended loader waits for nothing
+// FIX (test16): the exact test. The idle loop (func at 0x0052E5xx) waits through the call at 0x0052E654, then reads its job word [r24 + 0x34] (r24 = its server
+// object, callee-saved): nonzero = a job is posted and it runs it next. A loader in its wait with the word set is NOT idle (the old test passed it, and the job
+// then ran during the next tick on the PC's timing). word_known = false (r24 not readable): the old test.
+constexpr uint32_t kLoaderJobWord = 0x34u;
+inline bool loader_idle_exact(bool alive, uint32_t kind, uint32_t lr, bool word_known, uint32_t word)
+{
+    if (!loader_idle(alive, kind, lr)) return false;
+    return !alive || !word_known || word == 0;
+}
 struct LoaderGate {
     int misses = 0; bool off = false; uint64_t waits = 0, timeouts = 0;
     // The outcome of one boundary's wait (idle = the loader was seen idle on two samples in a row inside the bound). True when this outcome turned the wait off.
@@ -109,5 +142,23 @@ struct LoaderGate {
         off = true; return true;
     }
 };
+
+// ---- 5. Switch agreement ----------------------------------------------------------------------------------------------------------------------------------------
+// FIX (test16 review, should-fix c): JSP_NET_LOADER_WAIT and JSP_SNAPSHOT_SITE_IDLE change when the loader's work lands relative to the ticks and whether a
+// restore goes on, so two PCs must use the same values. Folded into the rollback build word both sides compare (BuildMismatch, the version message), as the
+// sound barrier's switches are (jsp_fs_idle.h fold_build): the defaults (both on) leave the word as it is; any other set gives a different word, and two PCs
+// with the same set still match.
+inline bool guard_default(bool loader_wait, bool site_idle) { return loader_wait && site_idle; }
+inline uint32_t fold_guard_build(uint32_t build, bool loader_wait, bool site_idle)
+{
+    if (guard_default(loader_wait, site_idle)) return build;
+    const uint32_t bits = 0x4C440000u | (loader_wait ? 1u : 0u) | (site_idle ? 2u : 0u);   // "LD" tag: never the same bits as the sound barrier's fold
+    uint64_t h = 0xCBF29CE484222325ull;   // FNV-1a over the build word and the switch bits
+    for (int i = 0; i < 4; i++) { h ^= (build >> (8 * i)) & 0xFFu; h *= 0x100000001B3ull; }
+    for (int i = 0; i < 4; i++) { h ^= (bits >> (8 * i)) & 0xFFu; h *= 0x100000001B3ull; }
+    uint32_t out = (uint32_t)(h ^ (h >> 32));
+    if (out == build) out ^= 0xA5A5A5A5u;
+    return out;
+}
 
 }  // namespace jrg

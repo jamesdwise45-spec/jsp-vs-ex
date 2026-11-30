@@ -26,12 +26,12 @@ enum SetTab { ST_CONNECTION = 0, ST_NETCODE = 1, ST_DISCORD = 2, ST_ABOUT = 3, k
 inline const char* set_tab_text(int t) { return t == ST_CONNECTION ? "Connection" : t == ST_NETCODE ? "Netcode" : t == ST_DISCORD ? "Discord" : "About"; }
 
 // Row ids: jpno::R_* (0..11, the old page's rows) plus the page's own.
-enum : int { SR_TEST = 100, SR_PING = 101, SR_BADGE = 102, SR_DISCORD = 103, SR_AUTONAV = 104, SR_RECENT = 105, SR_RESTORE = 106, SR_MODE = 107 };
+enum : int { SR_TEST = 100, SR_PING = 101, SR_BADGE = 102, SR_DISCORD = 103, SR_AUTONAV = 104, SR_RECENT = 105, SR_RESTORE = 106, SR_MODE = 107, SR_MENUAUTO = 108 };
 
 // The play_settings.txt switches, with the readers' own rules for "on" (read once at the game's start; JSP_ONLINE_MODE is read per link and is
 // also set live when saved). SR_MODE: on = 1 vs 1, written "1v1" / "2v2" (jsp_net_1v1.h mode_from).
 struct Extra { int row; const char* key; const char* label; bool dflt; };
-inline constexpr int kExtras = 6;
+inline constexpr int kExtras = 7;
 inline const Extra* extras()
 {
     static const Extra e[kExtras] = {
@@ -40,6 +40,7 @@ inline const Extra* extras()
         { SR_DISCORD, "JSP_DISCORD", "Discord status", true },                  // jsp_discord.cpp: "0" turns it off
         { SR_AUTONAV, "JSP_DISCORD_AUTO_NAV", "Join from Discord", true },   // jsp_net_native.cpp: '0...' turns it off
         { SR_RECENT, "JSP_ONLINE_RECENT", "Recent opponents", false },   // jsp_online_recent.h enabled: exactly "1"
+        { SR_MENUAUTO, "JSP_MENU_AUTO", "Auto menu presses after a match", false },   // jsp_menu_auto.h jma::on: exactly "1" (default off)
         { SR_MODE, jsp1::kModeKey, "Room mode", false },                               // jsp_net_1v1.h mode_from: "1v1" / "1" = 1 vs 1
     };
     return e;
@@ -167,7 +168,7 @@ public:
                     r.push_back(m.rb.repsn ? jpno::R_RELAY : m.rb.host ? jpno::R_PORT : jpno::R_JOIN);
                 }
             }
-            if (m.io) { r.push_back(SR_MODE); r.push_back(SR_PING); r.push_back(SR_BADGE); r.push_back(SR_RESTORE); }
+            if (m.io) { r.push_back(SR_MODE); r.push_back(SR_PING); r.push_back(SR_BADGE); r.push_back(SR_MENUAUTO); r.push_back(SR_RESTORE); }
         } else if (t == ST_DISCORD) {
             if (m.io) { r.push_back(SR_DISCORD); r.push_back(SR_AUTONAV); r.push_back(SR_RECENT); r.push_back(SR_RESTORE); }
         }
@@ -296,7 +297,7 @@ public:
     static const char* restore_text(int t)
     {
         return t == ST_CONNECTION ? "Relay if direct fails goes Off. Your server, online name and netcode stay."
-             : t == ST_NETCODE ? "Ping counter On, rollback stats Off. Your netcode and room mode stay."
+             : t == ST_NETCODE ? "Ping counter On, rollback stats Off, auto menu presses Off. Your netcode and room mode stay."
              : t == ST_DISCORD ? "Discord status as installed, Join from Discord On."
              : "Nothing to restore here.";
     }
@@ -308,7 +309,7 @@ public:
                 jpno::Rollback d; d.relay = m.rb.relay; d.join = m.rb.join; d.port = m.rb.port;   // the Direct IP address and the port stay
                 if (d.host != m.rb.host || d.port != m.rb.port || d.join != m.rb.join || d.repsn != m.rb.repsn) { d.both_set = m.rb.both_set; m.rb = d; m.edited = true; }
             }
-            ex[extra_index(SR_PING)] = true; ex[extra_index(SR_BADGE)] = false;
+            ex[extra_index(SR_PING)] = true; ex[extra_index(SR_BADGE)] = false; ex[extra_index(SR_MENUAUTO)] = false;
         } else if (t == ST_DISCORD) {
             ex[extra_index(SR_DISCORD)] = dflt(extra_index(SR_DISCORD));   // FIX (test14 logs): as installed (offer only), never an opt-in
             ex[extra_index(SR_AUTONAV)] = true; ex[extra_index(SR_RECENT)] = false;

@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -115,6 +116,7 @@ static void test_model()
     CHECK(names(m) == want);
     CHECK(m[0].opts.size() == 2 && m[0].opts[0].kind == K_STARS && m[0].opts[1].kind == K_BEHAVIOR);
     CHECK(m[1].opts.size() == 3 && m[1].opts[1].id == V_COOLDOWN && m[1].opts[2].id == V_BURST);
+    CHECK(m[1].opts[1].label == "Infinite Support" && m[1].opts[1].kind == K_ONOFF);   // FIX (test15 report): On = no cooldown (was "Support Cooldown", Off = none)
     CHECK(m[2].opts.size() == 5 && m[2].opts[4].id == V_RESET_SAVED);
     CHECK(m[3].opts.size() == 3 && m[3].opts[1].id == V_GROUPCAM && m[3].opts[2].id == V_HIDEHUD);
     CHECK(m[4].game_row == 2 && m[5].game_row == 4 && m[6].game_row == 5 && m[4].opts.empty());
@@ -366,6 +368,453 @@ static void test_hide()
     CHECK(jptskin::share_pct("Dash in 46%") == 46 && jptskin::share_pct("100%") == 100 && jptskin::share_pct("Off") == -1 && jptskin::share_pct("%") == -1);
 }
 
+// ---- lane 5b: the Ghost Workshop's pieces (GHOST WORKSHOP block) --------------------------------------------------------------------------
+// Synthetic Style A art shaped like the game's (a chevron per level, the volume bar, the flame, the arrow), the pieces at their used sizes,
+// strings up to 90 letters never spilling out of their place, the suggested-step mark visible at every step -3..+3, the motion pure and
+// deterministic at fixed times. With JSP_SHOTS=<folder> it also writes PNG renders there (private; never commit them).
+namespace ws5b {
+using namespace jptskin;
+static Image chevron(int lvl)   // a ">" 24 x 32, yellow (lvl 1) to red (lvl 8), with a dark rim
+{
+    Image im = solid(24, 32, 0, 0, 0, 0);
+    const float t = (lvl - 1) / 7.0f;
+    for (int y = 0; y < 32; y++) for (int x = 0; x < 24; x++) {
+        const float cy = std::fabs(y + 0.5f - 16.0f), cx = x + 0.5f;
+        const float d = std::fabs(cx - (24 - (4 + cy * 0.9f) - 6));   // a slanted stroke on each half: ">" (tip at the right, mid-height)
+        if (d > 7 || cy > 15) continue;
+        uint8_t* p = &im.px[(size_t(y) * 24 + x) * 4];
+        const bool rim = d > 5 || cy > 13.5f;
+        p[0] = rim ? 60 : 255; p[1] = rim ? 20 : uint8_t(230 - 200 * t); p[2] = rim ? 0 : uint8_t(40 - 40 * t); p[3] = 255;
+    }
+    return im;
+}
+static Image blob(int w, int h, uint8_t r, uint8_t g, uint8_t b)   // an additive glow: bright centre, black edge
+{
+    Image im = solid(w, h, 0, 0, 0, 255);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        const float dx = (x + 0.5f) / w * 2 - 1, dy = (y + 0.5f) / h * 2 - 1, k = std::max(0.0f, 1 - std::sqrt(dx * dx + dy * dy));
+        uint8_t* p = &im.px[(size_t(y) * w + x) * 4]; p[0] = uint8_t(r * k); p[1] = uint8_t(g * k); p[2] = uint8_t(b * k);
+    }
+    return im;
+}
+static Image hbar(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    Image im = solid(w, h, r, g, b, a);
+    for (int x = 0; x < w; x++) { im.px[size_t(x) * 4 + 3] = a / 2; im.px[(size_t(h - 1) * w + x) * 4 + 3] = a / 2; }
+    return im;
+}
+struct Kit {
+    jpart::Art a; jpart::MenuA m; jlface::Faces f; Set S;
+    Kit()
+    {
+        a = art();
+        S = set(a);
+        m.comic_up[0] = solid(64, 64, 200, 0, 0, 255); m.comic_dn[0] = solid(64, 63, 200, 0, 0, 255);
+        m.comic_up[5] = solid(64, 64, 120, 40, 170, 255); m.comic_dn[5] = solid(64, 63, 120, 40, 170, 255);
+        m.title_bar = solid(64, 92, 30, 30, 30, 230); m.sweep = hbar(64, 42, 250, 200, 0, 255); m.help_pl = solid(64, 112, 20, 20, 20, 240);
+        m.gold_line = solid(64, 16, 255, 200, 0, 255); m.fire = blob(64, 48, 255, 140, 20); m.deco = solid(64, 64, 200, 160, 40, 120);
+        m.yaz = solid(20, 28, 255, 230, 0, 255); m.grade0 = hbar(128, 16, 60, 60, 60, 220); m.grade1 = hbar(128, 16, 255, 190, 30, 255);
+        m.locked = solid(29, 32, 180, 180, 180, 255);
+        for (int i = 1; i <= 8; i++) m.level[i] = chevron(i);
+        a.cursorline = blob(64, 32, 255, 220, 80);
+        S.menu = &m; S.faces = &f;
+    }
+};
+static WsView simple_view(int sel)
+{
+    WsView v;
+    v.name = "Kurosaki"; v.tags = "Rushdown, Guards a lot"; v.level_word = "Normal"; v.level = 2; v.still = 0.86;
+    v.cats = { "Simple", "Suggested" }; v.cat = 0; v.focus = 1;
+    v.rtitle = "Simple";
+    auto row = [](const char* l, const char* val, int kind, int type) { WsRow r; r.label = l; r.value = val; r.kind = kind; r.type = type; return r; };
+    v.rows = { row("Style", "Defensive", 0, 0), row("Aggression", "+1  (Suggested +2)", 0, 1), row("Defence", "+2  Suggested", 0, 1), row("Combos", "0", 0, 1),
+               row("Still you", "86%", 2, 2), row("Your ghost here", "Mid, you attack", 0, 3), row("Use suggested", "Apply 2", 1, 4), row("Reset to suggested", "Select", 1, 5) };
+    v.rows[1].step = 1; v.rows[1].sugg_step = 2; v.rows[1].sugg = true;
+    v.rows[2].step = 2; v.rows[2].sugg_step = 2; v.rows[2].sugg = true;
+    v.rows[3].step = 0;
+    v.rows[4].meter = 0.86;
+    if (sel >= 0 && sel < int(v.rows.size())) v.rows[size_t(sel)].sel = true;
+    v.show_bars = true; v.bars.ok = true; v.bars.situation = "Mid range, you are attacking"; v.bars.n = 3;
+    v.bars.words[0] = "Guard 0.8s"; v.bars.words[1] = "Dash in"; v.bars.words[2] = "Light x2";
+    v.bars.plain[0] = 0.14; v.bars.edited[0] = 0.27; v.bars.plain[1] = 0.22; v.bars.edited[1] = 0.18; v.bars.plain[2] = 0.18; v.bars.edited[2] = 0.16;
+    v.help = "More attacks and dashes in, fewer waits. Only moves you really used.";
+    return v;
+}
+static bool on_screen(const WsRect& r) { return r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0 && r.x + r.w <= 1280 && r.y + r.h <= 720; }
+static bool within(const WsRect& a, const WsRect& b) { return a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h; }
+static bool overlap(const WsRect& a, const WsRect& b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
+// a full-screen RGBA frame (straight colour over a checker), the caller's blits
+struct Frame {
+    std::vector<float> c = std::vector<float>(size_t(1280) * 720 * 3);
+    Frame() { for (int y = 0; y < 720; y++) for (int x = 0; x < 1280; x++) { const float v = ((x / 16 + y / 16) & 1) ? 58.0f : 84.0f; float* o = &c[(size_t(y) * 1280 + x) * 3]; o[0] = v; o[1] = v * 0.9f; o[2] = v * 1.1f; } }
+    void blit(const Pic& q, int X0, int Y0, int cut_w = -1)
+    {
+        const int w = cut_w < 0 ? q.w : std::min(q.w, cut_w);
+        for (int y = 0; y < q.h; y++) for (int x = 0; x < w; x++) {
+            const int X = X0 + x, Y = Y0 + y; if (X < 0 || Y < 0 || X >= 1280 || Y >= 720) continue;
+            const uint8_t* s = &q.px[(size_t(y) * q.w + x) * 4]; const float al = s[3] / 255.0f; float* o = &c[(size_t(Y) * 1280 + X) * 3];
+            for (int k = 0; k < 3; k++) o[k] = s[k] * al + o[k] * (1 - al);
+        }
+    }
+    void blit(const Pic& q) { blit(q, q.x, q.y); }
+};
+// The caller's frame at a time (what feat_training_menu.cpp does each frame): back, card, panel, the cursor grown to `cur`, each slider's
+// chevrons (flash on the newest lit one at `flash` 0..2, -1 none), the suggested mark, the meter at `meter`, the reply bars at `bars` 0..1
+// of the way from plain to edited, the help bar and the guide strip.
+static void compose(Frame& F, const Set& S, const WsView& v, const WsSprites& sp, float cur, int flash, float meter, float bars, bool sel_row = true)
+{
+    const WsGeom g = ws_geom(S, v);
+    for (const Pic& p : paint_ws_back(S, v)) F.blit(p);
+    F.blit(paint_ws_card(S, v)); F.blit(paint_ws_panel(S, v));
+    for (size_t k = 0; k < g.row.size(); k++) {
+        const WsRow& r = v.rows[size_t(v.scroll) + k];
+        if (r.sel && v.focus == 1) F.blit(sp.cursor, g.row[k].x, g.row[k].y, int(sp.cursor.w * ws_ease_out(cur)));
+        if (g.slot[k].empty()) continue;
+        for (int i = 0; i < 7; i++) F.blit(ws_slot_lit(r.step, i) ? sp.chev_on[i] : sp.chev_off[i], g.slot[k][size_t(i)].x, g.slot[k][size_t(i)].y);
+        if (r.sugg) { const WsRect& s = g.slot[k][size_t(ws_slot_of(r.sugg_step))]; F.blit(sp.chev_sugg[ws_slot_of(r.sugg_step)], s.x, s.y); }
+        if (flash >= 0 && r.sel) { const WsRect& s = g.slot[k][size_t(ws_slot_of(r.step))]; F.blit(sp.flash[flash], s.x - 6, s.y - 6); }
+        if (r.sel && r.sugg && r.step == r.sugg_step && flash >= 0) { const WsRect& s = g.slot[k][size_t(ws_slot_of(r.step))]; F.blit(sp.fire[flash], s.x + s.w / 2 - 32, s.y + s.h / 2 - 20); }
+    }
+    if (sel_row) F.blit(paint_ws_sel_row(S, v));   // the selected row's words over the cursor sweep
+    F.blit(sp.meter_track, g.meter.x, g.meter.y); F.blit(sp.meter_fill, g.meter.x, g.meter.y, int(sp.meter_fill.w * std::clamp(meter, 0.0f, 1.0f)));
+    if (v.show_bars && v.bars.ok) for (int i = 0; i < v.bars.n; i++) {
+        F.blit(sp.bar_track, g.bar[i].x, g.bar[i].y);
+        F.blit(sp.bar_plain, g.bar[i].x, g.bar[i].y, int(sp.bar_plain.w * v.bars.plain[i]));
+        F.blit(sp.bar_edit, g.bar[i].x, g.bar[i].y, int(sp.bar_edit.w * ws_lerp(float(v.bars.plain[i]), float(v.bars.edited[i]), ws_ease_out(bars))));
+    }
+    F.blit(paint_help_a(S, v.help));
+    View gv; gv.guide = { { jpart::PG_CROSS, -1, "Pick" }, { jpart::PG_CIRCLE, -1, "Back" } };
+    F.blit(paint_guide(S, gv));
+}
+// PNG (stored deflate; no compression library): straight RGB
+static uint32_t crc(const uint8_t* d, size_t n, uint32_t c = 0xFFFFFFFFu)
+{
+    for (size_t i = 0; i < n; i++) { c ^= d[i]; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1))); }
+    return c;
+}
+static void png(const std::string& path, const std::vector<uint8_t>& rgb, int w, int h)
+{
+    std::vector<uint8_t> raw; raw.reserve(size_t(w * 3 + 1) * h);
+    for (int y = 0; y < h; y++) { raw.push_back(0); raw.insert(raw.end(), rgb.begin() + size_t(y) * w * 3, rgb.begin() + size_t(y + 1) * w * 3); }
+    std::vector<uint8_t> z = { 0x78, 0x01 };
+    uint32_t a1 = 1, a2 = 0;
+    for (uint8_t b : raw) { a1 = (a1 + b) % 65521; a2 = (a2 + a1) % 65521; }
+    for (size_t i = 0; i < raw.size(); i += 65535) {
+        const size_t n = std::min<size_t>(65535, raw.size() - i);
+        z.push_back(i + n >= raw.size() ? 1 : 0); z.push_back(uint8_t(n)); z.push_back(uint8_t(n >> 8)); z.push_back(uint8_t(~n)); z.push_back(uint8_t(~n >> 8));
+        z.insert(z.end(), raw.begin() + i, raw.begin() + i + n);
+    }
+    const uint32_t ad = a2 << 16 | a1; for (int k = 3; k >= 0; k--) z.push_back(uint8_t(ad >> (8 * k)));
+    FILE* f = std::fopen(path.c_str(), "wb"); if (!f) return;
+    auto be = [f](uint32_t v) { const uint8_t b[4] = { uint8_t(v >> 24), uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v) }; std::fwrite(b, 1, 4, f); };
+    auto chunk = [&](const char* t, const std::vector<uint8_t>& d) {
+        be(uint32_t(d.size())); std::vector<uint8_t> td(t, t + 4); td.insert(td.end(), d.begin(), d.end());
+        std::fwrite(td.data(), 1, td.size(), f); be(crc(td.data(), td.size()) ^ 0xFFFFFFFFu);
+    };
+    static const uint8_t sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 }; std::fwrite(sig, 1, 8, f);
+    std::vector<uint8_t> ih(13, 0); for (int k = 0; k < 4; k++) { ih[k] = uint8_t(w >> (24 - 8 * k)); ih[4 + k] = uint8_t(h >> (24 - 8 * k)); }
+    ih[8] = 8; ih[9] = 2; chunk("IHDR", ih); chunk("IDAT", z); chunk("IEND", {});
+    std::fclose(f);
+}
+static void shot(const char* dir, const std::string& name, const Frame& F)
+{
+    if (!dir) return;
+    std::vector<uint8_t> b(F.c.size()); for (size_t i = 0; i < b.size(); i++) b[i] = uint8_t(std::clamp(F.c[i], 0.0f, 255.0f));
+    png(std::string(dir) + "/" + name + ".png", b, 1280, 720);
+}
+// a strip of pictures (motion frames) side by side, for the eye
+static void strip(const char* dir, const std::string& name, const std::vector<Pic>& ps, int cellw, int cellh)
+{
+    if (!dir || ps.empty()) return;
+    const int W = cellw * int(ps.size()), H = cellh;
+    std::vector<uint8_t> b(size_t(W) * H * 3, 40);
+    for (size_t i = 0; i < ps.size(); i++) {
+        const Pic& q = ps[i]; const int ox = int(i) * cellw + (cellw - q.w) / 2, oy = (cellh - q.h) / 2;
+        for (int y = 0; y < q.h; y++) for (int x = 0; x < q.w; x++) {
+            const int X = ox + x, Y = oy + y; if (X < int(i) * cellw || X >= int(i + 1) * cellw || Y < 0 || Y >= H) continue;
+            const uint8_t* s = &q.px[(size_t(y) * q.w + x) * 4]; const float al = s[3] / 255.0f; uint8_t* o = &b[(size_t(Y) * W + X) * 3];
+            for (int k = 0; k < 3; k++) o[k] = uint8_t(s[k] * al + o[k] * (1 - al));
+        }
+    }
+    png(std::string(dir) + "/" + name + ".png", b, W, H);
+}
+static int gold_px(const Pic& p)
+{
+    int n = 0;
+    for (size_t i = 0; i < p.px.size(); i += 4) n += p.px[i + 3] > 120 && p.px[i] > 200 && p.px[i + 1] > 150 && p.px[i + 2] < 150;
+    return n;
+}
+// the frame's pixels inside a rect differ between two frames (count)
+static int diff(const Frame& a, const Frame& b, const WsRect& r)
+{
+    int n = 0;
+    for (int y = r.y; y < r.y + r.h; y++) for (int x = r.x; x < r.x + r.w; x++) { const size_t i = (size_t(y) * 1280 + x) * 3; n += std::fabs(a.c[i] - b.c[i]) + std::fabs(a.c[i + 1] - b.c[i + 1]) + std::fabs(a.c[i + 2] - b.c[i + 2]) > 6; }
+    return n;
+}
+static void test_gate()
+{
+    Kit k;
+    CHECK(ws_ok(k.S));
+    const WsView v = simple_view(1);
+    Set no = k.S; no.menu = nullptr;
+    CHECK(!ws_ok(no) && paint_ws_card(no, v).w == 0 && paint_ws_panel(no, v).w == 0 && paint_ws_back(no, v).empty() && !ws_sprites(no).ok());
+}
+static void test_geom()
+{
+    Kit k;
+    for (int bars = 0; bars < 2; bars++) {
+        WsView v = simple_view(1); v.show_bars = bars != 0;
+        v.toast = std::string(90, 'w');
+        const WsGeom g = ws_geom(k.S, v);
+        CHECK(on_screen(g.card) && on_screen(g.panel) && on_screen(g.dialog) && on_screen(g.toast) && on_screen(g.meter));
+        CHECK(!overlap(g.card, g.panel));
+        CHECK(g.card.y >= 144 && g.panel.y >= 144 && g.card.y + g.card.h <= kAHelpY && g.panel.y + g.panel.h <= kAHelpY);   // between the slab and the help bar
+        CHECK(within(g.meter, g.card));
+        CHECK(int(g.row.size()) == std::min(int(v.rows.size()), g.visible_rows) && g.slot.size() == g.row.size());
+        CHECK(g.visible_rows == (bars ? kWsRowsBars : kWsRowsAll));
+        for (size_t r = 0; r < g.row.size(); r++) {
+            CHECK(within(g.row[r], g.panel));
+            const bool slider = v.rows[r].type == 1;
+            CHECK(g.slot[r].size() == (slider ? 7u : 0u));
+            for (size_t i = 0; i < g.slot[r].size(); i++) {
+                CHECK(within(g.slot[r][i], g.row[r]));
+                if (i) CHECK(g.slot[r][i].x >= g.slot[r][i - 1].x + g.slot[r][i - 1].w);   // left to right, no overlap
+            }
+            if (slider) CHECK(g.slot[r][0].x - g.panel.x >= kWsLabelX + kWsLabelW + 20 && g.slot[r][6].x + g.slot[r][6].w - g.panel.x + 30 <= kWsValX);   // label | arrow | strip | arrow | value
+        }
+        if (bars) for (int i = 0; i < 3; i++) { CHECK(within(g.bar[i], g.panel)); for (const WsRect& r : g.row) CHECK(!overlap(g.bar[i], r)); }
+        CHECK(g.toast.w <= 1220 && g.toast.x == (1280 - g.toast.w) / 2);
+    }
+}
+static void test_sprites()
+{
+    Kit k;
+    const WsSprites sp = ws_sprites(k.S);
+    CHECK(sp.ok());
+    const WsGeom g = ws_geom(k.S, simple_view(1));
+    for (int i = 0; i < 7; i++) {
+        CHECK(sp.chev_on[i].w == kWsSlotW && sp.chev_on[i].h == kWsSlotW && sp.chev_off[i].w == kWsSlotW && sp.chev_sugg[i].w == kWsSlotW);
+        CHECK(opaque(sp.chev_on[i], 0, 0, kWsSlotW, kWsSlotW) > 60);
+        long on = 0, off = 0; for (size_t q = 0; q < sp.chev_on[i].px.size(); q += 4) { on += sp.chev_on[i].px[q] * sp.chev_on[i].px[q + 3]; off += sp.chev_off[i].px[q] * sp.chev_off[i].px[q + 3]; }
+        CHECK(off * 2 < on);   // unlit: grey and darker
+        CHECK(gold_px(sp.chev_sugg[i]) > 20);
+    }
+    // the left half points left (mirrored): the chevron's tip is on the left for slots 0..2, on the right for 4..6
+    auto tip_x = [](const Pic& p) { int best = -1; for (int x = 0; x < p.w; x++) if (p.px[(size_t(p.h / 2) * p.w + x) * 4 + 3] > 100) best = x; return best; };
+    auto tail_x = [](const Pic& p) { for (int x = 0; x < p.w; x++) if (p.px[(size_t(p.h / 2) * p.w + x) * 4 + 3] > 100) return x; return -1; };
+    // each half's direction: slots 4..6 (and the centre) point right, 0..2 left, read from the sprites themselves; and the same whatever way
+    // the disc's picture faces (a "<" source is turned round)
+    for (int i = 0; i < 7; i++) {
+        CHECK(sp.chev_on[i].w > 0 && ws_points_right(ws_image(sp.chev_on[i])) == (i >= 3));
+        CHECK(ws_points_right(ws_image(sp.chev_off[i])) == (i >= 3));
+    }
+    CHECK(ws_points_right(chevron(4)) && !ws_points_right(mirror_x(chevron(4))));
+    {   Kit l; for (int q = 1; q <= 8; q++) l.m.level[q] = mirror_x(l.m.level[q]);   // the source pointing left
+        const WsSprites sl = ws_sprites(l.S);
+        for (int i = 0; i < 7; i++) CHECK(ws_points_right(ws_image(sl.chev_on[i])) == (i >= 3) && sl.chev_on[i].px == sp.chev_on[i].px); }
+    (void)tip_x; (void)tail_x;
+    CHECK(sp.cursor.w == g.row[0].w && sp.cursor.h == g.row[0].h);
+    CHECK(sp.meter_fill.w == g.meter.w && sp.meter_fill.h == g.meter.h && sp.meter_track.w == g.meter.w);
+    CHECK(sp.bar_track.w == g.bar[0].w && sp.bar_plain.w == g.bar[0].w && sp.bar_edit.w == g.bar[0].w && sp.bar_edit.h == g.bar[0].h);
+    for (int f = 0; f < 3; f++) CHECK(sp.flash[f].w > 0 && sp.fire[f].w > 0);
+    CHECK(opaque(sp.flash[0], 0, 0, sp.flash[0].w, sp.flash[0].h) > opaque(sp.flash[2], 0, 0, sp.flash[2].w, sp.flash[2].h) / 2);
+    long f0 = 0, f2 = 0; for (size_t q = 3; q < sp.fire[0].px.size(); q += 4) { f0 += sp.fire[0].px[q]; f2 += sp.fire[2].px[q]; }
+    CHECK(f0 > f2 * 2);   // strong to faint
+    // without the game's grey chevron or a flame the pieces still come (grey stand-in); without the levels, no chevrons (never a drawn one)
+    Kit n; for (auto& l : n.m.level) l = Image();
+    const WsSprites sn = ws_sprites(n.S);
+    CHECK(sn.chev_on[0].w == 0 && sn.chev_sugg[3].w == 0 && sn.cursor.w > 0);
+}
+// the suggested mark at every step -3..+3, for every suggested step: the slot shows it whether that chevron is lit or not
+static void test_marker()
+{
+    Kit k; const WsSprites sp = ws_sprites(k.S);
+    for (int step = -3; step <= 3; step++) {
+        int lit = 0; for (int i = 0; i < 7; i++) lit += ws_slot_lit(step, i);
+        CHECK(lit == std::abs(step) + 1);
+        for (int sg = -3; sg <= 3; sg++) {
+            WsView v = simple_view(1); v.rows[1].step = step; v.rows[1].sugg_step = sg; v.rows[1].sugg = true;
+            WsView w = v; w.rows[1].sugg = false;
+            Frame a, b; compose(a, k.S, v, sp, 1, -1, 0.86f, 1); compose(b, k.S, w, sp, 1, -1, 0.86f, 1);
+            const WsGeom g = ws_geom(k.S, v);
+            const WsRect s = g.slot[1][size_t(ws_slot_of(sg))];
+            const int d = diff(a, b, s);
+            CHECK(d > 25);   // visible over a lit and an unlit chevron
+            for (int i = 0; i < 7; i++) if (i != ws_slot_of(sg)) CHECK(diff(a, b, g.slot[1][size_t(i)]) == 0);   // and only there
+        }
+    }
+}
+// the strings: up to 90 letters, every place: they are fitted (cut with "...") or wrapped inside their own place; nothing spills
+static void test_strings()
+{
+    Kit k;
+    const std::string s90 = "Mid range after your hit when it guards and you dash in from the far side, then jumps away";
+    CHECK(s90.size() == 90);
+    WsView v = simple_view(1), w = simple_view(1);
+    for (WsRow& r : v.rows) { r.label = s90; r.value = s90; }
+    v.name = s90; v.tags = s90 + " " + s90; v.level_word = s90; v.rtitle = s90; v.bars.situation = s90; v.cats = { s90, s90 };
+    for (auto& x : v.bars.words) x = s90;
+    const Pic pv = paint_ws_panel(k.S, v), pw = paint_ws_panel(k.S, w), cv = paint_ws_card(k.S, v);
+    CHECK(pv.w == kWsPanW && pv.h == kWsPanH && cv.w == kWsCardW && cv.h == kWsCardH);
+    // the slider strip's place stays free of words (the chevrons go there): long and short words give the same pixels there
+    const WsGeom g = ws_geom(k.S, v);
+    for (int r = 1; r <= 3; r++) {
+        const WsRect s0 = g.slot[size_t(r)][0], s6 = g.slot[size_t(r)][6];
+        const int x0 = s0.x - kWsPanX - 30, x1 = s6.x + s6.w - kWsPanX + 30, y0 = s0.y - kWsPanY, y1 = y0 + s0.h;
+        int dd = 0; for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) for (int c = 0; c < 4; c++) dd += pv.px[(size_t(y) * pv.w + x) * 4 + c] != pw.px[(size_t(y) * pw.w + x) * 4 + c];
+        CHECK(dd == 0);
+    }
+    // nothing reaches the panel's right frame (x >= W - 24) beyond what the frame itself has
+    int edge = 0; for (int y = kWsRowY; y < kWsPanH - 20; y++) for (int x = kWsPanW - 24; x < kWsPanW - 14; x++) for (int c = 0; c < 3; c++) edge += pv.px[(size_t(y) * pv.w + x) * 4 + c] != pw.px[(size_t(y) * pw.w + x) * 4 + c];
+    CHECK(edge == 0);
+    // fitted words stay in their width
+    for (float sc : { kWsRowSc, kWsValSc, 0.56f, 0.62f, 0.64f }) CHECK(ws_tw(k.S, ws_fit(k.S, s90, 200, sc), sc) <= 200.0f);
+    for (const std::string& l : ws_wrap(k.S, s90 + " " + s90, kWsInfoW, 0.56f, 2)) CHECK(ws_tw(k.S, l, 0.56f) <= kWsInfoW);
+    CHECK(ws_wrap(k.S, s90 + " " + s90, kWsInfoW, 0.56f, 2).back().find("...") != std::string::npos);
+    // the card with a long name keeps the name out of the portrait: a 90-letter name with the same initials gives the same portrait pixels
+    const Pic cw = paint_ws_card(k.S, w);
+    WsView same = w; same.name = std::string("Kurosaki") + std::string(82, 'i');
+    const Pic cs = paint_ws_card(k.S, same);
+    int pk = 0; for (int y = kWsPortY; y < kWsPortY + kWsPortS; y++) for (int x = kWsPortX; x < kWsPortX + kWsPortS; x++) for (int c = 0; c < 3; c++) pk += cs.px[(size_t(y) * cs.w + x) * 4 + c] != cw.px[(size_t(y) * cw.w + x) * 4 + c];
+    CHECK(pk == 0);
+    CHECK(ws_initials("my ghost") == "MG" && ws_initials("") == "?" && ws_initials("Kurosaki") == "K");
+}
+// the motion: pure functions; a frame at a fixed time is always the same picture
+static void test_motion()
+{
+    CHECK(ws_ease_out(0) == 0.0f && ws_ease_out(1) == 1.0f && ws_ease_in(0) == 0.0f && ws_ease_in_out(1) == 1.0f && ws_ease_in_out(0.5f) == 0.5f);
+    float prev = -1; for (int f = 0; f <= 8; f++) { const float e = ws_ease_out(ws_t(f, 8)); CHECK(e >= prev); prev = e; }
+    CHECK(ws_ease_out(0.5f) > 0.8f);   // fast, then settles
+    CHECK(ws_ease_out_back(0.7f) > 1.0f && std::fabs(ws_ease_out_back(1) - 1.0f) < 1e-5f);
+    CHECK(ws_t(-3, 8) == 0.0f && ws_t(20, 8) == 1.0f && ws_t(4, 8) == 0.5f && ws_t(1, 0) == 1.0f);
+    CHECK(ws_stagger(0, 1, 2, 8) == 0.0f && ws_stagger(2, 1, 2, 8) == 0.0f && ws_stagger(3, 1, 2, 8) > 0.0f && ws_stagger(10, 1, 2, 8) == 1.0f);
+    bool back = true;
+    CHECK(ws_flip_scale(0, 10, &back) == 1.0f && !back);
+    CHECK(ws_flip_scale(5, 10, &back) == 0.0f && back);
+    CHECK(ws_flip_scale(10, 10, &back) == 1.0f && back);
+    CHECK(ws_ease_value(0.2f, 0.9f, 0, 8) == 0.2f && ws_ease_value(0.2f, 0.9f, 8, 8) == 0.9f);
+    CHECK(ws_count_word("31%", 1) == "31%" && ws_count_word("31%", 0) == "0%" && ws_count_word("31%", 0.5f) == "27%");
+    CHECK(ws_count_word("41 of 340", 1) == "41 of 340" && ws_count_word("Guard 0.8s", 1) == "Guard 0.8s");
+    // the scalers: about the centre; 0 = nothing; 1 = the same
+    Kit k; const Pic p = paint_ws_card(k.S, simple_view(1));
+    const Pic h = scale_pic(p, 0.5f), x = scale_pic_x(p, 0.5f), z = scale_pic_x(p, 0.0f), o = scale_pic(p, 1.0f);
+    CHECK(h.w == p.w / 2 && h.h == p.h / 2 && std::abs((h.x + h.w / 2) - (p.x + p.w / 2)) <= 1 && std::abs((h.y + h.h / 2) - (p.y + p.h / 2)) <= 1);
+    CHECK(x.w == p.w / 2 && x.h == p.h && x.y == p.y && std::abs((x.x + x.w / 2) - (p.x + p.w / 2)) <= 1);
+    CHECK(z.w == 0 && o.px == p.px);
+    const Pic big = scale_pic(p, 1.08f); CHECK(big.w > p.w && big.x < p.x);   // the out-back overshoot
+    // deterministic frames: the same time, the same picture
+    const WsSprites sp = ws_sprites(k.S);
+    for (int f : { 0, 3, 8 }) {
+        Frame a, b; const WsView v = simple_view(1);
+        compose(a, k.S, v, sp, ws_t(f, 6), f % 3, ws_ease_value(0, 0.86f, f, 10), ws_t(f, 8));
+        compose(b, k.S, v, sp, ws_t(f, 6), f % 3, ws_ease_value(0, 0.86f, f, 10), ws_t(f, 8));
+        CHECK(a.c == b.c);
+    }
+    CHECK(ws_alpha(p, 0.5f).px[3] == uint8_t(p.px[3] * 0.5f + 0.5f) && ws_alpha(p, 1.0f).px == p.px);
+}
+// the cache keys move with what each picture shows
+static void test_keys()
+{
+    const WsView v = simple_view(1);
+    WsView w = v; w.still = 0.80; CHECK(w.key_card() != v.key_card());
+    w = v; w.level = 3; CHECK(w.key_card() != v.key_card());
+    w = v; w.rows[1].step = 3; CHECK(w.key_panel() != v.key_panel());
+    w = v; w.bars.edited[0] = 0.5; CHECK(w.key_panel() != v.key_panel());
+    w = v; w.bars.ok = false; CHECK(w.key_panel() != v.key_panel());
+    w = v; w.rows[1].floor_hi = true; CHECK(w.key_panel() != v.key_panel());
+    w = v; w.help = "x"; CHECK(w.key_card() == v.key_card() && w.key_panel() == v.key_panel());
+}
+// the selected row's words stay readable over the cursor sweep: paint_ws_sel_row, blitted after it, brings them back (every row kind)
+static void test_sel_row()
+{
+    Kit k; const WsSprites sp = ws_sprites(k.S);
+    for (int sel = 0; sel < 5; sel++) {
+        const WsView v = simple_view(sel);
+        const Pic s = paint_ws_sel_row(k.S, v);
+        const WsGeom g = ws_geom(k.S, v);
+        CHECK(s.w == kWsPanW && s.h == kWsBandH && s.x == kWsPanX && s.y == g.row[size_t(sel)].y);
+        Frame with, without; compose(with, k.S, v, sp, 1, -1, 0.86f, 1, true); compose(without, k.S, v, sp, 1, -1, 0.86f, 1, false);
+        const WsRect lab = { kWsPanX + kWsLabelX, g.row[size_t(sel)].y + 6, 120, 26 };
+        CHECK(diff(with, without, lab) > 80);   // the label is back over the sweep
+        int white = 0;   // and it is the label's light ink
+        for (int y = lab.y; y < lab.y + lab.h; y++) for (int x = lab.x; x < lab.x + lab.w; x++) { const float* c = &with.c[(size_t(y) * 1280 + x) * 3]; white += c[0] > 230 && c[1] > 230 && c[2] > 230; }
+        CHECK(white > 60);
+        // outside the selected row nothing changes
+        for (size_t r = 0; r < g.row.size(); r++) if (int(r) != sel) CHECK(diff(with, without, g.row[r]) == 0);
+        // its pixels are clear where the row has no words (the sweep shows through): the band's middle between label and value
+        CHECK(opaque(s, kWsLabelX + 300, 2, kWsLabelX + 302, kWsBandH - 2) == 0 || v.rows[size_t(sel)].type == 1);
+    }
+    WsView none = simple_view(-1); CHECK(paint_ws_sel_row(k.S, none).w == 0);
+    WsView left = simple_view(1); left.focus = 0; CHECK(paint_ws_sel_row(k.S, left).w == 0);
+}
+// the 60 % floor: the arrow on that side is dimmed (55 %), the other is not
+static void test_floor()
+{
+    Kit k;
+    WsView v = simple_view(1), w = v; w.rows[1].floor_hi = true;
+    const Pic a = paint_ws_panel(k.S, v), b = paint_ws_panel(k.S, w);
+    const WsGeom g = ws_geom(k.S, v);
+    const WsRect s6 = g.slot[1][6], s0 = g.slot[1][0];
+    auto sum = [&](const Pic& p, int x0, int x1) { long n = 0; const int y0 = s6.y - kWsPanY; for (int y = y0; y < y0 + s6.h; y++) for (int x = x0; x < x1; x++) n += p.px[(size_t(y) * p.w + x) * 4 + 1]; return n; };
+    const int rx = s6.x + s6.w - kWsPanX, lx = s0.x - kWsPanX;
+    CHECK(sum(b, rx, rx + 40) < sum(a, rx, rx + 40));   // right arrow dimmer
+    CHECK(sum(b, lx - 40, lx) == sum(a, lx - 40, lx));  // left one as it was
+}
+static void renders(const char* dir)
+{
+    if (!dir) return;
+    Kit k; const WsSprites sp = ws_sprites(k.S);
+    { Frame F; compose(F, k.S, simple_view(1), sp, 1, -1, 0.86f, 1); shot(dir, "ws_simple_slider", F); }
+    { Frame F; compose(F, k.S, simple_view(4), sp, 1, -1, 0.86f, 1); shot(dir, "ws_simple_still", F); }
+    { Frame F; WsView v = simple_view(-1); v.focus = 0; compose(F, k.S, v, sp, 1, -1, 0.86f, 1); shot(dir, "ws_simple_pages_focus", F); }
+    { Frame F; WsView v = simple_view(2); v.rows[2].floor_hi = true; v.rows[2].step = 3; compose(F, k.S, v, sp, 1, 0, 0.61f, 1); shot(dir, "ws_floor_reached", F); }
+    { Frame F; WsView v = simple_view(1); v.show_bars = false; v.practice = true; v.name = "house"; v.tags = ""; compose(F, k.S, v, sp, 1, -1, 0.86f, 1); shot(dir, "ws_practice_nobars", F); }
+    {   Frame F; const std::string s90 = "Mid range after your hit when it guards and you dash in from the far side, then jumps away";
+        WsView v = simple_view(1); for (WsRow& r : v.rows) { r.label = s90; r.value = s90; } v.name = s90; v.tags = s90 + " " + s90; v.bars.situation = s90; for (auto& x : v.bars.words) x = s90; v.help = s90;
+        compose(F, k.S, v, sp, 1, -1, 0.86f, 1); shot(dir, "ws_long_strings", F); }
+    {   std::vector<Pic> ps;   // every step, each suggested step: the strip and its mark
+        for (int sg = -3; sg <= 3; sg++) for (int st = -3; st <= 3; st++) {
+            Canvas c; c.make(7 * kWsSlotPitch + 8, kWsSlotW + 8);
+            Pic bg = finish(c, 0, 0);
+            Frame F; WsView v = simple_view(1); v.rows[1].step = st; v.rows[1].sugg_step = sg; compose(F, k.S, v, sp, 1, -1, 0.86f, 1);
+            const WsRect s0 = ws_geom(k.S, v).slot[1][0];
+            Pic q; q.w = 7 * kWsSlotPitch; q.h = kWsSlotW; q.px.resize(size_t(q.w) * q.h * 4);
+            for (int y = 0; y < q.h; y++) for (int x = 0; x < q.w; x++) { const float* s = &F.c[(size_t(s0.y + y) * 1280 + s0.x + x) * 3]; uint8_t* o = &q.px[(size_t(y) * q.w + x) * 4]; o[0] = uint8_t(s[0]); o[1] = uint8_t(s[1]); o[2] = uint8_t(s[2]); o[3] = 255; }
+            ps.push_back(q); (void)bg;
+        }
+        // 7 x 7 grid: rows = suggested step, columns = step
+        std::vector<uint8_t> b(size_t(7 * 250) * 7 * 40 * 3, 30);
+        for (int i = 0; i < 49; i++) { const Pic& q = ps[size_t(i)]; const int ox = (i % 7) * 250 + 4, oy = (i / 7) * 40 + 4;
+            for (int y = 0; y < q.h; y++) for (int x = 0; x < q.w; x++) for (int c = 0; c < 3; c++) b[(size_t(oy + y) * 1750 + ox + x) * 3 + c] = q.px[(size_t(y) * q.w + x) * 4 + c]; }
+        png(std::string(dir) + "/ws_steps_grid.png", b, 1750, 280);
+    }
+    {   std::vector<Pic> fr;   // motion: the meter fills 0 -> 86 % over 10 frames, the reply bars ease over 8, the cursor grows over 6
+        for (int f = 0; f <= 10; f++) {
+            Frame F; compose(F, k.S, simple_view(1), sp, ws_t(f, 6), f < 3 ? f : -1, ws_ease_value(0, 0.86f, f, 10), ws_t(f, 8));
+            if (f == 0 || f == 3 || f == 6 || f == 10) shot(dir, "ws_motion_f" + std::to_string(f), F);
+        }
+        const Pic card = paint_ws_card(k.S, simple_view(1));
+        WsView nv = simple_view(1); nv.tags = "Zoner, Combos long"; nv.still = 0.91;
+        const Pic card2 = paint_ws_card(k.S, nv);
+        for (int f = 0; f <= 10; f += 2) { bool back = false; const float s = ws_flip_scale(f, 10, &back); fr.push_back(scale_pic_x(back ? card2 : card, s)); }
+        strip(dir, "ws_card_flip", fr, 420, 420);
+        std::vector<Pic> sc; const Pic pan = paint_ws_panel(k.S, simple_view(1));
+        for (int f = 0; f <= 6; f++) sc.push_back(scale_pic(pan, std::max(0.05f, ws_ease_out_back(ws_t(f, 6)))));
+        strip(dir, "ws_scale_in", sc, 860, 440);
+    }
+    std::printf("ghost workshop renders: %s\n", dir);
+}
+}   // namespace ws5b
+static void test_ghost_workshop()
+{
+    ws5b::test_gate(); ws5b::test_geom(); ws5b::test_sprites(); ws5b::test_marker(); ws5b::test_strings(); ws5b::test_motion(); ws5b::test_keys(); ws5b::test_floor(); ws5b::test_sel_row();
+    const auto t0 = std::chrono::steady_clock::now();
+    ws5b::Kit k; const jptskin::WsView v = ws5b::simple_view(1);
+    for (int i = 0; i < 3; i++) { (void)jptskin::paint_ws_card(k.S, v); (void)jptskin::paint_ws_panel(k.S, v); }
+    std::printf("ghost workshop card + panel: %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 3.0);
+    ws5b::renders(std::getenv("JSP_SHOTS"));
+}
+
 // ---- desk previews (private) ------------------------------------------------------------------------------------------------------------
 static void ppm(const std::string& p, const std::vector<const jptskin::Pic*>& pics, const std::vector<uint8_t>& bg, int bw, int bh)
 {
@@ -499,7 +948,7 @@ int main(int argc, char** argv)
         else if (!std::strcmp(argv[i], "--bg")) bg = argv[i + 1];
     }
     if (data) return desk(data, dir, bg);
-    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume(); test_after_match(); test_style_a(); test_hide();
+    test_decode(); test_turns(); test_slots(); test_model(); test_usable(); test_paint(); test_wrap(); test_label(); test_fight(); test_styles(); test_resume(); test_after_match(); test_style_a(); test_hide(); test_ghost_workshop();
     std::printf(fails ? "train_skin_test: %d FAILED\n" : "train_skin_test: all passed\n", fails);
     return fails ? 1 : 0;
 }
@@ -574,7 +1023,7 @@ static jptskin::WsView setup_view(int step)
     static const char* const t[5] = { "", "Name and icon", "Recordings", "Style", "Try it" };
     jptskin::WsSetup& s = v.setup; s.step = step; s.title = std::string("Step ") + std::to_string(step) + " of 4: " + t[step];
     s.back = step == 1 ? "Later" : "Back";
-    if (step == 1) { s.body = "Your ghost is called KAZE, with Goku's icon."; s.body2 = "Square: another name. Any name and icon: next version."; s.take = "Use this"; s.change = "Another name"; }
+    if (step == 1) { s.body = "Your ghost is called KAZE, with Goku's icon."; s.body2 = "Square: another name for your ghost."; s.take = "Use this"; s.change = "Another name"; }
     if (step == 2) { s.body = "Turn on Record my fights? Your offline fights teach your ghost."; s.body2 = "Saved on this PC only, never uploaded. Off any time."; s.take = "Turn on"; s.change = "Not now"; }
     if (step == 3) { s.body = "My best: your ghost plays like your best matches."; s.body2 = "From the matches you won: guards more up close, longer combos."; s.take = "Use My best"; s.change = "Another style"; }
     if (step == 4) { s.body = "Try it: fight your ghost once at Normal."; s.body2 = "Change anything later in My Ghost (Start, Ghost)."; s.take = "Fight it"; s.change = "Later"; }

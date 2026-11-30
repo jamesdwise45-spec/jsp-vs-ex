@@ -1,0 +1,233 @@
+Patch 8051 (J-Stars, presentation only, REFRESH_MATCH=auto; off by default): borderless fullscreen switches its screen to a refresh rate
+that divides 30 fps evenly.
+
+Why. The game draws 30 frames a second. On a 144 Hz screen one frame lasts 4.8 refreshes, so frames are shown for 4, 5, 5, 5, 5
+refreshes in turn and motion judders (GFX_PACE_RESULTS.md, finding 5). 60, 120 and 240 Hz show every frame for 2, 4 or 8 refreshes.
+
+What. With REFRESH_MATCH=auto (or 1), going fullscreen (FULLSCREEN=1 at start or F11) picks the display mode of the same size and
+colour depth whose rate is a multiple of 30 (59 / 119 / 239 count as 60 / 120 / 240), the highest one not above the current rate
+(144 -> 120, 165 -> 120, 75 -> 60; when none is below, the lowest above), and sets it with ChangeDisplaySettingsEx(CDS_FULLSCREEN):
+a temporary mode, never written to the registry, that Windows puts back when the process ends. A rate that is already even (60,
+120, 240 ...) is kept. The port puts the player's mode back itself on F11 to a window, when the game loses the focus (Alt+Tab; set
+again when it gets it back), at shutdown and at exit(). The rule is in the new rsx_refresh_pick.h (pure C; host test
+installer/tools/refresh_pick_test.sh). The size never changes, so the window, the swap chain and the downsample pass stay as they are.
+
+Windowed, the desktop mode is never changed. One start line in every mode says the screen's rate, the rates it offers at that size
+and what fullscreen does:
+"[D3D12] refresh: \.\DISPLAY1 1920x1080 at 144 Hz (modes at this size: 60 75 120 144): uneven for 30 fps; REFRESH_MATCH=auto would
+use 120 Hz in fullscreen". A switch logs "[D3D12] REFRESH_MATCH: ... 144 -> 120 Hz for fullscreen" and "... back to 144 Hz (why)".
+
+Unchanged: the guest's flips and vblanks (the port's own clock), the fight hash and everything the game reads. Only the screen's
+refresh rate changes while the game is fullscreen and in front.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index efdca98..b6a1343 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -29,6 +29,7 @@
+ #include "jsp_ex_logo.h"   /* optional logo art (patch 2013) */
+ #include "jsp_overlay.h"   /* present-time overlay for the port's own pages (J-Stars patch 2517) */
+ #include "jsp_menu_label.h"   /* "Training" label for a panel row, switched by the port (J-Stars patch 2516) */
++#include "rsx_refresh_pick.h"   /* REFRESH_MATCH: the fullscreen display mode for 30 fps (J-Stars patch 8051) */
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdlib.h>
+@@ -1025,6 +1026,101 @@ static u32    s_lock_n  = 0;
+  * Win32 window
+  * -----------------------------------------------------------------------*/
+ 
++/* 8051 REFRESH_MATCH=auto (off by default; presentation only): in borderless fullscreen, switch the window's screen to the display
++ * mode of the same size whose refresh is a whole multiple of 30 (rsx_refresh_pick.h: 144 -> 120, 165 -> 120, 75 -> 60; 60 / 120 /
++ * 240 are kept), so each 30 fps frame is shown for the same number of refreshes instead of the 4-5-5-5-5 cadence of 144 Hz.
++ * The change is CDS_FULLSCREEN: temporary and never written to the registry; Windows itself puts the registry mode back when the
++ * process ends. The port also puts it back itself: F11 to a window, the game losing the focus (Alt+Tab, the Windows key; applied
++ * again when it comes back), shutdown and exit(). A window never changes the desktop mode: windowed, the start line only says
++ * what fullscreen would do. Only the screen's refresh changes: the window, the swap chain, the guest's flips and vblanks (the
++ * port's own clock) and everything the game reads stay as they are. */
++static struct {
++    char dev[CCHDEVICENAME];   /* the screen that was switched ("\\.\DISPLAY1") */
++    unsigned from_hz, to_hz;
++    volatile LONG active;      /* 1: our mode is on that screen */
++    int atexit_set;
++} s_rm;
++static int refresh_match_on(void)
++{
++    static int v = -1;
++    if (v < 0) { const char* e = getenv("REFRESH_MATCH"); v = (e && (!_stricmp(e, "auto") || !strcmp(e, "1"))) ? 1 : 0; }
++    return v;
++}
++/* The screen of window h: its device name, its current mode, and the rate REFRESH_MATCH would switch it to (0 = keep).
++ * modes_txt (optional) gets the rates offered at the current size, for the log. */
++static unsigned refresh_plan(HWND h, char* dev, DEVMODEA* cur, char* modes_txt, size_t modes_cap)
++{
++    memset(cur, 0, sizeof *cur); cur->dmSize = sizeof *cur;
++    MONITORINFOEXA mi; memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi;
++    if (!GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO*)&mi)) return 0;
++    memcpy(dev, mi.szDevice, CCHDEVICENAME); dev[CCHDEVICENAME - 1] = 0;
++    if (!EnumDisplaySettingsExA(dev, ENUM_CURRENT_SETTINGS, cur, 0)) { cur->dmDisplayFrequency = 0; return 0; }
++    if (modes_txt && modes_cap) modes_txt[0] = 0;
++    static rrp_mode m[1024];   /* window thread only (and once at start) */
++    int n = 0;
++    DEVMODEA d; memset(&d, 0, sizeof d); d.dmSize = sizeof d;
++    for (DWORD i = 0; n < (int)(sizeof m / sizeof m[0]) && EnumDisplaySettingsExA(dev, i, &d, 0); i++) {
++        m[n].w = d.dmPelsWidth; m[n].h = d.dmPelsHeight; m[n].bpp = d.dmBitsPerPel; m[n].hz = d.dmDisplayFrequency;
++        m[n].interlaced = (d.dmDisplayFlags & DM_INTERLACED) ? 1u : 0u;
++        if (modes_txt && m[n].w == cur->dmPelsWidth && m[n].h == cur->dmPelsHeight && !m[n].interlaced) {
++            char t[16]; snprintf(t, sizeof t, " %u", m[n].hz);
++            char pad[20]; snprintf(pad, sizeof pad, "%s ", t);
++            char hay[300]; snprintf(hay, sizeof hay, "%s ", modes_txt);
++            if (!strstr(hay, pad) && strlen(modes_txt) + strlen(t) + 1 < modes_cap) strcat(modes_txt, t);
++        }
++        n++;
++        memset(&d, 0, sizeof d); d.dmSize = sizeof d;
++    }
++    const int k = rrp_pick(m, n, cur->dmPelsWidth, cur->dmPelsHeight, cur->dmBitsPerPel, cur->dmDisplayFrequency);
++    return k >= 0 ? m[k].hz : 0;
++}
++static void refresh_restore(const char* why)
++{
++    if (!InterlockedExchange(&s_rm.active, 0)) return;
++    const LONG r = ChangeDisplaySettingsExA(s_rm.dev, NULL, NULL, 0, NULL);   /* back to the registry mode: the player's own */
++    fprintf(stderr, "[D3D12] REFRESH_MATCH: %s back to %u Hz (%s)%s%c", s_rm.dev, s_rm.from_hz, why,
++            r == DISP_CHANGE_SUCCESSFUL ? "" : " - FAILED, Windows restores it when the game ends", 10);
++}
++static void refresh_restore_atexit(void) { refresh_restore("exit"); }
++static void refresh_apply(HWND h, const char* why)
++{
++    if (!refresh_match_on() || s_rm.active) return;
++    char dev[CCHDEVICENAME]; DEVMODEA cur;
++    const unsigned to = refresh_plan(h, dev, &cur, NULL, 0);
++    if (!to) return;   /* already even, not known, or no even mode at this size */
++    DEVMODEA d = cur;
++    d.dmDisplayFrequency = to;
++    d.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
++    LONG r = ChangeDisplaySettingsExA(dev, &d, NULL, CDS_TEST, NULL);
++    if (r == DISP_CHANGE_SUCCESSFUL) r = ChangeDisplaySettingsExA(dev, &d, NULL, CDS_FULLSCREEN, NULL);
++    if (r != DISP_CHANGE_SUCCESSFUL) {
++        fprintf(stderr, "[D3D12] REFRESH_MATCH: %s %u -> %u Hz refused (%ld), the screen stays at %u Hz%c", dev,
++                (unsigned)cur.dmDisplayFrequency, to, (long)r, (unsigned)cur.dmDisplayFrequency, 10);
++        return;
++    }
++    memcpy(s_rm.dev, dev, sizeof s_rm.dev); s_rm.from_hz = cur.dmDisplayFrequency; s_rm.to_hz = to;
++    InterlockedExchange(&s_rm.active, 1);
++    if (!s_rm.atexit_set) { s_rm.atexit_set = 1; atexit(refresh_restore_atexit); }
++    fprintf(stderr, "[D3D12] REFRESH_MATCH: %s %ux%u %u -> %u Hz for fullscreen (%s; 30 fps = %u refreshes a frame)%c", dev,
++            (unsigned)cur.dmPelsWidth, (unsigned)cur.dmPelsHeight, s_rm.from_hz, to, why, rrp_nominal(to) / 30, 10);
++}
++/* One start line: the screen's rate and what fullscreen does with it (also with REFRESH_MATCH off, as a hint). */
++static void refresh_report(HWND h, int full)
++{
++    char dev[CCHDEVICENAME] = "", modes[256] = ""; DEVMODEA cur;
++    const unsigned to = refresh_plan(h, dev, &cur, modes, sizeof modes);
++    const unsigned hz = cur.dmDisplayFrequency;
++    if (hz <= 1) return;
++    char what[160];
++    if (rrp_even(hz)) snprintf(what, sizeof what, "even for 30 fps, kept");
++    else if (!to) snprintf(what, sizeof what, "uneven for 30 fps, and no 60/120/240 Hz mode at this size");
++    else if (!refresh_match_on()) snprintf(what, sizeof what, "uneven for 30 fps; REFRESH_MATCH=auto would use %u Hz in fullscreen", to);
++    else if (full) snprintf(what, sizeof what, "REFRESH_MATCH=auto, fullscreen at %u Hz", s_rm.active ? s_rm.to_hz : to);
++    else snprintf(what, sizeof what, "REFRESH_MATCH=auto, windowed: the desktop mode is left alone (fullscreen / F11 would use %u Hz)", to);
++    fprintf(stderr, "[D3D12] refresh: %s %ux%u at %u Hz (modes at this size:%s): %s%c", dev, (unsigned)cur.dmPelsWidth,
++            (unsigned)cur.dmPelsHeight, hz, modes, what, 10);
++}
++
+ /* 2500: borderless fullscreen (FULLSCREEN=1 at start, F11 toggles): the window becomes a popup covering its monitor
+  * and the swap chain is stretched to it. The windowed placement is remembered for the way back. */
+ static int s_win_full = 0;
+@@ -1047,6 +1143,8 @@ static void win_set_fullscreen(HWND h, int on)
+                      SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+     }
+     s_win_full = on;
++    if (on) refresh_apply(h, "fullscreen");   /* 8051 */
++    else refresh_restore("window");
+ }
+ 
+ /* In-game text panel for the on-screen keyboard (cellOskDialog, OSK_DIALOG=2). */
+@@ -1111,6 +1209,10 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+     case WM_CLOSE:
+         win_close(hwnd);   /* 7937 */
+         return 0;
++    case WM_ACTIVATEAPP:   /* 8051: the player's own mode while another program has the focus */
++        if (!wp) refresh_restore("focus lost");
++        else if (s_win_full) refresh_apply(hwnd, "focus back");
++        break;
+     case WM_JSP_DESTROY:   /* 7937: shutdown, threaded mode */
+         DestroyWindow(hwnd);
+         return 0;
+@@ -1194,6 +1296,7 @@ static HWND create_window(u32 width, u32 height, const char* title)
+         NULL, NULL, GetModuleHandle(NULL), NULL);
+     { const char* fs = getenv("FULLSCREEN");   /* 2500 */
+       if (h && fs && fs[0] == '1') win_set_fullscreen(h, 1); }
++    if (h) refresh_report(h, s_win_full);   /* 8051 */
+     return h;
+ }
+ 
+@@ -14212,6 +14315,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
+ 
+ void rsx_d3d12_backend_shutdown(void)
+ {
++    refresh_restore("shutdown");   /* 8051 */
+     pipe_effective_close();
+     if (!s_d3d.initialized) return;
+ 
+diff --git a/libs/video/rsx_refresh_pick.h b/libs/video/rsx_refresh_pick.h
+new file mode 100644
+index 0000000..2f6bcfb
+--- /dev/null
++++ b/libs/video/rsx_refresh_pick.h
+@@ -0,0 +1,55 @@
++/* rsx_refresh_pick.h -- J-Stars patch 8051: which display mode a borderless-fullscreen window should switch its screen to so that
++ * the game's 30 fps lands on a whole number of refreshes (REFRESH_MATCH=auto). Pure C, no Windows: the backend enumerates the modes
++ * with EnumDisplaySettingsEx and hands them over; installer/tools/refresh_pick_test.sh runs it on fake mode lists.
++ *
++ * The rule (the launchers and firstrun.py use the same "even" test, refresh_match_test.py checks them):
++ *   - A rate is even when it is a multiple of 30, or one below one (59 / 119 / 239: Windows' integer name for 59.94 / 119.88 /
++ *     239.76 Hz, the NTSC-style rates). 30 fps then shows every frame for the same number of refreshes.
++ *   - The current rate already even (60, 120, 240 ...) or not known (0 / 1 = "hardware default"): keep it (return 0).
++ *   - Else the candidates are the modes of the same size and colour depth, not interlaced, with an even rate from 60 to 360 Hz.
++ *     The highest one not above the current rate wins (144 -> 120, 165 -> 120, 75 -> 60): the screen never runs faster than the
++ *     player set it, which also keeps out modes the cable or the panel only offers on paper. When none is below (a 50 Hz desktop),
++ *     the lowest one above it. Between 120 and 119 the whole number wins.
++ *   - No candidate: keep the current mode (return 0). */
++#ifndef RSX_REFRESH_PICK_H
++#define RSX_REFRESH_PICK_H
++
++typedef struct {
++    unsigned w, h;     /* pixels */
++    unsigned bpp;      /* bits per pixel; 0 = not known (matches any) */
++    unsigned hz;       /* dmDisplayFrequency */
++    unsigned interlaced;
++} rrp_mode;
++
++static inline int rrp_even(unsigned hz)
++{
++    return hz >= 30 && (hz % 30 == 0 || (hz + 1) % 30 == 0);
++}
++
++/* The rate this rate counts as (59 -> 60), and 1 for a whole multiple of 30, 0 for the fractional one. */
++static inline unsigned rrp_nominal(unsigned hz) { return hz % 30 == 0 ? hz : hz + 1; }
++
++/* -> index into m of the mode to switch to, or -1 = keep the current mode. */
++static inline int rrp_pick(const rrp_mode* m, int n, unsigned w, unsigned h, unsigned bpp, unsigned cur_hz)
++{
++    if (cur_hz <= 1 || rrp_even(cur_hz) || !m) return -1;
++    int below = -1, above = -1;
++    for (int i = 0; i < n; i++) {
++        const rrp_mode* c = &m[i];
++        if (c->w != w || c->h != h || c->interlaced) continue;
++        if (bpp && c->bpp && c->bpp != bpp) continue;
++        if (!rrp_even(c->hz) || c->hz < 59 || c->hz > 360) continue;
++        if (c->hz <= cur_hz) {
++            if (below < 0) { below = i; continue; }
++            const unsigned a = rrp_nominal(c->hz), b = rrp_nominal(m[below].hz);
++            if (a > b || (a == b && c->hz > m[below].hz)) below = i;   /* higher, then the whole number (120 over 119) */
++        } else {
++            if (above < 0) { above = i; continue; }
++            const unsigned a = rrp_nominal(c->hz), b = rrp_nominal(m[above].hz);
++            if (a < b || (a == b && c->hz > m[above].hz)) above = i;   /* lower, then the whole number */
++        }
++    }
++    return below >= 0 ? below : above;
++}
++
++#endif
