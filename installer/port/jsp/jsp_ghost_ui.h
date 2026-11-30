@@ -1017,8 +1017,8 @@ inline void Model::rebuild_result(const Host::Rebuilt& r)
         if (!cover.empty()) k.lines.push_back(cover);
         k.lines.push_back("Your old ghost is kept as a backup. Your style edits stay.");
         k.pa = 1; rb_fill_ = 1;
-        refresh();   // the ghost changed: Still you, the preview, the advice
-        say("Your ghost is rebuilt from " + jgt::count_word(int(r.matches), "match", "matches") + ". Still you " + jgt::pct_word(still_you()));
+        refresh();   // the ghost changed: Original play, the preview, the advice
+        say(with_play("Your ghost is rebuilt from " + jgt::count_word(int(r.matches), "match", "matches"), still_you()));   // the meter word is Original play (owner)
     } else if (r.cancelled) {
         k.title = "Rebuild stopped";
         k.lines.push_back("Nothing changed: your old ghost is as it was.");
