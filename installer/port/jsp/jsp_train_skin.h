@@ -2674,7 +2674,11 @@ inline std::vector<Ws5eNextRow> ws5e_next_layout(const Set& S, const WsCard& k, 
         for (int i = 0; i < n; i++) {
             Ws5eNextRow& r = rows[size_t(i)];
             r.f = ws5e_fit_lines(S, ws5c_no_record(k.lines[size_t(i)]), tw, 0.66f * g, 0.58f * g, 1);
-            if (r.f.l.size() > 1) r.f = ws5e_fit_lines(S, ws5c_no_record(k.lines[size_t(i)]), tw, 0.6f * g, 0.5f * g, 2);
+            if (r.f.l.size() > 1) {   // one line always, inside its plate: the size that fits it whole
+                const std::string one = ws5c_no_record(k.lines[size_t(i)]);
+                float sc = 0.58f * g; while (ws_tw(S, one, sc) > tw && sc > 0.3f) sc -= 0.01f;
+                r.f.l = { one }; r.f.sc = sc;
+            }
             r.lh = 21.5f * (r.f.sc / 0.62f);
             r.h = 2 * kWs5eNextPad + r.lh * std::max<size_t>(1, r.f.l.size());
             need += r.h + (i ? kWs5eNextGap : 0);
@@ -2714,6 +2718,32 @@ inline void ws5c_paint_next(Canvas& c, const Set& S, const WsCard& k, float coun
     if (n == 0 && ws5c_sink()) ws5c_sink()->push_back("");
     ws5c_capsules(c, S, W, 352, { { 0, k.act1.empty() ? std::string("OK") : k.act1, 0 } });
 }
+// The setup body's layout (dialog coordinates): the words a step smaller together until the panel holds them whole, inside its stripes
+// (28 px clear of its top and bottom bands), never cut; last_base: the last line's base line (the test keeps its descent in the box)
+struct Ws5eSetupFit { Ws5eLines b1, b2; float tx = 0, tw = 0, name_h = 0, l1 = 0, l2 = 0, text_h = 0, content = 0, box_y = 0, box_h = 0, last_base = 0, last_lh = 0; };
+inline Ws5eSetupFit ws5e_setup_fit(const Set& S, const WsView& v, float W, float body_top, float face_w)
+{
+    const WsSetup& s = v.setup;
+    const float L = 56, R = W - 56, fh = 104, room = 342 - body_top, bpad = 56;   // 28 px clear of the panel's top and bottom bands
+    Ws5eSetupFit F;
+    F.tx = L + (face_w > 0 ? face_w + 22 : 2); F.tw = R - F.tx - 6;
+    F.name_h = std::clamp(s.step, 1, 8) == 1 && !v.name.empty() ? 46.0f : 0.0f;
+    for (float g = 1.0f;; g -= 0.03f) {
+        F.b1 = ws5e_fit_lines(S, ws5c_no_record(s.body), F.tw, 0.78f * g, 0.64f * g, 2);
+        F.b2 = ws5e_fit_lines(S, ws5c_no_record(s.body2), F.tw, 0.62f * g, 0.54f * g, 2);
+        F.l1 = 33.0f * (F.b1.sc / 0.78f); F.l2 = 26.0f * (F.b2.sc / 0.62f);
+        F.text_h = F.name_h + F.b1.l.size() * F.l1 + (F.b2.l.empty() ? 0 : 6 + F.b2.l.size() * F.l2);
+        F.content = std::max(face_w > 0 ? fh : 0.0f, F.text_h);
+        if (F.content + bpad <= room || g < 0.4f) break;
+    }
+    F.box_h = std::min(room, F.content + bpad); F.box_y = body_top + std::max(0.0f, (room - F.box_h) * 0.5f);
+    const float cy = F.box_y + (F.box_h - F.content) * 0.5f, y0 = cy + std::max(0.0f, (F.content - F.text_h) * 0.5f) + F.name_h + F.l1 * 0.72f;
+    F.last_base = F.b2.l.empty() ? y0 + (F.b1.l.size() - 1) * F.l1 : y0 + (F.b1.l.size() - 1) * F.l1 + 6 + F.b2.l.size() * F.l2;
+    F.last_lh = F.b2.l.empty() ? F.l1 : F.l2;
+    return F;
+}
+// The body's top under the step track (dialog coordinates)
+inline float ws5e_body_top(const Set& S) { return S.extra.w5e.chips_ok() ? 156.0f : 118.0f; }
 // A guided-setup step (WsSetup, screen 5): the heading on the title plate with this step's brushed numeral at its right, the steps as
 // Victory Road chips under the rule, the body in an info panel sized to its words (step 1: whose ghost it is), the take / change / back buttons.
 inline void ws5c_paint_setup(Canvas& c, const Set& S, const WsView& v, float count)
@@ -2734,10 +2764,8 @@ inline void ws5c_paint_setup(Canvas& c, const Set& S, const WsView& v, float cou
         right = R - 90;
     }
     if (ws5c_sink() && !step.empty()) ws5c_sink()->push_back(step);   // "Step 1 of 4" for the record (the chips and the numeral say it)
-    float body_top = 118;
-    const bool track = ws5e_track(c, S, L - 22, R + 22, 116, steps, at, count);
-    if (track) body_top = 156;
-    else {   // no chips: the Options chevrons (done lit, this one lighting with the count, next grey) and the step in words
+    const float body_top = ws5e_body_top(S);
+    if (!ws5e_track(c, S, L - 22, R + 22, 116, steps, at, count)) {   // no chips: the Options chevrons (done lit, this one lighting with the count, next grey) and the step in words
         const float cs = 26, cp = 32, cx0 = right - steps * cp;
         for (int i = 0; i < steps; i++) {
             const Image* im = m ? &m->level[std::min(i + 1, 9)] : nullptr;
@@ -2753,25 +2781,16 @@ inline void ws5c_paint_setup(Canvas& c, const Set& S, const WsView& v, float cou
         if (!step.empty()) { std::vector<std::string>* keep = ws5c_sink(); ws5c_sink() = nullptr; ws5c_ink_r(c, S, right, 86, step, 0.54f, kWs5cGrey); ws5c_sink() = keep; }
         right = cx0 - 10;
     }
-    ws5c_heading(c, S, head, right - 60, count);
+    ws5c_heading(c, S, head, right - 60, 0.42f + 0.58f * count);   // the slide-in starts where the plate is still inside the window
     ws5c_rule(c, S, 30, 106, W - 60);
     // the body: step 1 leads with whose ghost it is; the words at the largest size they fit whole
     const bool who = at == 1 && !v.name.empty();
     const float fh = 104;
     float face_w = 0;
     {   Canvas probe; probe.make(1, 1); face_w = who ? ws5e_face(probe, S, v, 0, 0, fh) : 0; }
-    const float tx = L + (face_w > 0 ? face_w + 22 : 2), tw = R - tx - 6;
-    const float name_h = who ? 46 : 0, room = 340 - body_top, bpad = 26;
-    Ws5eLines b1, b2; float l1 = 0, l2 = 0, text_h = 0, content = 0;
-    for (float g = 1.0f;; g -= 0.04f) {   // the words a step smaller together until the panel holds them (never cut)
-        b1 = ws5e_fit_lines(S, ws5c_no_record(s.body), tw, 0.78f * g, 0.64f * g, 2);
-        b2 = ws5e_fit_lines(S, ws5c_no_record(s.body2), tw, 0.62f * g, 0.54f * g, 2);
-        l1 = 33.0f * (b1.sc / 0.78f); l2 = 26.0f * (b2.sc / 0.62f);
-        text_h = name_h + b1.l.size() * l1 + (b2.l.empty() ? 0 : 6 + b2.l.size() * l2);
-        content = std::max(face_w > 0 ? fh : 0.0f, text_h);
-        if (content + bpad <= room || g < 0.7f) break;
-    }
-    const float box_h = std::min(room, content + bpad), by = body_top + std::max(0.0f, (room - box_h) * 0.5f);
+    const Ws5eSetupFit F = ws5e_setup_fit(S, v, W, body_top, face_w);
+    const float tx = F.tx, tw = F.tw, name_h = F.name_h, l1 = F.l1, l2 = F.l2, text_h = F.text_h, content = F.content, box_h = F.box_h, by = F.box_y;
+    const Ws5eLines &b1 = F.b1, &b2 = F.b2;
     ws5c_frame(c, S, L - 22, by, R - L + 44, box_h);
     const float cy = by + (box_h - content) * 0.5f;
     if (face_w > 0) ws5e_face(c, S, v, L, cy + (content - fh) * 0.5f, fh);
