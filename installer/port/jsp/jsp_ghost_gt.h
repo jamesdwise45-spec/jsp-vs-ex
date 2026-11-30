@@ -941,7 +941,7 @@ inline int row_keys(const Panel& p, int id)
 inline std::string style_value(const Panel& p) { return preset_name(p.preset); }
 inline std::string style_help(const Panel& p)
 {
-    std::string s = std::string(preset_name(p.preset)) + ". Still you " + pct_word(p.like.still_you) + ". Left / Right: preset. Square: use suggested.";
+    std::string s = std::string(preset_name(p.preset)) + ". Original play " + pct_word(p.like.still_you) + ". Left / Right: preset. Square: use suggested.";
     return tip(s);
 }
 inline std::string myghost_help(const Panel& p)

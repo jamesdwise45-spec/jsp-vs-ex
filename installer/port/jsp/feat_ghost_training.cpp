@@ -600,7 +600,7 @@ std::string g_prof_path;                // the ghost file whose profile is loade
 jgh::Ghost g_pghost; bool g_pghost_ok = false; std::string g_prof_id;
 jgp::Profile g_prof; bool g_prof_newer = false;   // its .jgtune (a newer file version is left alone: edits then stay for this session)
 jgh::Tune g_tune; int g_tune_level = 0; bool g_tune_pending = false;   // compiled for g_tune_level; pending = edited in a match, plays after its restart
-int g_like_gen = 0, g_like_at = -1; jgh::Likeness g_like;   // Still you, recomputed when the tune changes
+int g_like_gen = 0, g_like_at = -1; jgh::Likeness g_like;   // Original play, recomputed when the tune changes
 jga::Result g_adv; bool g_adv_dirty = true; std::string g_adv_key;
 jgd::DrillSpec g_drill_spec; bool g_drill_cc = false;   // the drill an Advice line asked for (else gt0's Practice this spot)
 bool g_cc_req = false;                  // our own Restart request: the match restarts with the edits
@@ -1523,7 +1523,7 @@ extern "C++" bool jsp_ghost_gt_panel2(jgt::Panel* p)
     p->drill = g_flow.drill(); p->drill_spot = jgt::drill_of(panel_report());
     p->result = g_last_result; p->end_state = g_last_end;
 #if JSP_GT_CC
-    {   // creative control (lane 5's Panel fields): the advice from the player's own matches, what still waits for data, Still you, the preset
+    {   // creative control (lane 5's Panel fields): the advice from the player's own matches, what still waits for data, Original play, the preset
         const jgt::Panel c = cc_panel();
         p->advice = c.advice; p->waiting = c.waiting; p->like = c.like; p->preset = c.preset;
         if (g_flow.drill() && g_drill_cc) p->drill_spot.text = jgd::words(g_drill_spec);

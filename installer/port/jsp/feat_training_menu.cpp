@@ -470,7 +470,7 @@ void paint_ws(const jptskin::Set& S, const std::shared_ptr<const jptskin::WsView
     { std::string k; for (const jptskin::WsKey& w : v.keys) k += std::to_string(w.glyph) + w.word + '\x1f';
       if (k != P.wguide.key) { P.wguide.pic = jptskin::paint_ws_guide(S, v.keys); P.wguide.key = k; } }
     { const std::string& k = v.toast; if (k != P.wtoast.key) { P.wtoast.pic = k.empty() ? jptskin::Pic() : jptskin::paint_ws_toast(S, k); P.wtoast.key = k; } }
-    const bool dlg = v.screen == jgw::kScrWhy || v.screen == jgw::kScrSetup;
+    const bool dlg = v.screen == jgw::kScrWhy || v.screen == jgw::kScrProgress || v.screen == jgw::kScrSetup;
     { const std::string k = dlg ? v.key_dialog() : std::string();
       if (k != P.wdlg_key) {
           P.wdlg.clear(); P.wdlg_in.clear();
@@ -600,7 +600,7 @@ double slider_now(const WsAnim::Sl& s, unsigned long long now) { return eased(s.
 std::vector<jptskin::WsKey> ws_keys(const jgw::Model& m)
 {
     using K = jptskin::WsKey;
-    if (m.screen() == jgw::kScrWhy) {
+    if (m.screen() == jgw::kScrWhy || m.screen() == jgw::kScrProgress) {
         const jgw::Model::Card& c = m.card();
         std::vector<K> k;
         k.push_back({ 0, c.kind == 1 ? std::string("OK") : jgt::tip(c.act1.empty() ? std::string("OK") : c.act1, 30) });
@@ -653,7 +653,7 @@ std::shared_ptr<const jptskin::WsView> ws_view(jgw::Model& m)
                         for (int i = 0; i < 3; i++) { v->bars.words[i] = jgw::bar_words(b, i); v->bars.plain[i] = b.plain[i]; v->bars.edited[i] = b.edited[i]; } }
     v->help = m.focus() == 0 ? std::string("Simple: style and three sliders. Suggested: tips from your own matches.") : m.help(m.sel_row());
     v->keys = ws_keys(m);
-    v->screen = m.screen();
+    v->screen = m.screen() == jgw::kScrProgress ? int(jgw::kScrWhy) : m.screen();   /* the rebuild progress card (screen 3) is drawn as the Why? card: m.card() in the dialog */
     if (v->screen == jgw::kScrWhy) { const jgw::Model::Card& c = m.card(); jptskin::WsCard& w = v->card;
         w.kind = c.kind; w.title = c.title; w.from = c.from; w.big_a = c.big_a; w.big_b = c.big_b; w.label_a = c.label_a; w.label_b = c.label_b;
         w.size_a = c.size_a; w.size_b = c.size_b; w.act1 = c.act1; w.act2 = c.act2; w.pa = c.pa; w.pb = c.pb; w.bars = c.bars; w.lines = c.lines; }
@@ -726,7 +726,7 @@ bool ws_compose(unsigned long long now)
         int cx = r.card.x - int((r.card.x + r.card.w) * (1.0 - slide));
         if (a.flip_at && ff >= 0 && ff < 10) { moving = true; const jptskin::Pic f = jptskin::scale_pic_x(r.card, float(std::fabs(std::cos(3.14159265 * ff / 10.0)))); blit_at(f, f.x, f.y); }
         else blit_at(r.card, cx, r.card.y);
-        /* Still you: the meter fills from 0 when the Workshop opens, then eases to each new value */
+        /* Original play: the meter fills from 0 when the Workshop opens, then eases to each new value */
         const double mv = meter_now(now); moving |= std::fabs(mv - a.meter_to) > 0.002;
         blit_at(sp.meter_track, G.meter.x + (cx - r.card.x), G.meter.y);
         blit_cut(sp.meter_fill, G.meter.x + (cx - r.card.x), G.meter.y, int(G.meter.w * std::clamp(mv, 0.0, 1.0) + 0.5));
@@ -757,7 +757,7 @@ bool ws_compose(unsigned long long now)
             if (s && s->flash_slot >= 0 && s->flash_slot < 7) { const double fl = frames(now, s->flash_at); if (fl >= 0 && fl < 3) { moving = true; const jptskin::WsRect& R = G.slot[k][size_t(s->flash_slot)]; const jptskin::Pic& f = sp.flash[std::min(2, int(fl))]; blit_at(f, R.x + (R.w - f.w) / 2, R.y + (R.h - f.h) / 2); } }
             if (s && s->fire_at) { const double fl = frames(now, s->fire_at); if (fl >= 0 && fl < 6) { moving = true; const jptskin::WsRect& R = G.slot[k][size_t(jptskin::ws_slot_of(row.sugg_step))]; const jptskin::Pic& f = sp.fire[std::min(2, int(fl / 2))]; blit_at(f, R.x + (R.w - f.w) / 2, R.y + R.h - f.h); } }
         }
-        /* "Your ghost here": the bars ease from "you" to "edited" (8 frames) */
+        /* "Preview": both fills are full-height sprites, so plain goes first and edited on top; they ease over 8 frames */
         if (v.show_bars && v.bars.ok) for (int i = 0; i < v.bars.n && i < 3; i++) {
             const jptskin::WsRect& B = G.bar[i];
             const double pp = eased(a.bp_from[i], a.bp_to[i], now, a.bar_at, 8), pe = eased(a.be_from[i], a.be_to[i], now, a.bar_at, 8);
