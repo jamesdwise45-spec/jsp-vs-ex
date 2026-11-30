@@ -568,6 +568,7 @@ inline uint32_t action_word(uint32_t dev, const uint32_t* table = kKeyTable)
 {
     uint32_t w = 0;
     for (int i = 0; i < 29; i++) if (table[i] && (dev & table[i]) == table[i]) w |= 1u << i;
+    if (dev & 0xF000) w |= 1u << 20;   // bit 20: the left stick is tilted (the pad driver sets it after the table: run p2_g1's key map check)
     return w;
 }
 // The driver's stick bytes (func_00056610 of the device's -1..1 values: 0..254, 127 the middle; y turned so that up is high).
