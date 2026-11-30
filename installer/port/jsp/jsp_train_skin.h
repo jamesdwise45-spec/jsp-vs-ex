@@ -776,14 +776,14 @@ inline Pic paint_help_a(const Set& S, const std::string& help)
 // bar (kAHelpY 560); the dialog centred over them; the toast under the top strip.
 constexpr int kWsCardX = 36, kWsCardY = 150, kWsCardW = 400, kWsCardH = 402;
 constexpr int kWsPanX = 452, kWsPanY = 150, kWsPanW = 792, kWsPanH = 402;
-constexpr int kWsRowY = 62, kWsRowPitch = 42, kWsBandH = 38;          // the panel's rows (panel coordinates)
+constexpr int kWsRowY = 62, kWsRowPitch = 41, kWsBandH = 38;          // the panel's rows (panel coordinates)
 constexpr int kWsRowsAll = 7, kWsRowsBars = 5;                        // visible rows without / with the "Your ghost here" block
 constexpr int kWsSlotW = 30, kWsSlotPitch = 34, kWsStripX = 262;      // the 7 chevron slots (-3..+3) of a slider row
 constexpr int kWsLabelX = 36, kWsLabelW = 192;                        // a row's words
 constexpr int kWsValX = 534;                                          // a slider's value words (left aligned, after the strip and its arrow)
 constexpr int kWsValCX = kWsPanW - 170, kWsValW = 270;                // other rows: the value column's centre and width
 constexpr int kWsBarX = 262, kWsBarW = 272, kWsBarH = 16;             // the reply bars' tracks (panel coordinates)
-constexpr int kWsBarDY = 42, kWsBarPitch = 28;                        // the first bar's top under the block's top, the bars' pitch
+constexpr int kWsBarDY = 55, kWsBarPitch = 23;                        // the first bar's top under the block's top, the bars' pitch
 constexpr int kWsMeterX = 24, kWsMeterY = 262, kWsMeterW = 352, kWsMeterH = 32;   // the Still you meter (card coordinates)
 constexpr int kWsDlgW = 820, kWsDlgH = 420, kWsDlgY = 150;            // the Why? card / setup dialog
 constexpr int kWsToastY = 104, kWsToastH = 64;
@@ -968,6 +968,15 @@ inline bool ws_ok(const Set& S) { return S.style_a(); }   // the Workshop draws 
 inline int ws_visible_rows(const WsView& v) { return v.show_bars ? kWsRowsBars : kWsRowsAll; }
 // the "Your ghost here" block's top (panel coordinates)
 inline int ws_bars_top() { return kWsRowY + kWsRowsBars * kWsRowPitch + 2; }
+// the "Move odds here" situation plate: from x kWsSitX to the panel's right edge, words at kWsSitSc (shrunk to 62 % of it at most)
+constexpr int kWsSitX = 262;
+constexpr float kWsSitSc = 0.58f;
+// does a situation line fit its plate without "..."? (the plate shrinks words before it cuts them)
+inline bool ws_sit_fits(const Set& S, const std::string& s)
+{
+    const float w = float(kWsPanW - 30 - kWsSitX) - 20;
+    return ws_tw(S, s, kWsSitSc * 0.62f) <= w;
+}
 inline WsGeom ws_geom(const Set& S, const WsView& v)
 {
     WsGeom g;
@@ -1456,16 +1465,18 @@ inline Pic paint_ws_panel(const Set& S, const WsView& v)
         const float by = float(ws_bars_top());
         ws_rule(c, S, 22, by, W - 44, dim ? 0.6f : 0.8f);
         if (A.bar_long.ok()) c.image(A.bar_long, 0, 0, float(A.bar_long.w), float(A.bar_long.h), 18, by + 6, 240, 30, dal);
-        face_say(c, S, &S.faces->off, 30, by + 30, "Move odds here", 20, 210, dal, false);
+        face_say(c, S, &S.faces->off, 30, by + 30, "Move odds here", 20, 210, dal, false);   // the heading (bar from x 18 to 258)
         const float cn = kWsBarX + kWsBarW + 16.0f;   // the NOW column's left
         const float ca = cn + 78;                     // the AFTER EDITS column's left (past the arrow)
+        // the situation on a plate across the rest of the heading line (the longest the model makes, 60 letters, fits: ws_sit_fits)
+        ws_plate(c, S, kWsSitX, by + 8, W - 30 - kWsSitX, 26, v.bars.ok ? v.bars.situation : std::string("No preview yet"), kWsSitSc,
+                 v.bars.ok ? kWsInkAmber : kWsInkDim, dal, 0);
+        // the column heads on their own line over the digit columns
         auto head = [&](float x, const Image& g, const char* word, WsInk ink) {
-            if (g.ok()) c.image(g, 0, 0, float(g.w) * 0.35f, float(g.h), x, by + 20, 18, 9, dal);
-            ws_text_o(c, S, x + (g.ok() ? 22.0f : 0.0f), by + 29, word, 0.46f, ink, dal, 1.4f);
+            if (g.ok()) c.image(g, 0, 0, float(g.w) * 0.35f, float(g.h), x, by + 40, 18, 9, dal);
+            ws_text_o(c, S, x + (g.ok() ? 22.0f : 0.0f), by + 49, word, 0.46f, ink, dal, 1.4f);
         };
         head(cn, A.g_cyan, "NOW", kWsInkGrey); head(ca, A.g_gold, "AFTER EDITS", kWsInkGold);
-        const float px = 268, pw = std::max(60.0f, cn - 14 - px);
-        ws_plate(c, S, px, by + 8, pw, 26, v.bars.ok ? v.bars.situation : std::string("No preview yet"), 0.58f, v.bars.ok ? kWsInkAmber : kWsInkDim, dal, 0);
         if (v.bars.ok) for (int i = 0; i < v.bars.n && i < 3; i++) {
             const float ry = by + kWsBarDY + i * kWsBarPitch;   // the bar track's top (WsGeom.bar)
             float k = 0.68f; const std::string wd = ws_fit_shrink(S, v.bars.words[i], kWsBarX - kWsLabelX - 16.0f, 0.68f, 0.52f, &k);

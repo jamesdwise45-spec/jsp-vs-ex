@@ -679,6 +679,20 @@ static void test_strings()
     CHECK(pk == 0);
     CHECK(ws_initials("my ghost") == "MG" && ws_initials("") == "?" && ws_initials("Kurosaki") == "K");
 }
+// the situation plate fits the longest line the model makes (jgt::situation_words, capped at 60 letters by jgw) without "..."
+static const char* const kLongSituations[] = { "Range unknown, you are in the air, ghost low on health.", "Point blank, you are being hit, ghost low on health.",
+                                                "Mid range, you are attacking", "Mid range, you are in the air, ghost low on health.",
+                                                "012345678901234567890123456789012345678901234567890123456789" };
+static int situation_fit(const Set& S)
+{
+    int bad = 0;
+    for (const char* x : kLongSituations) {
+        float k = 0; const std::string f = ws_fit_shrink(S, x, float(kWsPanW - 30 - kWsSitX) - 20, kWsSitSc, kWsSitSc * 0.62f, &k);
+        if (!ws_sit_fits(S, x) || f.find("...") != std::string::npos) { bad++; std::printf("situation cut: %s\n", x); }
+    }
+    return bad;
+}
+static void test_situation() { Kit k; CHECK(situation_fit(k.S) == 0); }
 // the motion: pure functions; a frame at a fixed time is always the same picture
 static void test_motion()
 {
@@ -807,7 +821,7 @@ static void renders(const Set& S0, const char* dir, const std::string& pre)
 }   // namespace ws5b
 static void test_ghost_workshop()
 {
-    ws5b::test_gate(); ws5b::test_geom(); ws5b::test_sprites(); ws5b::test_marker(); ws5b::test_strings(); ws5b::test_motion(); ws5b::test_keys(); ws5b::test_floor(); ws5b::test_sel_row();
+    ws5b::test_gate(); ws5b::test_geom(); ws5b::test_sprites(); ws5b::test_marker(); ws5b::test_strings(); ws5b::test_motion(); ws5b::test_keys(); ws5b::test_floor(); ws5b::test_sel_row(); ws5b::test_situation();
     const auto t0 = std::chrono::steady_clock::now();
     ws5b::Kit k; const jptskin::WsView v = ws5b::simple_view(1);
     for (int i = 0; i < 3; i++) { (void)jptskin::paint_ws_card(k.S, v); (void)jptskin::paint_ws_panel(k.S, v); }
@@ -824,7 +838,7 @@ static void test_ghost_workshop()
             S.menu = &ma; S.faces = &fa;
             std::printf("lane 5b desk: Style A %d, %s\n", int(S.style_a()), S.extra.summary().c_str());
             for (const std::string& l : log) std::printf("  %s\n", l.c_str());
-            if (jptskin::ws_ok(S)) ws5b::renders(S, shots, "disc_");
+            if (jptskin::ws_ok(S)) { CHECK(ws5b::situation_fit(S) == 0); ws5b::renders(S, shots, "disc_"); }
         }
     }
 }
