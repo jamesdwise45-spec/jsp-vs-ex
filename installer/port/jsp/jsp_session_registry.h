@@ -176,6 +176,8 @@ inline constexpr DebugSwitch kDebugSwitches[] = {
     // anchor ghost-p1
     // anchor gt-native-ui
     // anchor hdtex 7990-7999
+    { "TEX_DUMP", Trigger::NonZero },   // toolkit 7995 (hdtex P1, dev-only): texture dump
+    { "TEX_HD_DIR", Trigger::NonEmpty },   // toolkit 7995 (hdtex P1, dev-only): replacement folder
     // anchor gfx lanes (8001-8039)
     // end of lane anchors
     { "USLEEP_AFTER_US", Trigger::NonEmpty }, { "USLEEP_GAP_US", Trigger::NonEmpty }, { "USLEEP_REAL_US", Trigger::NonEmpty },

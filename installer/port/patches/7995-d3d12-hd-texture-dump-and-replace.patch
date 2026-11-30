@@ -1,0 +1,1214 @@
+Patch 7995: HD texture dump (TEX_DUMP=1) and replacement folder (TEX_HD_DIR=<folder>), phase P1, dev-only, off by default.
+
+Every sampled art texture is keyed by XXH64 of its raw guest level-0 bytes plus its guest w, h and base format byte
+(fmt & 0x9F), written <hash>_<w>x<h>_<fmt>. Cube maps, 16-bit/float/depth data formats, the movie decoder's linear B8
+planes and blank images are not keyed. Locations whose contents keep changing (4 changes within 300 frames, until 600
+frames unchanged) and textures the port's own overlays rewrite are not dumped; a replacement file still applies to a
+changing location (it names known art). The slot's replacement state goes through hdtex_rep_next only, so a released
+replacement never keeps its view format. TEX_DUMP=1 writes each key once as a DDS (level 0, the decoded upload format) plus
+dump.csv (key, size, format, first frame, upload count, TEX_DUMP_TAG, unit, fragment program, texture address, gamma
+bits, control word, state) from a writer thread, into TEX_DUMP_DIR (default texdump\ in the working folder).
+TEX_HD_DIR=<folder>: a file there named <key>.dds (RGBA8, BGRA8, R8, RG8, BC1, BC2, BC3, BC4 or BC7, any size, with
+its own mips) is read on a loader thread and drawn instead of the guest texture: the slot keeps the guest w/h/fmt as
+its cache key, gets its own TYPELESS resource, and the bind views it in the file's format (UNORM, or sRGB when the
+guest's gamma bits ask for it, BC7 included). Until the file is loaded the original is drawn. Display only: guest
+memory is never written (not the texture patch hook of 2507). Both switches off: one test per new or changed upload
+and one per cached bind of a slot whose replacement is loading. Code: libs/video/rsx_texpack.h; host test
+libs/video/tests/test_texpack.c.
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index d2dcd42..5dd66b6 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -256,6 +256,9 @@ typedef struct {
+     int bc_rgba;        /* a DXT texture held decoded as RGBA8 (patch 2067, bc_decode_rgba) */
+     int lbl;            /* patch 2516: a registered menu label (jml_apply matched) */
+     unsigned lblgen;    /* jml_generation() when it was uploaded */
++    int rep;            /* patch 7995 (TEX_HD_DIR): 0 guest image, 1 a replacement is loading, 2 res IS the replacement */
++    u32 rep_view;       /* patch 7995: the replacement's UNORM view format (DXGI) */
++    u64 rep_hash;       /* patch 7995: the key's hash (w/h/fmt are the slot's own) */
+ } VPTexSlot;
+ static int s_jml_hit;   /* patch 2516: set by the upload hook, read when the slot is stored */
+ /* Distinct textures uploadable per frame. J-Stars' fights churned ~4,500 texture re-creations per 5 s through
+@@ -5123,6 +5126,94 @@ static void bc_decode_rgba(u8* dst, u32 dst_pitch, const u8* src, u32 w, u32 h,
+     }
+ }
+ 
++/* Patch 7995: HD texture dump (TEX_DUMP=1) and replacement folder (TEX_HD_DIR), dev-only, off by default. The key,
++ * the skip rules, the DDS reader and the two worker threads live in rsx_texpack.h; this file only creates the
++ * replacement's resource (below), and calls the hooks in vp_upload_tex_slot_impl and the SRV format at the bind. */
++#include "rsx_texpack.h"
++static int s_hdt_nrep;
++
++/* Create slot t's resource from a replacement image (its own size, format and mips; TYPELESS, so the bind can view it
++ * as UNORM or sRGB) and record the copy. The guest's w/h/fmt stay the slot's key. 0 = done; -1 = nothing changed. */
++static int vp_hdtex_upload(VPTexSlot* t, const hdtex_img* im, u64 hash, u32 w, u32 h, u32 fmt)
++{
++    DXGI_FORMAT rf, vf;
++    switch (im->kind) {
++    case HDT_K_RGBA8: case HDT_K_BGRA8: rf = DXGI_FORMAT_R8G8B8A8_TYPELESS; vf = DXGI_FORMAT_R8G8B8A8_UNORM; break;
++    case HDT_K_R8:  rf = vf = DXGI_FORMAT_R8_UNORM; break;
++    case HDT_K_RG8: rf = vf = DXGI_FORMAT_R8G8_UNORM; break;
++    case HDT_K_BC1: rf = DXGI_FORMAT_BC1_TYPELESS; vf = DXGI_FORMAT_BC1_UNORM; break;
++    case HDT_K_BC2: rf = DXGI_FORMAT_BC2_TYPELESS; vf = DXGI_FORMAT_BC2_UNORM; break;
++    case HDT_K_BC3: rf = DXGI_FORMAT_BC3_TYPELESS; vf = DXGI_FORMAT_BC3_UNORM; break;
++    case HDT_K_BC4: rf = vf = DXGI_FORMAT_BC4_UNORM; break;
++    case HDT_K_BC7: rf = DXGI_FORMAT_BC7_TYPELESS; vf = DXGI_FORMAT_BC7_UNORM; break;
++    default: return -1;
++    }
++    D3D12_RESOURCE_DESC td = {0};
++    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++    td.Width = im->w; td.Height = im->h; td.DepthOrArraySize = 1;
++    td.MipLevels = (UINT16)im->levels; td.Format = rf; td.SampleDesc.Count = 1;
++    td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
++    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp[HDT_MAX_LEVELS]; UINT nrows[HDT_MAX_LEVELS]; UINT64 rowsz[HDT_MAX_LEVELS];
++    UINT64 total = 0;
++    s_d3d.device->lpVtbl->GetCopyableFootprints(s_d3d.device, &td, 0, im->levels, 0, fp, nrows, rowsz, &total);
++    if (!total) return -1;
++    for (u32 l = 0; l < im->levels; l++)
++        if (nrows[l] != im->lrows[l] || rowsz[l] != im->lrow[l]) return -1;
++    D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
++    D3D12_RESOURCE_DESC bd = {0};
++    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total;
++    bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++    ID3D12Resource* up = NULL;
++    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hu, D3D12_HEAP_FLAG_NONE, &bd,
++            D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&up)))
++        return -1;
++    void* mp = NULL; D3D12_RANGE nr = {0, 0};
++    if (FAILED(up->lpVtbl->Map(up, 0, &nr, &mp)) || !mp) { up->lpVtbl->Release(up); return -1; }
++    for (u32 l = 0; l < im->levels; l++) {
++        const u8* s = im->data + im->lofs[l];
++        u8* d = (u8*)mp + fp[l].Offset;
++        for (u32 r = 0; r < im->lrows[l]; r++, s += im->lrow[l], d += fp[l].Footprint.RowPitch) {
++            if (im->kind != HDT_K_BGRA8) { memcpy(d, s, im->lrow[l]); continue; }
++            for (u32 x = 0; x < im->lrow[l]; x += 4) { d[x] = s[x + 2]; d[x + 1] = s[x + 1]; d[x + 2] = s[x]; d[x + 3] = s[x + 3]; }
++        }
++    }
++    up->lpVtbl->Unmap(up, 0, NULL);
++    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
++    ID3D12Resource* res = NULL;
++    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
++            D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&res))) {
++        up->lpVtbl->Release(up); return -1;
++    }
++    s_perf_texres += 2;
++    /* the slot's old resource may still be read by work in flight: to the grave (released when the GPU is past it) */
++    if (t->res) { grave_add((IUnknown*)t->res, s_d3d.frame_count); t->res = NULL; }
++    if (t->up) { grave_add((IUnknown*)t->up, s_d3d.frame_count); t->up = NULL; }
++    t->res = res;
++    rdoc_name((ID3D12Object*)res, "hdtex %016llx %ux%u", (unsigned long long)hash, im->w, im->h);
++    D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
++    dst.pResource = res; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++    src.pResource = up; src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++    for (u32 l = 0; l < im->levels; l++) {
++        dst.SubresourceIndex = l; src.PlacedFootprint = fp[l];
++        s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, NULL);
++    }
++    D3D12_RESOURCE_BARRIER b = {0};
++    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++    b.Transition.pResource = res;
++    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
++    b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
++    grave_add((IUnknown*)up, s_d3d.frame_count);   /* the copy above reads it */
++    t->rep = hdtex_rep_next(t->rep, HDT_EV_REPLACED, 2); t->rep_view = (u32)vf; t->rep_hash = hash;
++    if (s_hdt_nrep++ < 64) {
++        char nm[64]; hdtex_name(nm, sizeof nm, hash, w, h, fmt);
++        fprintf(stderr, "[hdtex] replaced %s: %ux%u -> %ux%u, %u level(s), kind %d%c", nm, w, h, im->w, im->h, im->levels,
++                im->kind, 10);
++    }
++    return 0;
++}
++
+ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 pitch_arg);
+ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 pitch_arg)
+ {
+@@ -5219,6 +5310,11 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
+             && c->cube == cube && c->pitch == pitch_arg) {
+             c->last_frame = s_d3d.frame_count;
+             if (c->used) return i;                /* already bound this frame */
++            if (c->rep == 1) {                    /* patch 7995: its replacement was loading; redo the upload once ready */
++                const hdtex_img* _im = NULL; const int _st = hdtex_find(c->rep_hash, c->w, c->h, c->fmt, &_im);
++                if (_st == 2) { slot = i; break; }
++                c->rep = hdtex_rep_next(c->rep, HDT_EV_POLL, _st);
++            }
+             if (c->lbl && c->lblgen != jml_generation()) { slot = i; break; }   /* patch 2516: the menu-label switch changed; guest bytes did not */
+             { static int nocache = -1;            /* TEX_NOCACHE=1: always re-upload */
+               if (nocache < 0) { const char* e = getenv("TEX_NOCACHE");
+@@ -5371,12 +5467,47 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
+         } else levels = 1;
+     }
+ 
++    /* Patch 7995 (TEX_DUMP / TEX_HD_DIR, dev-only; off = this one test): key the texture by its guest level-0 bytes,
++     * then draw a ready replacement instead (display only: guest memory is not written), or note it for the dump. */
++    u64 hd_hash = 0; int hd_rep = 0, hd_row = -1;
++    if (hdtex_any_on()) {
++        const int skip = hdtex_skip_static(fmt, w, h, cube, (int)tl.fmt);
++        if (!skip && !hdtex_is_blank(vm_base + off, tl.face_bytes, dxt ? tl.block_bytes : tl.bytes_per_texel)) {
++            hd_hash = hdtex_xxh64(vm_base + off, tl.face_bytes, 0);
++            int dyn = 0;
++            const int loc = hdtex_loc_note(s_hdt_loc, key_off, w, h, fmt, hd_hash, (u32)s_d3d.frame_count, &dyn);
++            /* the dynamic filter is for the dump only: a file named by this key is known art, so it replaces the
++             * texture even where the location keeps changing (rotating portraits, menu pages) */
++            {
++                if (hdtex_dir()) {
++                    const hdtex_img* im = NULL;
++                    hd_rep = hdtex_find(hd_hash, w, h, fmt, &im);
++                    if (hd_rep == 2) {
++                        if (vp_hdtex_upload(t, im, hd_hash, w, h, fmt) == 0) {
++                            t->off = off; t->key = key_off; t->w = w; t->h = h; t->fmt = fmt;
++                            t->cube = cube; t->used = 1; t->levels = levels; t->bc_rgba = 0;
++                            t->lbl = 0; t->lblgen = jml_generation();
++                            t->csum = TEX_CSUM(vm_base + off, dxt ? (blkrow * blkrows) : (w * h * bpp));
++                            return slot;
++                        }
++                        { static int _n = 0; if (_n++ < 8) fprintf(stderr, "[hdtex] replacement for %016llx_%ux%u_%02x could not be created: original%c",
++                                                              (unsigned long long)hd_hash, w, h, fmt & 0x9Fu, 10); }
++                        hdtex_mark_failed(hd_hash, w, h, fmt);
++                        hd_rep = 0;
++                    }
++                }
++                if (!dyn && hdtex_dump_on()) hd_row = hdtex_dump_note(hd_hash, w, h, fmt, (u32)dxfmt, mips, loc, (u32)s_d3d.frame_count);
++            }
++        }
++    }
++
+     /* Also recreate when the CUBE-ness changes: a slot holding a 2D texture of
+      * the same dimensions would otherwise be reused with 1 array slice while the
+      * cube path copies 6 subresources and writes a 6x upload buffer -- which
+-     * crashes. */
++     * crashes. Patch 7995: and when the resource is a replacement (its own size and format). */
+     if (t->res && (t->w != w || t->h != h || t->fmt != fmt || t->cube != cube || t->pitch != pitch_arg ||
+-                   t->levels != levels)) {
++                   t->levels != levels || t->rep == 2)) {
++        t->rep = hdtex_rep_next(t->rep, HDT_EV_RELEASE, 0);   /* patch 7995: no view of a released replacement */
+         if (gpu_overlap_on()) {   /* patch 2907: the previous frame may still sample it */
+             grave_add((IUnknown*)t->res, s_d3d.frame_count); t->res = NULL;
+             if (t->up) { grave_add((IUnknown*)t->up, s_d3d.frame_count); t->up = NULL; }
+@@ -5781,11 +5912,28 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
+           hd[19] = 32; hd[20] = 4; hd[21] = tl.fmt == RSX_TEXFMT_BC1 ? 0x31545844 : 0x35545844; hd[27] = 0x1000;
+           fwrite(hd, 4, 32, f); fwrite(vm_base + off, 1, bsz, f); fclose(f); d_n++; } } }
+     /* Patch 2013: the title logo's "+" becomes "EX" (JSP_EX_LOGO=0 = off). */
++    int jex_hit = 0;
+     if (!cube && tl.fmt == RSX_TEXFMT_BC3 && !tl.swizzled)
+-        { jex_apply(vm_base + off, w, h, 1, (u8*)mapped, pitch);
+-          jex_apply_small(vm_base + off, w, h, 1, (u8*)mapped, pitch); }
++        { jex_hit  = jex_apply(vm_base + off, w, h, 1, (u8*)mapped, pitch);
++          jex_hit |= jex_apply_small(vm_base + off, w, h, 1, (u8*)mapped, pitch); }
+     s_jml_hit = (!cube && tl.fmt == RSX_TEXFMT_BC3 && !tl.swizzled)
+               ? jml_apply(vm_base + off, w, h, (u8*)mapped, pitch) : 0;
++    /* Patch 7995 (TEX_DUMP): a key seen for the first time: decode level 0 again from guest memory into a buffer of our
++     * own (the upload buffer is write-combined: slow to read back) and queue it for the writer thread. Textures the
++     * port's overlays rewrite are not dumped. */
++    if (hd_row >= 0) {
++        if (jex_hit || s_jml_hit) hdtex_dump_drop(hd_row, 1);
++        else {
++            const u32 drb = bc_cpu ? w * 4u : tl.dst_row_bytes, drows = (dxt && !bc_cpu) ? blkrows : h;
++            u8* db = hdtex_dump_alloc((size_t)drb * drows);
++            if (!db) hdtex_dump_drop(hd_row, 0);
++            else {
++                if (bc_cpu) bc_decode_rgba(db, drb, vm_base + off, w, h, tl.row_bytes, tl.fmt);
++                else rsx_texture_decode(db, drb, vm_base + off, w, h, &tl, rsx_texture_argb_is_rgba());
++                hdtex_dump_submit(hd_row, db, drb, drows, dxt && !bc_cpu);
++            }
++        }
++    }
+     /* Levels 1.. into their own footprints (level 0 is at offset 0). */
+     for (u32 _l = 1; _l < levels; _l++)
+         rsx_texture_decode(_map0 + mfp[_l].Offset, mfp[_l].Footprint.RowPitch,
+@@ -5834,6 +5982,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
+     t->off = off; t->key = key_off; t->w = w; t->h = h; t->fmt = fmt;
+     t->cube = cube; t->used = 1; t->levels = levels; t->bc_rgba = bc_cpu;
+     t->lbl = s_jml_hit; t->lblgen = jml_generation();
++    t->rep = hdtex_rep_next(t->rep, HDT_EV_GUEST, hd_rep); t->rep_hash = hd_hash;   /* patch 7995: 1 = ask again at the next bind */
+     { u32 nb = dxt ? (blkrow * blkrows) : (w * h * bpp);
+       t->csum = TEX_CSUM(vm_base + off, nb); }
+     #undef TEX_CSUM
+@@ -9470,6 +9619,8 @@ static void render_frame_prepare(RfFrame* f)
+                      _bf == 0x94 || _bf == 0x95 || _bf == 0x9C || _bf == 0x9F || t16)) {
+                     double _tt = perf_on() ? perf_now() : 0.0;
+                     int _cube = dr->tex[_u].cube && (dr_cube_mask(dr) & (1u << _u));
++                    s_hdt_ctx.unit = _u; s_hdt_ctx.fp = dr->fp_addr;   /* patch 7995: draw context for dump.csv */
++                    s_hdt_ctx.addr = dr->tex[_u].addr; s_hdt_ctx.ctrl1 = dr->tex[_u].ctrl1;
+                     int ts = vp_upload_tex_slot(dr->tex[_u].off, dr->tex[_u].w,
+                                                 dr->tex[_u].h, dr->tex[_u].fmt,
+                                                 _cube, dr->tex[_u].mips, dr->tex[_u].pitch);
+@@ -9484,6 +9635,7 @@ static void render_frame_prepare(RfFrame* f)
+                          * as R8 over an R16 resource sampled nothing. */
+                         DXGI_FORMAT sf = vp_tex_dxgi(dr->tex[_u].fmt);
+                         if (s_d3d.vp_tex[ts].bc_rgba) sf = DXGI_FORMAT_R8G8B8A8_UNORM;   /* patch 2067 */
++                        if (s_d3d.vp_tex[ts].rep == 2) sf = (DXGI_FORMAT)s_d3d.vp_tex[ts].rep_view;   /* patch 7995: the replacement's format */
+                         /* TEXTURE_ADDRESS bits 20..22 = per-channel gamma (sRGB->linear on read, RGB only).
+                          * Unhandled before: the texture was read as plain UNORM, so dark parts of gamma-flagged
+                          * albedos came out lifted. RSX_TEX_GAMMA=0 restores the old read; log: [tex-gamma]. */
+@@ -9494,7 +9646,8 @@ static void render_frame_prepare(RfFrame* f)
+                               if (sf == DXGI_FORMAT_BC1_UNORM) sf = DXGI_FORMAT_BC1_UNORM_SRGB;
+                               else if (sf == DXGI_FORMAT_BC2_UNORM) sf = DXGI_FORMAT_BC2_UNORM_SRGB;
+                               else if (sf == DXGI_FORMAT_BC3_UNORM) sf = DXGI_FORMAT_BC3_UNORM_SRGB;
+-                              else if (sf == DXGI_FORMAT_R8G8B8A8_UNORM) sf = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; } }
++                              else if (sf == DXGI_FORMAT_R8G8B8A8_UNORM) sf = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
++                              else if (sf == DXGI_FORMAT_BC7_UNORM) sf = DXGI_FORMAT_BC7_UNORM_SRGB; } }   /* 7995 */
+                         srv_write_ex(wslot, s_d3d.vp_tex[ts].res, sf,
+                                   (_bf == 0x81) ? 0x1000
+                                                 : rsx_remap_to_d3d(dr->tex[_u].ctrl1, _bf),
+diff --git a/libs/video/rsx_texpack.h b/libs/video/rsx_texpack.h
+new file mode 100644
+index 0000000..40ee79d
+--- /dev/null
++++ b/libs/video/rsx_texpack.h
+@@ -0,0 +1,686 @@
++/*
++ * rsx_texpack.h - HD texture dump and replacement, phase P1 (toolkit patch 7995). Dev-only switches, all off by default.
++ *
++ *   TEX_DUMP=1            write every unique sampled art texture once, as <key>.dds, plus dump.csv (one row per key)
++ *   TEX_DUMP_DIR=<path>   where (default: texdump\ under the working folder, i.e. game\run\texdump)
++ *   TEX_DUMP_TAG=<text>   free text copied into the csv rows first seen in this run (menu, s07, c_naruto ...)
++ *   TEX_HD_DIR=<path>     replacement folder: a file named <key>.dds there is drawn instead of the guest texture
++ *
++ * Key: XXH64 of the raw guest level-0 bytes (after the backend's offset fixups, before any decode) + guest w, h and the
++ * base format byte (fmt & 0x9F), written "<hash 16 hex>_<w>x<h>_<fmt 2 hex>", e.g. 0123456789abcdef_256x256_88.
++ * It does not depend on the guest address, the decoder or the region's EBOOT.
++ *
++ * Not keyed (never dumped, never replaced): cube maps; 16-bit, float and depth data formats; the linear B8 planes the
++ * movie decoder writes; blank images (one repeated texel or block: streaming not finished); locations whose contents
++ * change HDT_DYN_N times within HDT_DYN_WIN frames (movies, glyph caches, CPU-written snapshots); textures the port's
++ * own overlays rewrite (title logo, menu labels: the backend passes that in).
++ *
++ * Replacement is display-only: the backend creates its own D3D12 resource from the file (any size, RGBA8/BGRA8/R8/RG8/
++ * BC1/BC2/BC3/BC4/BC7, with the file's mips) and keeps the guest w/h/fmt as the slot's cache key. Guest memory is never
++ * written. Files are read and parsed on a loader thread; the first frames of a new texture show the original.
++ *
++ * Included once by rsx_d3d12_backend.c, and by libs/video/tests/test_texpack.c (host test of the key, skip rules and
++ * DDS parsing). Static functions only. The threads and the file system parts are Windows-only.
++ */
++#ifndef RSX_TEXPACK_H
++#define RSX_TEXPACK_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#ifdef _WIN32
++#include <windows.h>
++#endif
++
++/* ---- key: XXH64 (the published algorithm, seed 0) -------------------------------------------------------------- */
++
++#define HDT_P1 11400714785074694791ull
++#define HDT_P2 14029467366897019727ull
++#define HDT_P3 1609587929392839161ull
++#define HDT_P4 9650029242287828579ull
++#define HDT_P5 2870177450012600261ull
++
++static uint64_t hdt_rotl(uint64_t x, int r) { return (x << r) | (x >> (64 - r)); }
++static uint64_t hdt_rd64(const uint8_t* p) { uint64_t v; memcpy(&v, p, 8); return v; }   /* little-endian host */
++static uint32_t hdt_rd32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
++static uint64_t hdt_round(uint64_t acc, uint64_t in) { acc += in * HDT_P2; acc = hdt_rotl(acc, 31); return acc * HDT_P1; }
++static uint64_t hdt_merge(uint64_t acc, uint64_t v) { acc ^= hdt_round(0, v); return acc * HDT_P1 + HDT_P4; }
++
++static uint64_t hdtex_xxh64(const void* in, size_t len, uint64_t seed)
++{
++    const uint8_t* p = (const uint8_t*)in;
++    const uint8_t* const end = p + len;
++    uint64_t h;
++    if (len >= 32) {
++        const uint8_t* const lim = end - 32;
++        uint64_t v1 = seed + HDT_P1 + HDT_P2, v2 = seed + HDT_P2, v3 = seed, v4 = seed - HDT_P1;
++        do {
++            v1 = hdt_round(v1, hdt_rd64(p)); p += 8;
++            v2 = hdt_round(v2, hdt_rd64(p)); p += 8;
++            v3 = hdt_round(v3, hdt_rd64(p)); p += 8;
++            v4 = hdt_round(v4, hdt_rd64(p)); p += 8;
++        } while (p <= lim);
++        h = hdt_rotl(v1, 1) + hdt_rotl(v2, 7) + hdt_rotl(v3, 12) + hdt_rotl(v4, 18);
++        h = hdt_merge(h, v1); h = hdt_merge(h, v2); h = hdt_merge(h, v3); h = hdt_merge(h, v4);
++    } else {
++        h = seed + HDT_P5;
++    }
++    h += (uint64_t)len;
++    while (p + 8 <= end) { h ^= hdt_round(0, hdt_rd64(p)); h = hdt_rotl(h, 27) * HDT_P1 + HDT_P4; p += 8; }
++    if (p + 4 <= end) { h ^= (uint64_t)hdt_rd32(p) * HDT_P1; h = hdt_rotl(h, 23) * HDT_P2 + HDT_P3; p += 4; }
++    while (p < end) { h ^= (uint64_t)(*p) * HDT_P5; h = hdt_rotl(h, 11) * HDT_P1; p++; }
++    h ^= h >> 33; h *= HDT_P2; h ^= h >> 29; h *= HDT_P3; h ^= h >> 32;
++    return h;
++}
++
++/* "<hash>_<w>x<h>_<fmt>" (no extension). */
++static void hdtex_name(char* out, size_t n, uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt)
++{
++    snprintf(out, n, "%016llx_%ux%u_%02x", (unsigned long long)hash, (unsigned)w, (unsigned)h, (unsigned)(fmt & 0x9Fu));
++}
++
++static int hdt_hexval(int c)
++{
++    if (c >= '0' && c <= '9') return c - '0';
++    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++    return -1;
++}
++
++/* Parse a replacement file name "<16 hex>_<w>x<h>_<2 hex>.dds" (any case). 1 = ok. */
++static int hdtex_parse_name(const char* s, uint64_t* hash, uint32_t* w, uint32_t* h, uint32_t* fmt)
++{
++    uint64_t hv = 0; uint32_t wv = 0, hh = 0, fv = 0; int i;
++    for (i = 0; i < 16; i++) { const int d = hdt_hexval((unsigned char)s[i]); if (d < 0) return 0; hv = (hv << 4) | (uint64_t)d; }
++    s += 16; if (*s++ != '_') return 0;
++    if (*s < '1' || *s > '9') return 0;
++    while (*s >= '0' && *s <= '9') { wv = wv * 10u + (uint32_t)(*s++ - '0'); if (wv > 65536u) return 0; }
++    if (*s != 'x' && *s != 'X') return 0;
++    s++;
++    if (*s < '1' || *s > '9') return 0;
++    while (*s >= '0' && *s <= '9') { hh = hh * 10u + (uint32_t)(*s++ - '0'); if (hh > 65536u) return 0; }
++    if (*s++ != '_') return 0;
++    for (i = 0; i < 2; i++) { const int d = hdt_hexval((unsigned char)s[i]); if (d < 0) return 0; fv = (fv << 4) | (uint32_t)d; }
++    s += 2;
++    if (!(s[0] == '.' && (s[1] | 32) == 'd' && (s[2] | 32) == 'd' && (s[3] | 32) == 's' && s[4] == 0)) return 0;
++    if (fv & ~0x9Fu) return 0;
++    *hash = hv; *w = wv; *h = hh; *fmt = fv;
++    return 1;
++}
++
++/* ---- skip rules ------------------------------------------------------------------------------------------------ */
++
++enum {
++    HDT_OK = 0,
++    HDT_SKIP_CUBE,      /* cube maps (v1) */
++    HDT_SKIP_DATA,      /* 16-bit / float / depth data formats */
++    HDT_SKIP_SIZE,      /* outside 1..4096 */
++    HDT_SKIP_MOVIE,     /* linear B8 planes of the movie decoder */
++    HDT_SKIP_BLANK,     /* one repeated texel or block */
++    HDT_SKIP_DYNAMIC,   /* the location's contents keep changing */
++    HDT_SKIP_OVERLAY    /* the port's own overlays rewrite it */
++};
++
++/* cls = the backend's decoded class (rsx_texfmt): 0 R8, 1 R8G8, 2 R8G8B8A8, 3 BC1, 4 BC2, 5 BC3, 6.. 16-bit/float. */
++static int hdtex_skip_static(uint32_t fmt, uint32_t w, uint32_t h, int cube, int cls)
++{
++    const uint32_t base = fmt & 0x9Fu;
++    const int linear = (fmt & 0x20u) != 0;
++    if (cube) return HDT_SKIP_CUBE;
++    if (cls < 0 || cls > 5) return HDT_SKIP_DATA;
++    if (w < 1 || h < 1 || w > 4096 || h > 4096) return HDT_SKIP_SIZE;
++    if (base == 0x81 && linear && w >= 256) return HDT_SKIP_MOVIE;
++    return HDT_OK;
++}
++
++/* 1 when the n bytes are one value of `period` bytes repeated (a texel, or a 4x4 block). */
++static int hdtex_is_blank(const uint8_t* p, size_t n, size_t period)
++{
++    if (!period || n <= period) return 1;
++    return memcmp(p, p + period, n - period) == 0;
++}
++
++/* Dynamic locations: (guest offset, w, h, fmt) whose bytes change HDT_DYN_N times within HDT_DYN_WIN frames. The flag
++ * clears when the location then stays unchanged for HDT_DYN_HOLD frames (the art streamed to it next is static). */
++#define HDT_DYN_N    4u
++#define HDT_DYN_WIN  300u
++#define HDT_DYN_HOLD 600u
++#define HDT_LOCS     8192
++typedef struct {
++    uint32_t off, w, h, fmt;
++    uint64_t last;
++    uint32_t win_start, nchg, last_chg;
++    volatile long dyn;
++    int used;
++} hdt_loc;
++
++/* -> location index (-1: table full); *dyn = the location is dynamic now. Render thread only (dyn is read elsewhere). */
++static int hdtex_loc_note(hdt_loc* tab, uint32_t off, uint32_t w, uint32_t h, uint32_t fmt, uint64_t hash, uint32_t frame,
++                          int* dyn)
++{
++    uint32_t x = off * 2654435761u ^ (w * 40503u) ^ (h << 13) ^ (fmt * 2246822519u);
++    x ^= x >> 15;
++    *dyn = 0;
++    if (!tab) return -1;
++    for (int k = 0; k < 64; k++) {
++        const int i = (int)((x + (uint32_t)k) & (HDT_LOCS - 1));
++        hdt_loc* e = &tab[i];
++        if (!e->used) {
++            e->used = 1; e->off = off; e->w = w; e->h = h; e->fmt = fmt; e->last = hash;
++            e->win_start = frame; e->nchg = 0; e->last_chg = frame; e->dyn = 0;
++            return i;
++        }
++        if (e->off != off || e->w != w || e->h != h || e->fmt != fmt) continue;
++        if (e->dyn && frame - e->last_chg > HDT_DYN_HOLD) e->dyn = 0;   /* quiet long enough: static again */
++        if (e->last != hash) {
++            if (frame - e->win_start > HDT_DYN_WIN) { e->win_start = frame; e->nchg = 0; }
++            e->nchg++; e->last_chg = frame; e->last = hash;
++            if (e->nchg >= HDT_DYN_N) e->dyn = 1;
++        }
++        *dyn = (int)e->dyn;
++        return i;
++    }
++    return -1;
++}
++
++/* ---- slot replacement state ---------------------------------------------------------------------------------
++ * A texture slot's `rep`: 0 = it holds the guest image, 1 = a replacement for its key is loading (the cached bind asks
++ * again), 2 = its resource IS the replacement (the bind views it in the replacement's format). Every change goes through
++ * here so no path can leave 2 on a resource that is not the replacement (an SRV of the wrong format). */
++enum { HDT_EV_REPLACED = 0,   /* the replacement resource was created into the slot          (arg unused)       */
++       HDT_EV_RELEASE,        /* the slot's resource was released for re-creation            (arg unused)       */
++       HDT_EV_GUEST,          /* the guest image was uploaded into the slot          arg = hdtex_find result    */
++       HDT_EV_POLL };         /* a cached bind of a loading slot asked again         arg = hdtex_find result    */
++static int hdtex_rep_next(int cur, int ev, int arg)
++{
++    switch (ev) {
++    case HDT_EV_REPLACED: return 2;
++    case HDT_EV_RELEASE:  return 0;
++    case HDT_EV_GUEST:    return arg == 1 ? 1 : 0;           /* 2 here would mean "ready but not used": treat as none */
++    case HDT_EV_POLL:     return cur == 1 && arg == 1 ? 1 : (cur == 2 ? 2 : 0);   /* 2 = the caller re-uploads */
++    default:              return 0;
++    }
++}
++
++/* ---- DDS ------------------------------------------------------------------------------------------------------- */
++
++enum { HDT_K_NONE = 0, HDT_K_RGBA8, HDT_K_BGRA8, HDT_K_R8, HDT_K_RG8, HDT_K_BC1, HDT_K_BC2, HDT_K_BC3, HDT_K_BC4, HDT_K_BC7 };
++#define HDT_MAX_LEVELS 15
++
++typedef struct {
++    int kind;
++    uint32_t w, h, levels;
++    const uint8_t* data;          /* level 0; levels follow tightly packed (as DDS stores them) */
++    size_t lofs[HDT_MAX_LEVELS];  /* byte offset of each level from data */
++    uint32_t lrow[HDT_MAX_LEVELS];  /* bytes per row (texel row, or 4x4 block row) */
++    uint32_t lrows[HDT_MAX_LEVELS]; /* rows (texel rows, or block rows) */
++    uint8_t* owner;               /* malloc'd file buffer when loaded from disk (NULL in parse-only use) */
++} hdtex_img;
++
++static int hdt_kind_block(int k) { return k == HDT_K_BC1 || k == HDT_K_BC4 ? 8 : (k >= HDT_K_BC2 ? 16 : 0); }
++static int hdt_kind_bpp(int k) { return k == HDT_K_RGBA8 || k == HDT_K_BGRA8 ? 4 : k == HDT_K_RG8 ? 2 : k == HDT_K_R8 ? 1 : 0; }
++
++static int hdt_kind_from_dxgi(uint32_t d)
++{
++    switch (d) {
++    case 27: case 28: case 29: return HDT_K_RGBA8;   /* R8G8B8A8 TYPELESS/UNORM/UNORM_SRGB */
++    case 87: case 90: case 91: return HDT_K_BGRA8;   /* B8G8R8A8 UNORM/TYPELESS/UNORM_SRGB */
++    case 60: case 61: return HDT_K_R8;
++    case 48: case 49: return HDT_K_RG8;
++    case 70: case 71: case 72: return HDT_K_BC1;
++    case 73: case 74: case 75: return HDT_K_BC2;
++    case 76: case 77: case 78: return HDT_K_BC3;
++    case 79: case 80: return HDT_K_BC4;
++    case 97: case 98: case 99: return HDT_K_BC7;
++    default: return HDT_K_NONE;
++    }
++}
++
++#define HDT_FOURCC(a, b, c, d) ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
++
++/* Parse a DDS file held in memory into `out` (pointers into b). 1 = ok; else 0 and *why says what is wrong. 2D only,
++ * one array slice; mips as the file has them (at least the top level). BC needs the top level's sides in multiples of
++ * 4 (D3D12 on Windows 10). */
++static int hdtex_dds_parse(const uint8_t* b, size_t n, hdtex_img* out, const char** why)
++{
++    static const char* dummy; if (!why) why = &dummy;
++    memset(out, 0, sizeof *out);
++    if (n < 128 || memcmp(b, "DDS ", 4) != 0) { *why = "not a DDS file"; return 0; }
++    uint32_t hd[31]; memcpy(hd, b + 4, sizeof hd);   /* DDS_HEADER, 124 bytes */
++    if (hd[0] != 124 || hd[18] != 32) { *why = "bad DDS header size"; return 0; }
++    const uint32_t flags = hd[1], hgt = hd[2], wid = hd[3];
++    const uint32_t mipc = (flags & 0x20000u) ? hd[6] : 1u;
++    const uint32_t pff = hd[19], fourcc = hd[20], bits = hd[21];
++    const uint32_t rm = hd[22], gm = hd[23], bm = hd[24], am = hd[25];
++    const uint32_t caps2 = hd[27];
++    size_t at = 128;
++    int kind = HDT_K_NONE;
++    if (caps2 & 0x200u) { *why = "cube map"; return 0; }
++    if ((caps2 & 0x200000u) || (flags & 0x800000u)) { *why = "volume texture"; return 0; }
++    if (pff & 0x4u) {
++        if (fourcc == HDT_FOURCC('D', 'X', '1', '0')) {
++            if (n < 148) { *why = "truncated DX10 header"; return 0; }
++            uint32_t x[5]; memcpy(x, b + 128, sizeof x);
++            if (x[1] != 3) { *why = "DX10: not a 2D texture"; return 0; }
++            if (x[2] & 0x4u) { *why = "DX10: cube map"; return 0; }
++            if (x[3] != 1) { *why = "DX10: array size is not 1"; return 0; }
++            kind = hdt_kind_from_dxgi(x[0]);
++            at = 148;
++        } else if (fourcc == HDT_FOURCC('D', 'X', 'T', '1')) kind = HDT_K_BC1;
++        else if (fourcc == HDT_FOURCC('D', 'X', 'T', '2') || fourcc == HDT_FOURCC('D', 'X', 'T', '3')) kind = HDT_K_BC2;
++        else if (fourcc == HDT_FOURCC('D', 'X', 'T', '4') || fourcc == HDT_FOURCC('D', 'X', 'T', '5')) kind = HDT_K_BC3;
++        else if (fourcc == HDT_FOURCC('A', 'T', 'I', '1') || fourcc == HDT_FOURCC('B', 'C', '4', 'U')) kind = HDT_K_BC4;
++    } else if ((pff & 0x40u) && bits == 32) {
++        /* with an alpha mask only: an X8 channel would arrive as garbage alpha */
++        if (rm == 0xFFu && gm == 0xFF00u && bm == 0xFF0000u && am == 0xFF000000u) kind = HDT_K_RGBA8;
++        else if (rm == 0xFF0000u && gm == 0xFF00u && bm == 0xFFu && am == 0xFF000000u) kind = HDT_K_BGRA8;
++    } else if ((pff & 0x20000u) && bits == 8 && rm == 0xFFu) kind = HDT_K_R8;
++    else if ((pff & 0x20000u) && bits == 16 && rm == 0xFFu && (am == 0xFF00u || gm == 0xFF00u)) kind = HDT_K_RG8;
++    if (kind == HDT_K_NONE) { *why = "pixel format not supported (RGBA8, BGRA8, R8, RG8, BC1, BC2, BC3, BC4, BC7)"; return 0; }
++    if (wid < 1 || hgt < 1 || wid > 16384 || hgt > 16384) { *why = "size outside 1..16384"; return 0; }
++    const int bs = hdt_kind_block(kind);
++    if (bs && ((wid & 3u) || (hgt & 3u))) { *why = "block-compressed size not a multiple of 4"; return 0; }
++    uint32_t full = 1; { uint32_t m = wid > hgt ? wid : hgt; while (m > 1) { m >>= 1; full++; } }
++    const uint32_t levels = mipc ? mipc : 1u;
++    if (levels > full || levels > HDT_MAX_LEVELS) { *why = "more mip levels than the size allows"; return 0; }
++    size_t sum = 0;
++    for (uint32_t l = 0; l < levels; l++) {
++        const uint32_t lw = (wid >> l) ? (wid >> l) : 1u, lh = (hgt >> l) ? (hgt >> l) : 1u;
++        uint32_t row, rows;
++        if (bs) { row = ((lw + 3u) / 4u) * (uint32_t)bs; rows = (lh + 3u) / 4u; }
++        else { row = lw * (uint32_t)hdt_kind_bpp(kind); rows = lh; }
++        out->lofs[l] = sum; out->lrow[l] = row; out->lrows[l] = rows;
++        sum += (size_t)row * rows;
++    }
++    if (at + sum > n) { *why = "file shorter than its levels"; return 0; }
++    out->kind = kind; out->w = wid; out->h = hgt; out->levels = levels; out->data = b + at;
++    return 1;
++}
++
++/* A DX10-header DDS for one level-0 image of DXGI format `dxgi` (the dump writer). Returns the header size (148). */
++static size_t hdtex_dds_header(uint8_t* hdr, uint32_t w, uint32_t h, uint32_t dxgi, uint32_t row_bytes, int compressed)
++{
++    uint32_t hd[37]; memset(hd, 0, sizeof hd);
++    hd[0] = 0x20534444u;                       /* "DDS " */
++    hd[1] = 124;
++    hd[2] = 0x1007u | (compressed ? 0x80000u : 0x8u);   /* CAPS HEIGHT WIDTH PIXELFORMAT + LINEARSIZE or PITCH */
++    hd[3] = h; hd[4] = w;
++    hd[5] = compressed ? row_bytes * ((h + 3u) / 4u) : row_bytes;
++    hd[7] = 1;                                 /* mip count */
++    hd[19] = 32; hd[20] = 0x4u; hd[21] = HDT_FOURCC('D', 'X', '1', '0');
++    hd[27] = 0x1000u;                          /* DDSCAPS_TEXTURE */
++    hd[32] = dxgi; hd[33] = 3; hd[34] = 0; hd[35] = 1; hd[36] = 0;
++    memcpy(hdr, hd, sizeof hd);
++    return sizeof hd;
++}
++
++/* ---- run-time state (both switches) ---------------------------------------------------------------------------- */
++
++#ifdef _WIN32
++
++/* Draw context of the texture being uploaded, set by the backend's bind loop just before the upload. */
++typedef struct { int unit; uint32_t fp, addr, ctrl1; } hdt_ctx_t;
++static hdt_ctx_t s_hdt_ctx;
++static hdt_loc* s_hdt_loc;   /* HDT_LOCS entries, allocated when a switch is on */
++
++static int hdtex_dump_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("TEX_DUMP"); on = (e && *e && *e != '0') ? 1 : 0; }
++    return on;
++}
++static const char* hdtex_dir(void)
++{
++    static int rd = 0; static const char* d = NULL;
++    if (!rd) { rd = 1; const char* e = getenv("TEX_HD_DIR"); d = (e && *e) ? e : NULL; }
++    return d;
++}
++static int hdtex_any_on(void)
++{
++    static int on = -1;
++    if (on < 0) {
++        on = (hdtex_dump_on() || hdtex_dir()) ? 1 : 0;
++        if (on && !s_hdt_loc) { s_hdt_loc = (hdt_loc*)calloc(HDT_LOCS, sizeof(hdt_loc)); }
++    }
++    return on;
++}
++
++/* ---- dump writer ---- */
++
++typedef struct {
++    uint64_t hash; uint32_t w, h, fmt, dxgi;
++    uint32_t first_frame, uploads;
++    int loc; int unit; uint32_t fp, addr, ctrl1, mips;
++    uint8_t state;             /* 0 queued, 1 written, 2 dropped: dynamic, 3 dropped: write failed or queue full */
++    char tag[24];
++} hdt_row;
++#define HDT_ROWS 65536         /* power of two */
++typedef struct hdt_item { struct hdt_item* next; int row; ULONGLONG tick; uint32_t row_bytes, rows, compressed; uint8_t* data; } hdt_item;
++
++static SRWLOCK s_hdt_dlock = SRWLOCK_INIT;
++static hdt_row* s_hdt_rows; static int s_hdt_nrows;
++static hdt_item* s_hdt_qhead; static hdt_item* s_hdt_qtail; static size_t s_hdt_qbytes;
++static HANDLE s_hdt_dev;
++static volatile LONG s_hdt_dirty, s_hdt_written, s_hdt_dropdyn, s_hdt_dropped;
++static char s_hdt_ddir[600];
++
++static void hdt_csv_write(void)
++{
++    char pn[700]; snprintf(pn, sizeof pn, "%s\\dump.csv", s_hdt_ddir);
++    char tmp[710]; snprintf(tmp, sizeof tmp, "%s.tmp", pn);
++    /* copy the used rows under the lock, write the file without it (the render thread takes the lock exclusively) */
++    hdt_row* snap = (hdt_row*)malloc(sizeof(hdt_row) * (size_t)(s_hdt_nrows + 1));
++    int ns = 0;
++    if (!snap) return;
++    AcquireSRWLockShared(&s_hdt_dlock);
++    for (int i = 0; i < HDT_ROWS && ns <= s_hdt_nrows; i++) if (s_hdt_rows[i].w) snap[ns++] = s_hdt_rows[i];
++    ReleaseSRWLockShared(&s_hdt_dlock);
++    FILE* f = fopen(tmp, "w");
++    if (f) {
++        fprintf(f, "key,w,h,fmt,dxgi,swizzled,unnorm,guest_mips,first_frame,uploads,tag,unit,fp,tex_addr,gamma,ctrl1,state,file\n");
++        static const char* st[] = { "queued", "written", "dynamic", "dropped" };
++        for (int i = 0; i < ns; i++) {
++            const hdt_row* r = &snap[i];
++            char nm[64]; hdtex_name(nm, sizeof nm, r->hash, r->w, r->h, r->fmt);
++            const int dyn = r->loc >= 0 && s_hdt_loc && s_hdt_loc[r->loc].dyn;
++            fprintf(f, "%s,%u,%u,%02x,%u,%d,%d,%u,%u,%u,%s,%d,%08x,%08x,%u,%08x,%s,%s\n",
++                    nm, r->w, r->h, r->fmt & 0x9Fu, r->dxgi, (r->fmt & 0x20u) ? 0 : 1, (r->fmt & 0x40u) ? 1 : 0, r->mips,
++                    r->first_frame, r->uploads, r->tag, r->unit, r->fp, r->addr, (r->addr >> 20) & 7u, r->ctrl1,
++                    (r->state == 1 && dyn) ? "written-dynamic" : st[r->state & 3], r->state == 1 ? nm : "");
++        }
++        fclose(f);
++        MoveFileExA(tmp, pn, MOVEFILE_REPLACE_EXISTING);
++    }
++    free(snap);
++}
++
++static void hdt_write_item(hdt_item* it)
++{
++    hdt_row* r = &s_hdt_rows[it->row];
++    int st;
++    if (r->loc >= 0 && s_hdt_loc && s_hdt_loc[r->loc].dyn) { st = 2; InterlockedIncrement(&s_hdt_dropdyn); }
++    else {
++        char nm[64]; hdtex_name(nm, sizeof nm, r->hash, r->w, r->h, r->fmt);
++        char pn[700]; snprintf(pn, sizeof pn, "%s\\%s.dds", s_hdt_ddir, nm);
++        FILE* f = fopen(pn, "wb"); st = 3;
++        if (f) {
++            uint8_t hdr[148]; const size_t hn = hdtex_dds_header(hdr, r->w, r->h, r->dxgi, it->row_bytes, (int)it->compressed);
++            const size_t nb = (size_t)it->row_bytes * it->rows;
++            if (fwrite(hdr, 1, hn, f) == hn && fwrite(it->data, 1, nb, f) == nb) st = 1;
++            fclose(f);
++        }
++        if (st == 1) InterlockedIncrement(&s_hdt_written); else InterlockedIncrement(&s_hdt_dropped);
++    }
++    AcquireSRWLockExclusive(&s_hdt_dlock); r->state = (uint8_t)st; ReleaseSRWLockExclusive(&s_hdt_dlock);
++    free(it->data); free(it);
++}
++
++static void hdt_atexit(void)
++{
++    /* the textures still queued at exit (the last loads before the game closed) are written now, without the 2 s hold */
++    if (!s_hdt_rows) return;
++    AcquireSRWLockExclusive(&s_hdt_dlock);
++    hdt_item* it = s_hdt_qhead; s_hdt_qhead = s_hdt_qtail = NULL; s_hdt_qbytes = 0;
++    ReleaseSRWLockExclusive(&s_hdt_dlock);
++    int n = 0;
++    while (it) { hdt_item* nx = it->next; hdt_write_item(it); it = nx; n++; }
++    hdt_csv_write();
++    if (n) fprintf(stderr, "[hdtex] dump: %d queued texture(s) written at exit%c", n, 10);
++}
++
++static DWORD WINAPI hdt_writer_main(LPVOID arg)
++{
++    (void)arg;
++    ULONGLONG last_csv = GetTickCount64(), last_log = last_csv;
++    for (;;) {
++        WaitForSingleObject(s_hdt_dev, 1000);
++        for (;;) {
++            AcquireSRWLockExclusive(&s_hdt_dlock);
++            hdt_item* it = s_hdt_qhead;
++            /* hold each texture 2 s: a location that turns out dynamic in that time is not written */
++            if (it && GetTickCount64() - it->tick >= 2000) {
++                s_hdt_qhead = it->next; if (!s_hdt_qhead) s_hdt_qtail = NULL;
++                s_hdt_qbytes -= (size_t)it->row_bytes * it->rows;
++            } else it = NULL;
++            ReleaseSRWLockExclusive(&s_hdt_dlock);
++            if (!it) break;
++            hdt_write_item(it);
++            InterlockedExchange(&s_hdt_dirty, 1);
++        }
++        const ULONGLONG now = GetTickCount64();
++        if (s_hdt_dirty && now - last_csv >= 5000) { InterlockedExchange(&s_hdt_dirty, 0); hdt_csv_write(); last_csv = now; }
++        if (now - last_log >= 30000) {
++            last_log = now;
++            fprintf(stderr, "[hdtex] dump: %d unique, %ld written, %ld dynamic (not written), %ld dropped%c",
++                    s_hdt_nrows, s_hdt_written, s_hdt_dropdyn, s_hdt_dropped, 10);
++        }
++    }
++    return 0;
++}
++
++static int hdt_dump_init(void)
++{
++    static int st = 0;   /* 0 not tried, 1 ok, -1 failed */
++    if (st) return st > 0;
++    st = -1;
++    const char* d = getenv("TEX_DUMP_DIR");
++    snprintf(s_hdt_ddir, sizeof s_hdt_ddir, "%s", (d && *d) ? d : "texdump");
++    CreateDirectoryA(s_hdt_ddir, NULL);
++    const DWORD a = GetFileAttributesA(s_hdt_ddir);
++    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) {
++        fprintf(stderr, "[hdtex] TEX_DUMP: cannot make the folder %s: dump off%c", s_hdt_ddir, 10); return 0; }
++    s_hdt_rows = (hdt_row*)calloc(HDT_ROWS, sizeof(hdt_row));
++    s_hdt_dev = CreateEventA(NULL, FALSE, FALSE, NULL);
++    if (!s_hdt_rows || !s_hdt_dev) return 0;
++    HANDLE th = CreateThread(NULL, 0, hdt_writer_main, NULL, 0, NULL);
++    if (!th) return 0;
++    SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
++    CloseHandle(th);
++    atexit(hdt_atexit);
++    fprintf(stderr, "[hdtex] TEX_DUMP on: unique art textures to %s\\ (dev-only)%c", s_hdt_ddir, 10);
++    st = 1;
++    return 1;
++}
++
++/* Render thread, at a new or changed upload of a keyed texture. -> row index when this key was never seen (the caller
++ * then decodes level 0 into a buffer from hdtex_dump_alloc and hands it to hdtex_dump_submit), else -1. */
++static int hdtex_dump_note(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, uint32_t dxgi, uint32_t mips, int loc,
++                           uint32_t frame)
++{
++    if (!hdt_dump_init()) return -1;
++    const uint32_t kf = fmt & 0xFFu;
++    uint32_t x = (uint32_t)(hash ^ (hash >> 32)) ^ (w * 40503u) ^ (h << 11) ^ (kf << 24);
++    int ret = -1;
++    AcquireSRWLockExclusive(&s_hdt_dlock);
++    for (int k = 0; k < 256; k++) {
++        const int i = (int)((x + (uint32_t)k) & (HDT_ROWS - 1));
++        hdt_row* r = &s_hdt_rows[i];
++        if (!r->w) {
++            if (s_hdt_nrows >= HDT_ROWS * 3 / 4) break;   /* full: stop adding */
++            r->hash = hash; r->w = w; r->h = h; r->fmt = kf; r->dxgi = dxgi; r->mips = mips;
++            r->first_frame = frame; r->uploads = 1; r->loc = loc;
++            r->unit = s_hdt_ctx.unit; r->fp = s_hdt_ctx.fp; r->addr = s_hdt_ctx.addr; r->ctrl1 = s_hdt_ctx.ctrl1;
++            { const char* t = getenv("TEX_DUMP_TAG"); snprintf(r->tag, sizeof r->tag, "%s", t ? t : ""); }
++            for (char* c = r->tag; *c; c++) if (*c == ',' || *c == '\n' || *c == '\r') *c = ' ';
++            s_hdt_nrows++;
++            ret = i;
++            break;
++        }
++        if (r->hash == hash && r->w == w && r->h == h && (r->fmt & 0x9Fu) == (kf & 0x9Fu)) { r->uploads++; break; }
++    }
++    ReleaseSRWLockExclusive(&s_hdt_dlock);
++    InterlockedExchange(&s_hdt_dirty, 1);
++    return ret;
++}
++
++static uint8_t* hdtex_dump_alloc(size_t n)
++{
++    if (s_hdt_qbytes + n > ((size_t)512 << 20)) return NULL;   /* writer far behind: drop */
++    return (uint8_t*)malloc(n ? n : 1);
++}
++
++static void hdtex_dump_submit(int row, uint8_t* data, uint32_t row_bytes, uint32_t rows, int compressed)
++{
++    hdt_item* it = (hdt_item*)calloc(1, sizeof *it);
++    if (!it) { free(data); return; }
++    it->row = row; it->tick = GetTickCount64(); it->row_bytes = row_bytes; it->rows = rows; it->compressed = (uint32_t)compressed;
++    it->data = data;
++    AcquireSRWLockExclusive(&s_hdt_dlock);
++    if (s_hdt_qtail) s_hdt_qtail->next = it; else s_hdt_qhead = it;
++    s_hdt_qtail = it; s_hdt_qbytes += (size_t)row_bytes * rows;
++    ReleaseSRWLockExclusive(&s_hdt_dlock);
++    SetEvent(s_hdt_dev);
++}
++
++/* A dumped key whose upload could not be copied (overlay hit, no memory): mark it so the csv says why. */
++static void hdtex_dump_drop(int row, int overlay)
++{
++    AcquireSRWLockExclusive(&s_hdt_dlock);
++    s_hdt_rows[row].state = 3;
++    if (overlay) snprintf(s_hdt_rows[row].tag, sizeof s_hdt_rows[row].tag, "%s", "port-overlay");
++    ReleaseSRWLockExclusive(&s_hdt_dlock);
++    InterlockedIncrement(&s_hdt_dropped);
++}
++
++/* ---- replacement folder ---- */
++
++typedef struct { uint64_t hash; uint32_t w, h, fmt; volatile LONG state; hdtex_img* img; } hdt_ent;  /* state: 0 idle,
++                                                                       1 queued, 2 ready, 3 failed (logged once) */
++static hdt_ent* s_hdt_ents; static int s_hdt_nents;
++static volatile LONG s_hdt_ready;          /* the folder index is built */
++static SRWLOCK s_hdt_llock = SRWLOCK_INIT;
++static int s_hdt_lq[256]; static int s_hdt_lqn;
++static HANDLE s_hdt_lev;
++static volatile LONG s_hdt_loaded, s_hdt_failed;
++
++static int hdt_ent_cmp(const void* a, const void* b)
++{
++    const hdt_ent* x = (const hdt_ent*)a; const hdt_ent* y = (const hdt_ent*)b;
++    if (x->hash != y->hash) return x->hash < y->hash ? -1 : 1;
++    if (x->w != y->w) return x->w < y->w ? -1 : 1;
++    if (x->h != y->h) return x->h < y->h ? -1 : 1;
++    if (x->fmt != y->fmt) return x->fmt < y->fmt ? -1 : 1;
++    return 0;
++}
++
++/* Read and parse one replacement file. 1 = ok (*img owns the buffer). */
++static int hdtex_load_file(const char* path, hdtex_img* img, const char** why)
++{
++    FILE* f = fopen(path, "rb");
++    if (!f) { *why = "cannot open"; return 0; }
++    fseek(f, 0, SEEK_END); const long n = ftell(f); fseek(f, 0, SEEK_SET);
++    if (n <= 0 || n > (256L << 20)) { fclose(f); *why = "empty or over 256 MB"; return 0; }
++    uint8_t* b = (uint8_t*)malloc((size_t)n);
++    if (!b) { fclose(f); *why = "out of memory"; return 0; }
++    const size_t got = fread(b, 1, (size_t)n, f); fclose(f);
++    if (got != (size_t)n || !hdtex_dds_parse(b, (size_t)n, img, why)) { free(b); if (got != (size_t)n) *why = "read error"; return 0; }
++    img->owner = b;
++    return 1;
++}
++
++static DWORD WINAPI hdt_loader_main(LPVOID arg)
++{
++    const char* dir = (const char*)arg;
++    /* 1. index the folder: every *.dds whose name is a key */
++    char pat[700]; snprintf(pat, sizeof pat, "%s\\*.dds", dir);
++    int cap = 256, n = 0;
++    hdt_ent* v = (hdt_ent*)calloc((size_t)cap, sizeof *v);
++    WIN32_FIND_DATAA fd; HANDLE fh = FindFirstFileA(pat, &fd);
++    if (fh != INVALID_HANDLE_VALUE) {
++        do {
++            uint64_t hs; uint32_t w, h, fm;
++            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !hdtex_parse_name(fd.cFileName, &hs, &w, &h, &fm)) continue;
++            if (n == cap) { hdt_ent* nv = (hdt_ent*)realloc(v, sizeof *v * (size_t)cap * 2); if (!nv) break; v = nv; cap *= 2; }
++            if (!v) break;
++            memset(&v[n], 0, sizeof v[n]); v[n].hash = hs; v[n].w = w; v[n].h = h; v[n].fmt = fm; n++;
++        } while (FindNextFileA(fh, &fd));
++        FindClose(fh);
++    }
++    if (v && n) qsort(v, (size_t)n, sizeof *v, hdt_ent_cmp);
++    s_hdt_ents = v; s_hdt_nents = v ? n : 0;
++    MemoryBarrier();
++    InterlockedExchange(&s_hdt_ready, 1);
++    fprintf(stderr, "[hdtex] TEX_HD_DIR %s: %d replacement file(s) (dev-only, display only)%c", dir, s_hdt_nents, 10);
++    /* 2. load on request */
++    for (;;) {
++        WaitForSingleObject(s_hdt_lev, INFINITE);
++        for (;;) {
++            int idx = -1;
++            AcquireSRWLockExclusive(&s_hdt_llock);
++            if (s_hdt_lqn) { idx = s_hdt_lq[0]; memmove(s_hdt_lq, s_hdt_lq + 1, sizeof(int) * (size_t)(s_hdt_lqn - 1)); s_hdt_lqn--; }
++            ReleaseSRWLockExclusive(&s_hdt_llock);
++            if (idx < 0) break;
++            hdt_ent* e = &s_hdt_ents[idx];
++            char nm[64]; hdtex_name(nm, sizeof nm, e->hash, e->w, e->h, e->fmt);
++            char pn[700]; snprintf(pn, sizeof pn, "%s\\%s.dds", dir, nm);
++            hdtex_img* im = (hdtex_img*)calloc(1, sizeof *im);
++            const char* why = "out of memory";
++            if (im && hdtex_load_file(pn, im, &why)) {
++                e->img = im; MemoryBarrier(); InterlockedExchange(&e->state, 2); InterlockedIncrement(&s_hdt_loaded);
++            } else {
++                free(im);
++                fprintf(stderr, "[hdtex] %s.dds not used: %s%c", nm, why, 10);
++                InterlockedExchange(&e->state, 3); InterlockedIncrement(&s_hdt_failed);
++            }
++        }
++    }
++    return 0;
++}
++
++static int hdt_dir_init(void)
++{
++    static int st = 0;
++    if (st) return st > 0;
++    st = -1;
++    const char* d = hdtex_dir();
++    if (!d) return 0;
++    s_hdt_lev = CreateEventA(NULL, FALSE, FALSE, NULL);
++    if (!s_hdt_lev) return 0;
++    HANDLE th = CreateThread(NULL, 0, hdt_loader_main, (LPVOID)d, 0, NULL);
++    if (!th) return 0;
++    SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
++    CloseHandle(th);
++    st = 1;
++    return 1;
++}
++
++static hdt_ent* hdt_find_ent(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt)
++{
++    hdt_ent k; k.hash = hash; k.w = w; k.h = h; k.fmt = fmt & 0x9Fu;
++    return (hdt_ent*)bsearch(&k, s_hdt_ents, (size_t)s_hdt_nents, sizeof k, hdt_ent_cmp);
++}
++
++/* Render thread. -> 0 no replacement (none listed, or it failed), 1 pending (draw the original; ask again later),
++ * 2 ready (*img). A listed key is queued for loading on its first query. */
++static int hdtex_find(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt, const hdtex_img** img)
++{
++    if (!hdt_dir_init()) return 0;
++    if (!s_hdt_ready) return 1;
++    if (!s_hdt_nents) return 0;
++    hdt_ent* e = hdt_find_ent(hash, w, h, fmt);
++    if (!e) return 0;
++    const LONG st = e->state;
++    if (st == 2) { MemoryBarrier(); *img = e->img; return 2; }
++    if (st == 3) return 0;
++    if (st == 0 && InterlockedCompareExchange(&e->state, 1, 0) == 0) {
++        AcquireSRWLockExclusive(&s_hdt_llock);
++        if (s_hdt_lqn < (int)(sizeof s_hdt_lq / sizeof s_hdt_lq[0])) s_hdt_lq[s_hdt_lqn++] = (int)(e - s_hdt_ents);
++        else InterlockedExchange(&e->state, 0);   /* queue full: asked again at a later upload */
++        ReleaseSRWLockExclusive(&s_hdt_llock);
++        SetEvent(s_hdt_lev);
++    }
++    return 1;
++}
++
++/* The backend could not create a resource from a ready image: never try that key again this session. */
++static void hdtex_mark_failed(uint64_t hash, uint32_t w, uint32_t h, uint32_t fmt)
++{
++    hdt_ent* e = (s_hdt_ready && s_hdt_nents) ? hdt_find_ent(hash, w, h, fmt) : NULL;
++    if (e) InterlockedExchange(&e->state, 3);
++}
++
++#endif /* _WIN32 */
++
++#endif /* RSX_TEXPACK_H */
+diff --git a/libs/video/tests/test_texpack.c b/libs/video/tests/test_texpack.c
+new file mode 100644
+index 0000000..9284192
+--- /dev/null
++++ b/libs/video/tests/test_texpack.c
+@@ -0,0 +1,261 @@
++/*
++ * Host test of rsx_texpack.h (toolkit patch 7995): the texture key, the skip rules, the dynamic-location filter, the
++ * DDS reader and writer, and on Windows the replacement-folder loader and the dump writer threads end to end.
++ *
++ *   clang -std=gnu17 -Wall -Wextra -I libs/video -o test_texpack.exe libs/video/tests/test_texpack.c && test_texpack.exe
++ */
++#include "rsx_texpack.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int g_fail, g_n;
++#define CHECK(c) do { g_n++; if (!(c)) { g_fail++; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++/* a DDS in memory: legacy header (fourcc or masks) or DX10; levels tightly packed, filled with a pattern */
++static size_t make_dds(uint8_t* out, size_t cap, uint32_t w, uint32_t h, uint32_t mips, uint32_t fourcc, uint32_t dxgi,
++                       uint32_t pff, uint32_t bits, uint32_t rm, uint32_t gm, uint32_t bm, uint32_t am, uint32_t caps2,
++                       size_t payload)
++{
++    uint32_t hd[37]; memset(hd, 0, sizeof hd);
++    hd[0] = 0x20534444u; hd[1] = 124; hd[2] = 0x1007u | (mips > 1 ? 0x20000u : 0); hd[3] = h; hd[4] = w; hd[7] = mips;
++    hd[19] = 32; hd[20] = pff; hd[21] = fourcc; hd[22] = bits; hd[23] = rm; hd[24] = gm; hd[25] = bm; hd[26] = am;
++    hd[27] = 0x1000u; hd[28] = caps2;
++    size_t at = 128;
++    if (fourcc == HDT_FOURCC('D', 'X', '1', '0')) { hd[32] = dxgi; hd[33] = 3; hd[35] = 1; at = 148; }
++    memcpy(out, hd, at);
++    if (at + payload > cap) return 0;
++    for (size_t i = 0; i < payload; i++) out[at + i] = (uint8_t)(i * 31u + 7u);
++    return at + payload;
++}
++
++static size_t chain_bytes(uint32_t w, uint32_t h, uint32_t mips, int bs, int bpp)
++{
++    size_t s = 0;
++    for (uint32_t l = 0; l < mips; l++) {
++        uint32_t lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
++        s += bs ? (size_t)((lw + 3) / 4) * bs * ((lh + 3) / 4) : (size_t)lw * lh * bpp;
++    }
++    return s;
++}
++
++static void test_hash(void)
++{
++    /* published XXH64 vectors, seed 0 */
++    CHECK(hdtex_xxh64("", 0, 0) == 0xEF46DB3751D8E999ull);
++    CHECK(hdtex_xxh64("a", 1, 0) == 0xD24EC4F1A98C6E5Bull);
++    CHECK(hdtex_xxh64("abc", 3, 0) == 0x44BC2CF5AD770999ull);
++    const char* s = "Nobody inspects the spammish repetition";
++    CHECK(hdtex_xxh64(s, strlen(s), 0) == 0xFBCEA83C8A378BF1ull);
++    /* a texture-sized buffer: one changed byte changes the key, the same bytes at another address do not */
++    static uint8_t a[65536 + 64]; for (size_t i = 0; i < sizeof a; i++) a[i] = (uint8_t)(i * 2654435761u >> 13);
++    const uint64_t k0 = hdtex_xxh64(a, 65536, 0);
++    static uint8_t b2[65536 + 7]; memcpy(b2 + 7, a, 65536);
++    CHECK(hdtex_xxh64(b2 + 7, 65536, 0) == k0);
++    a[40000] ^= 1; CHECK(hdtex_xxh64(a, 65536, 0) != k0); a[40000] ^= 1;
++}
++
++static void test_names(void)
++{
++    char nm[64];
++    hdtex_name(nm, sizeof nm, 0x0123456789abcdefull, 256, 128, 0xA8);   /* LN 0x20 masked off, UN kept out too */
++    CHECK(strcmp(nm, "0123456789abcdef_256x128_88") == 0);
++    char fn[80]; snprintf(fn, sizeof fn, "%s.dds", nm);
++    uint64_t hs = 0; uint32_t w = 0, h = 0, f = 0;
++    CHECK(hdtex_parse_name(fn, &hs, &w, &h, &f) && hs == 0x0123456789abcdefull && w == 256 && h == 128 && f == 0x88);
++    CHECK(hdtex_parse_name("0123456789ABCDEF_4x4_85.DDS", &hs, &w, &h, &f) && w == 4 && f == 0x85);
++    CHECK(!hdtex_parse_name("0123456789abcdef_256x128_88.png", &hs, &w, &h, &f));
++    CHECK(!hdtex_parse_name("0123456789abcde_256x128_88.dds", &hs, &w, &h, &f));   /* 15 hex */
++    CHECK(!hdtex_parse_name("0123456789abcdef_0x128_88.dds", &hs, &w, &h, &f));
++    CHECK(!hdtex_parse_name("0123456789abcdef_256x128_a8.dds", &hs, &w, &h, &f));  /* LN bit is not part of a key */
++    CHECK(!hdtex_parse_name("0123456789abcdef_256x128_88.dds.bak", &hs, &w, &h, &f));
++    CHECK(!hdtex_parse_name("0123456789abcdef_256x128_88_hd.dds", &hs, &w, &h, &f));
++}
++
++static void test_skip(void)
++{
++    CHECK(hdtex_skip_static(0x88, 256, 256, 0, 5) == HDT_OK);           /* DXT45 */
++    CHECK(hdtex_skip_static(0x86, 512, 78, 0, 3) == HDT_OK);            /* unaligned DXT1 (decoded to RGBA8) still keyed */
++    CHECK(hdtex_skip_static(0x85, 256, 256, 1, 2) == HDT_SKIP_CUBE);
++    CHECK(hdtex_skip_static(0x94, 256, 256, 0, 6) == HDT_SKIP_DATA);    /* X16 */
++    CHECK(hdtex_skip_static(0x9A, 64, 64, 0, 9) == HDT_SKIP_DATA);      /* W16Z16Y16X16 float */
++    CHECK(hdtex_skip_static(0x81 | 0x20, 640, 360, 0, 0) == HDT_SKIP_MOVIE);
++    CHECK(hdtex_skip_static(0x81, 256, 256, 0, 0) == HDT_OK);           /* swizzled B8 mask */
++    CHECK(hdtex_skip_static(0x81 | 0x20, 64, 64, 0, 0) == HDT_OK);      /* small linear B8 */
++    CHECK(hdtex_skip_static(0x85, 8192, 16, 0, 2) == HDT_SKIP_SIZE);
++    uint8_t z[64] = {0}; CHECK(hdtex_is_blank(z, sizeof z, 4));
++    uint8_t blk[64]; for (int i = 0; i < 64; i++) blk[i] = (uint8_t)(i % 16 * 9);
++    CHECK(hdtex_is_blank(blk, sizeof blk, 16));                         /* one BC3 block four times */
++    blk[63] ^= 1; CHECK(!hdtex_is_blank(blk, sizeof blk, 16));
++    CHECK(!hdtex_is_blank(blk, sizeof blk, 4));
++}
++
++static void test_dynamic(void)
++{
++    hdt_loc* tab = (hdt_loc*)calloc(HDT_LOCS, sizeof(hdt_loc));
++    int dyn = 0, i0, i1;
++    /* a movie plane: a new image every frame -> dynamic from the 4th change on */
++    i0 = hdtex_loc_note(tab, 0x100000, 640, 360, 0xA1, 1, 10, &dyn); CHECK(i0 >= 0 && !dyn);
++    for (uint64_t k = 2; k <= 4; k++) { hdtex_loc_note(tab, 0x100000, 640, 360, 0xA1, k, 10 + (uint32_t)k, &dyn); CHECK(!dyn); }
++    hdtex_loc_note(tab, 0x100000, 640, 360, 0xA1, 5, 15, &dyn); CHECK(dyn);
++    /* stage art streamed to one address on each load (minutes apart) never is */
++    i1 = hdtex_loc_note(tab, 0x200000, 512, 512, 0x86, 100, 0, &dyn); CHECK(i1 >= 0 && i1 != i0);
++    for (uint32_t k = 1; k < 10; k++) { hdtex_loc_note(tab, 0x200000, 512, 512, 0x86, 100 + k, k * 2000, &dyn); CHECK(!dyn); }
++    /* the same image again does not count */
++    for (uint32_t k = 0; k < 10; k++) { hdtex_loc_note(tab, 0x200000, 512, 512, 0x86, 109, 20000 + k, &dyn); CHECK(!dyn); }
++    /* the movie location, static art later (well after HDT_DYN_HOLD): no longer dynamic */
++    hdtex_loc_note(tab, 0x100000, 640, 360, 0xA1, 77, 15 + HDT_DYN_HOLD + 50, &dyn); CHECK(!dyn);
++    /* a dynamic location that then shows the same image (re-uploaded after eviction) clears after the hold too */
++    for (uint64_t k = 0; k < 5; k++) hdtex_loc_note(tab, 0x300000, 128, 128, 0x85, 500 + k, 5000 + (uint32_t)k, &dyn);
++    CHECK(dyn);
++    hdtex_loc_note(tab, 0x300000, 128, 128, 0x85, 504, 5004 + HDT_DYN_HOLD / 2, &dyn); CHECK(dyn);
++    hdtex_loc_note(tab, 0x300000, 128, 128, 0x85, 504, 5004 + HDT_DYN_HOLD + 1, &dyn); CHECK(!dyn);
++    free(tab);
++}
++
++static void test_rep_states(void)
++{
++    /* guest upload: loading -> 1, else 0 (a "ready" result the caller did not use is not a replacement) */
++    CHECK(hdtex_rep_next(0, HDT_EV_GUEST, 1) == 1);
++    CHECK(hdtex_rep_next(0, HDT_EV_GUEST, 0) == 0);
++    CHECK(hdtex_rep_next(1, HDT_EV_GUEST, 2) == 0);
++    CHECK(hdtex_rep_next(2, HDT_EV_GUEST, 0) == 0);    /* a guest image over a former replacement slot */
++    /* replacement created; a later re-creation (content changed, failed upload, LRU reuse) drops it before anything else */
++    CHECK(hdtex_rep_next(1, HDT_EV_REPLACED, 0) == 2);
++    CHECK(hdtex_rep_next(2, HDT_EV_RELEASE, 0) == 0);
++    CHECK(hdtex_rep_next(1, HDT_EV_RELEASE, 0) == 0);
++    /* sequence: replaced, then the guest bytes change and the re-upload fails right after the release */
++    int r = hdtex_rep_next(0, HDT_EV_GUEST, 1); r = hdtex_rep_next(r, HDT_EV_REPLACED, 0);
++    r = hdtex_rep_next(r, HDT_EV_RELEASE, 0);          /* (early return here: the slot is a plain guest slot) */
++    CHECK(r == 0);
++    /* cached bind of a loading slot: still loading -> 1, none/failed -> 0 */
++    CHECK(hdtex_rep_next(1, HDT_EV_POLL, 1) == 1);
++    CHECK(hdtex_rep_next(1, HDT_EV_POLL, 0) == 0);
++    CHECK(hdtex_rep_next(0, HDT_EV_POLL, 1) == 0);
++}
++
++static void test_dds(void)
++{
++    static uint8_t buf[8 << 20]; const char* why = NULL; hdtex_img im;
++    /* DX10 RGBA8 1024x1024, full chain (11 levels) */
++    size_t n = make_dds(buf, sizeof buf, 1024, 1024, 11, HDT_FOURCC('D', 'X', '1', '0'), 28, 4, 0, 0, 0, 0, 0, 0,
++                        chain_bytes(1024, 1024, 11, 0, 4));
++    CHECK(hdtex_dds_parse(buf, n, &im, &why) && im.kind == HDT_K_RGBA8 && im.w == 1024 && im.levels == 11);
++    CHECK(im.lrow[0] == 4096 && im.lrows[0] == 1024 && im.lofs[1] == 4096u * 1024u && im.lrow[10] == 4 && im.lrows[10] == 1);
++    CHECK(im.data == buf + 148);
++    CHECK(!hdtex_dds_parse(buf, n - 1, &im, &why));                           /* truncated */
++    /* legacy DXT5 256x128 with 9 levels (blocks never below 1x1) */
++    n = make_dds(buf, sizeof buf, 256, 128, 9, HDT_FOURCC('D', 'X', 'T', '5'), 0, 4, 0, 0, 0, 0, 0, 0, chain_bytes(256, 128, 9, 16, 0));
++    CHECK(hdtex_dds_parse(buf, n, &im, &why) && im.kind == HDT_K_BC3 && im.levels == 9 && im.data == buf + 128);
++    CHECK(im.lrow[0] == 64 * 16 && im.lrows[0] == 32 && im.lrow[8] == 16 && im.lrows[8] == 1);
++    /* BC7 and BC1 via DX10 */
++    n = make_dds(buf, sizeof buf, 2048, 2048, 1, HDT_FOURCC('D', 'X', '1', '0'), 98, 4, 0, 0, 0, 0, 0, 0, chain_bytes(2048, 2048, 1, 16, 0));
++    CHECK(hdtex_dds_parse(buf, n, &im, &why) && im.kind == HDT_K_BC7 && im.levels == 1 && im.lrow[0] == 512 * 16);
++    n = make_dds(buf, sizeof buf, 64, 64, 1, HDT_FOURCC('D', 'X', '1', '0'), 71, 4, 0, 0, 0, 0, 0, 0, chain_bytes(64, 64, 1, 8, 0));
++    CHECK(hdtex_dds_parse(buf, n, &im, &why) && im.kind == HDT_K_BC1);
++    /* legacy BGRA masks, L8, A8L8 */
++    n = make_dds(buf, sizeof buf, 16, 8, 1, 0, 0, 0x41, 32, 0xFF0000, 0xFF00, 0xFF, 0xFF000000u, 0, 16 * 8 * 4);
++    CHECK(hdtex_dds_parse(buf, n, &im, &why) && im.kind == HDT_K_BGRA8);
++    n = make_dds(buf, sizeof buf, 16, 8, 1, 0, 0, 0x41, 32, 0xFF0000, 0xFF00, 0xFF, 0, 0, 16 * 8 * 4);
++    CHECK(!hdtex_dds_parse(buf, n, &im, &why));                               /* X8R8G8B8: no alpha */
++    n = make_dds(buf, sizeof buf, 16, 8, 1, 0, 0, 0x20000, 8, 0xFF, 0, 0, 0, 0, 16 * 8);
++    CHECK(hdtex_dds_parse(buf, n, &im, &why) && im.kind == HDT_K_R8);
++    n = make_dds(buf, sizeof buf, 16, 8, 1, 0, 0, 0x20001, 16, 0xFF, 0, 0, 0xFF00, 0, 16 * 8 * 2);
++    CHECK(hdtex_dds_parse(buf, n, &im, &why) && im.kind == HDT_K_RG8);
++    /* rejects */
++    n = make_dds(buf, sizeof buf, 64, 64, 1, HDT_FOURCC('D', 'X', 'T', '1'), 0, 4, 0, 0, 0, 0, 0, 0x200 | 0xFC00, 6 * 2048);
++    CHECK(!hdtex_dds_parse(buf, n, &im, &why) && !strcmp(why, "cube map"));
++    n = make_dds(buf, sizeof buf, 62, 64, 1, HDT_FOURCC('D', 'X', 'T', '1'), 0, 4, 0, 0, 0, 0, 0, 0, 16 * 16 * 8);
++    CHECK(!hdtex_dds_parse(buf, n, &im, &why));                               /* BC, width not a multiple of 4 */
++    n = make_dds(buf, sizeof buf, 64, 64, 8, HDT_FOURCC('D', 'X', '1', '0'), 28, 4, 0, 0, 0, 0, 0, 0, chain_bytes(64, 64, 7, 0, 4) + 4);
++    CHECK(!hdtex_dds_parse(buf, n, &im, &why));                               /* 8 levels for 64x64 */
++    n = make_dds(buf, sizeof buf, 64, 64, 1, HDT_FOURCC('D', 'X', '1', '0'), 2, 4, 0, 0, 0, 0, 0, 0, 64 * 64 * 16);
++    CHECK(!hdtex_dds_parse(buf, n, &im, &why));                               /* RGBA32F */
++    n = make_dds(buf, sizeof buf, 64, 64, 1, HDT_FOURCC('B', 'C', '6', 'H'), 0, 4, 0, 0, 0, 0, 0, 0, 64 * 64);
++    CHECK(!hdtex_dds_parse(buf, n, &im, &why));
++    CHECK(!hdtex_dds_parse((const uint8_t*)"DDS xxxx", 8, &im, &why));
++    /* the dump writer's header reads back */
++    uint8_t hdr[148];
++    const size_t hn = hdtex_dds_header(hdr, 512, 78, 77, 128 * 16, 1);
++    memcpy(buf, hdr, hn); memset(buf + hn, 0x5A, 128 * 16 * 20);
++    CHECK(hn == 148 && hdtex_dds_parse(buf, hn + 128 * 16 * 20, &im, &why) == 0);   /* 78 is not a multiple of 4: BC refused */
++    const size_t hn2 = hdtex_dds_header(hdr, 512, 80, 77, 128 * 16, 1);
++    memcpy(buf, hdr, hn2);
++    CHECK(hdtex_dds_parse(buf, hn2 + 128 * 16 * 20, &im, &why) && im.kind == HDT_K_BC3 && im.w == 512 && im.h == 80);
++    const size_t hn3 = hdtex_dds_header(hdr, 300, 7, 28, 1200, 0);
++    memcpy(buf, hdr, hn3);
++    CHECK(hdtex_dds_parse(buf, hn3 + 1200 * 7, &im, &why) && im.kind == HDT_K_RGBA8 && im.w == 300 && im.lrow[0] == 1200);
++}
++
++#ifdef _WIN32
++static void test_threads(const char* tmp)
++{
++    char dir[600], ddir[600], pn[700];
++    snprintf(dir, sizeof dir, "%s\\hd", tmp); snprintf(ddir, sizeof ddir, "%s\\dump", tmp);
++    CreateDirectoryA(tmp, NULL); CreateDirectoryA(dir, NULL);
++    /* one replacement: RGBA8 64x64 with 7 levels, plus a broken one and a file whose name is not a key */
++    static uint8_t buf[1 << 16];
++    size_t n = make_dds(buf, sizeof buf, 64, 64, 7, HDT_FOURCC('D', 'X', '1', '0'), 28, 4, 0, 0, 0, 0, 0, 0, chain_bytes(64, 64, 7, 0, 4));
++    char nm[64]; hdtex_name(nm, sizeof nm, 0x1111222233334444ull, 16, 16, 0x86);
++    snprintf(pn, sizeof pn, "%s\\%s.dds", dir, nm); FILE* f = fopen(pn, "wb"); fwrite(buf, 1, n, f); fclose(f);
++    hdtex_name(nm, sizeof nm, 0x5555666677778888ull, 16, 16, 0x86);
++    snprintf(pn, sizeof pn, "%s\\%s.dds", dir, nm); f = fopen(pn, "wb"); fwrite(buf, 1, 100, f); fclose(f);
++    snprintf(pn, sizeof pn, "%s\\notes.dds", dir); f = fopen(pn, "wb"); fwrite(buf, 1, 10, f); fclose(f);
++    char ev[700]; snprintf(ev, sizeof ev, "TEX_HD_DIR=%s", dir); _putenv(ev);
++    snprintf(ev, sizeof ev, "TEX_DUMP_DIR=%s", ddir); _putenv(ev);
++    _putenv("TEX_DUMP=1"); _putenv("TEX_DUMP_TAG=host,test");
++    CHECK(hdtex_any_on() && hdtex_dump_on() && hdtex_dir());
++    const hdtex_img* im = NULL; int st = 1;
++    for (int i = 0; i < 300 && st == 1; i++) { st = hdtex_find(0x1111222233334444ull, 16, 16, 0x86 | 0x20, &im); if (st == 1) Sleep(10); }
++    CHECK(st == 2 && im && im->kind == HDT_K_RGBA8 && im->w == 64 && im->levels == 7);
++    CHECK(s_hdt_nents == 2);
++    st = 1;
++    for (int i = 0; i < 300 && st == 1; i++) { st = hdtex_find(0x5555666677778888ull, 16, 16, 0x86, &im); if (st == 1) Sleep(10); }
++    CHECK(st == 0);                                                           /* broken file: original, asked once */
++    CHECK(hdtex_find(0x9999ull, 16, 16, 0x86, &im) == 0);                     /* not listed */
++    /* dump: a key once, then never again */
++    s_hdt_ctx.unit = 2; s_hdt_ctx.fp = 0x1234; s_hdt_ctx.addr = 0x700000u; s_hdt_ctx.ctrl1 = 0xAAE4;
++    const int row = hdtex_dump_note(0xABCDull, 8, 4, 0x85, 28, 1, -1, 5);
++    CHECK(row >= 0);
++    CHECK(hdtex_dump_note(0xABCDull, 8, 4, 0x85, 28, 1, -1, 6) == -1);
++    uint8_t* d = hdtex_dump_alloc(8 * 4 * 4); for (int i = 0; i < 128; i++) d[i] = (uint8_t)i;
++    hdtex_dump_submit(row, d, 32, 4, 0);
++    hdtex_name(nm, sizeof nm, 0xABCDull, 8, 4, 0x85);
++    snprintf(pn, sizeof pn, "%s\\%s.dds", ddir, nm);
++    hdtex_img di; const char* why = NULL; int ok = 0;
++    for (int i = 0; i < 100 && !ok; i++) { Sleep(100); if (hdtex_load_file(pn, &di, &why)) ok = 1; }
++    CHECK(ok && di.kind == HDT_K_RGBA8 && di.w == 8 && di.h == 4 && di.data[127] == 127);
++    if (ok) free(di.owner);
++    snprintf(pn, sizeof pn, "%s\\dump.csv", ddir);
++    char line[512] = ""; ok = 0;
++    for (int i = 0; i < 100 && !ok; i++) {
++        Sleep(100);
++        f = fopen(pn, "r");
++        if (f) { char hdl[512]; if (fgets(hdl, sizeof hdl, f) && fgets(line, sizeof line, f) && strstr(line, "written")) ok = 1; fclose(f); }
++    }
++    line[strcspn(line, "\r\n")] = 0;
++    CHECK(ok && strcmp(line, "000000000000abcd_8x4_85,8,4,85,28,1,0,1,5,2,host test,2,00001234,00700000,7,0000aae4,written,"
++                             "000000000000abcd_8x4_85") == 0);
++    if (!ok) fprintf(stderr, "csv line: %s\n", line);
++    /* an overlay-hit key is noted, not written; a replacement the backend could not create is not offered again */
++    const int r2 = hdtex_dump_note(0xEEEEull, 8, 4, 0x85, 28, 1, -1, 7);
++    CHECK(r2 >= 0); hdtex_dump_drop(r2, 1); CHECK(s_hdt_rows[r2].state == 3 && !strcmp(s_hdt_rows[r2].tag, "port-overlay"));
++    hdtex_mark_failed(0x1111222233334444ull, 16, 16, 0x86);
++    CHECK(hdtex_find(0x1111222233334444ull, 16, 16, 0x86, &im) == 0);
++}
++#endif
++
++int main(int argc, char** argv)
++{
++    test_hash(); test_names(); test_skip(); test_dynamic(); test_rep_states(); test_dds();
++#ifdef _WIN32
++    char tmp[600];
++    if (argc > 1) snprintf(tmp, sizeof tmp, "%s", argv[1]);
++    else { char t[400]; GetTempPathA(sizeof t, t); snprintf(tmp, sizeof tmp, "%stexpack_test_%lu", t, GetCurrentProcessId()); }
++    test_threads(tmp);
++#else
++    (void)argc; (void)argv;
++#endif
++    printf("test_texpack: %d/%d checks passed\n", g_n - g_fail, g_n);
++    return g_fail ? 1 : 0;
++}
