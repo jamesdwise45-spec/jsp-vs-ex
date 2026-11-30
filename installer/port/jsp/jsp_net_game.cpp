@@ -111,6 +111,7 @@ static bool clock_diag() { static const bool v = [] { const char* e = std::geten
 #include "jsp_net_native_fight.h"   // ENHANCEMENT (native fight takeover): arm / disarm around the rollback session
 #include "jsp_net_ranked.h"         // ENHANCEMENT (test14, Ranked Match): room kind, ranked rules, score upload hold
 #include "jsp_net_pick_flow.h"      // ENHANCEMENT (post-game / pick, JSP_ROLLBACK_PICK=1): the prompt, the pick round, the pair for the builder (pure, host-tested)
+#include "jsp_menu_auto.h"          // ENHANCEMENT (test15 tester request): JSP_MENU_AUTO, the after-match auto presses (default off; pure, host-tested)
 #include "jsp_net_pick_drive.h"     // ENHANCEMENT (post-game / pick): the pad gate, the notice-box Cross, the joiner's Ready Cross (pure, host-tested)
 #include "jsp_net_pick_own.h"       // FIX (pick7): the planned seats, the predicted fighter map, the match-end rule (pure, host-tested)
 #include "jsp_net_menu4.h"          // ENHANCEMENT (test13, JSP_ROLLBACK_PICK_MULTI=1): the menu's players, slots and send peers for 3-4 players; the leave rule (pure, host-tested)
@@ -3699,7 +3700,7 @@ enum class PkDrive { Off, Prompt, ToRoom, Room, Start, Manual };
 struct PkUi {
     PkDrive drive = PkDrive::Off;
     int sel = 0, prow = 0, page = 0;   // prompt row; picker row; native-page step (JSP_PICK_NATIVE_PAGE)
-    bool leave_ask = false, joined = false, start_failed = false;
+    bool leave_ask = false, joined = false, start_failed = false, start_told = false;   // start_told: JSP_MENU_AUTO off, the host was told to start
     bool room_seen = false;                    // the room page was reached in this round's drive (for the notice-box Cross when it goes by hand)
     uint64_t since = 0, press_t = 0, room_since = 0, page_t = 0, page_back = 0, start_t = 0;
     jspd::BoxCross box;                        // FIX (mapping run U4): the room page reached, then hidden (a notice box over it): since when, Crosses sent, loading seen
@@ -3754,8 +3755,14 @@ void pick_frame()
     const uint32_t edges = g_pk_edges.exchange(0);
     const unsigned long long rs = jsp_native_room_seen_ms();
     const bool fight_now = g_hud_idle < 5, room_now = rs && now - rs < 500 && g_hud_idle >= kHudIdleFrames;
-    static const int skip = pk_setting("JSP_PICK_SKIP", 1), host_start = pk_setting("JSP_PICK_HOST_START", 1), join_ready = pk_setting("JSP_PICK_JOIN_READY", 2),
-                     native_page_set = pk_setting("JSP_PICK_NATIVE_PAGE", 0);
+    // ENHANCEMENT (test15 tester request, owner: default off): JSP_MENU_AUTO=1 lets the port press through the screens, the host's start, the joiner's
+    // Ready and the notice boxes for the players (test15's behaviour); off (the default), the players press themselves (jsp_menu_auto.h)
+    static const bool menu_auto = [] { char b[8] = {}; return jsp_setting_get(jma::kKey, b, sizeof b) && jma::on(b); }();
+    static const jma::Presses mp = jma::presses(menu_auto, pk_setting("JSP_PICK_SKIP", 1), pk_setting("JSP_PICK_HOST_START", 1), pk_setting("JSP_PICK_JOIN_READY", 2));
+    static const int skip = mp.skip, host_start = mp.host_start, join_ready = mp.join_ready, native_page_set = pk_setting("JSP_PICK_NATIVE_PAGE", 0);
+    static const bool box_cross = mp.box;
+    { static bool said = false; if (!said) { said = true; std::fprintf(stderr, "[net] postgame: automatic menu presses %s (%s=%s)\n", menu_auto ? "on" : "off: the players press through the screens and the room",
+                                                                       jma::kKey, menu_auto ? "1" : "0, the default"); } }
     static const bool native_sel = [] { char b[8] = {}; return jsp_setting_get(jsps::kKey, b, sizeof b) && jsps::key_on(b); }();
     static const int native_page = native_sel ? 0 : native_page_set;   // JSP_PICK_NATIVE_SELECT=1 replaces the host-only page
     bool page_give_up = false;
@@ -3775,7 +3782,7 @@ void pick_frame()
             const bool pg_open = f.postgame().on() && f.postgame().outcome() == jspg::PENDING;
             if (pg_open && u.drive != PkDrive::Prompt) { pk_drive(PkDrive::Prompt); u.sel = 0; u.leave_ask = false; }
             if (act == jspf::Act::Rematch || act == jspf::Act::CharSelect) {
-                pk_drive(PkDrive::ToRoom); u.room_since = 0; u.room_seen = false; u.page = 0; u.joined = false; u.start_failed = false; u.prow = 0;
+                pk_drive(PkDrive::ToRoom); u.room_since = 0; u.room_seen = false; u.page = 0; u.joined = false; u.start_failed = false; u.start_told = false; u.prow = 0;
                 pk_lists(u);
                 const jspk::Pick m = f.round().mine();
                 u.fi = pk_index(u.fighters, m.fighter); u.si = pk_index(u.supports, m.support); u.team = jspk::choice_of(m);   // the room's teams: Flow resets it every round
@@ -3972,12 +3979,16 @@ void pick_frame()
         pk_drive(PkDrive::Off); g_pk_capture = 0; capture = false;
     }
     if (!open && u.drive != PkDrive::Off) pk_drive(PkDrive::Off);
-    if (act == jspf::Act::Rematch || act == jspf::Act::CharSelect) { u.notice = outcome_text; u.notice_until = now + 3000; }
+    if (act == jspf::Act::Rematch || act == jspf::Act::CharSelect) {
+        u.notice = skip ? outcome_text : outcome_text + ": press Cross to go back to the room"; u.notice_until = now + (skip ? 3000 : 8000);   // JSP_MENU_AUTO off: by hand
+    }
     // presses
     if (u.drive == PkDrive::ToRoom && skip && !room_now && now - u.press_t >= 700) { pk_press(kBtnCross, now, 120); u.press_t = now; }
     if (u.drive == PkDrive::ToRoom && now - u.since > 45000) {   // TODO-MAPPING (U4): no room page seen: the player goes on by hand
         pk_drive(PkDrive::Manual); u.notice = "Press Cross to go back to the room"; u.notice_until = now + 15000;
     }
+    // JSP_MENU_AUTO off: the host's start is by hand; once every PC is in the room with the picks agreed, the host is told (the start block lets it through)
+    if (!host_start && u.drive == PkDrive::Room && host && start_ok && !u.start_failed && !u.start_told) { u.start_told = true; u.notice = "Everyone is ready: press Cross to start the fight"; u.notice_until = now + 10000; }
     if (u.drive == PkDrive::Room && host && start_ok && host_start && !u.start_failed) { pk_drive(PkDrive::Start); u.start_t = now; }
     if (jspd::join_ready(join_ready, u.drive == PkDrive::Room && !u.ps.active(), host, picking, room_now, &u.joined, now, u.press_t)) { pk_press(kBtnCross, now, 150); u.press_t = now; }   // TODO-MAPPING (U7)
     if (u.drive == PkDrive::Start) {
@@ -3991,7 +4002,7 @@ void pick_frame()
     // the player's own Square in the last 30 s (their Battle settings page), not while the picker holds the pad, not on the host's native-page steps.
     // The fight's own loading (the host's "Go to battle" worked) also hides the room page: once the online loading scene ran after the room was reached,
     // no more Crosses this round (BoxCross::loading; a Cross there could skip a screen on one PC only).
-    {   // jspd::BoxCross (host-tested)
+    if (box_cross) {   // jspd::BoxCross (host-tested); JSP_MENU_AUTO off: the player closes the box
         jspd::BoxIn bi;
         bi.reached = jspd::box_reached(u.drive == PkDrive::Room || u.drive == PkDrive::Start, u.drive == PkDrive::Manual, u.room_seen);   // FIX (review N1)
         bi.room_now = room_now; bi.fight_now = fight_now; bi.capture = capture; bi.blocked = block && open; bi.room_since = u.room_since; bi.loading_seen = jsp_native_loading_seen_ms();

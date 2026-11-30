@@ -196,6 +196,8 @@ __pycache__/
 !/installer/tools/safemode_test.sh
 !/installer/tools/net_badge_test.cpp
 !/installer/tools/net_badge_test.sh
+!/installer/tools/menu_auto_test.cpp
+!/installer/tools/menu_auto_test.sh
 !/installer/tools/net_delay_rule_test.cpp
 !/installer/tools/net_delay_rule_test.sh
 !/installer/tools/net_perf_test.cpp

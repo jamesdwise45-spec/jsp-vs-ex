@@ -56,6 +56,7 @@ posix   | installer/tools/version_line_test.sh
 posix   | installer/tools/safemode_test.sh
 posix   | installer/tools/train_skin_test.sh
 posix   | installer/tools/net_badge_test.sh
+posix   | installer/tools/menu_auto_test.sh
 posix   | installer/tools/net_delay_rule_test.sh
 posix   | installer/tools/net_perf_test.sh
 posix   | installer/tools/hitch_test.sh
@@ -153,6 +154,7 @@ exclude | installer/tools/safemode_test.cpp | compiled and run by safemode_test.
 exclude | installer/tools/train_skin_test.cpp | compiled and run by train_skin_test.sh
 exclude | installer/tools/thread_hold_test.cpp | compiled and run by thread_hold_test.sh
 exclude | installer/tools/net_badge_test.cpp | compiled and run by net_badge_test.sh
+exclude | installer/tools/menu_auto_test.cpp | compiled and run by menu_auto_test.sh
 exclude | installer/tools/net_delay_rule_test.cpp | compiled and run by net_delay_rule_test.sh
 exclude | installer/tools/net_perf_test.cpp | compiled and run by net_perf_test.sh
 exclude | installer/tools/hitch_test.cpp | compiled and run by hitch_test.sh
