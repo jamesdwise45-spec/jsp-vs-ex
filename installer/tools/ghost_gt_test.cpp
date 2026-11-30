@@ -400,9 +400,9 @@ int main(int argc, char** argv)
         }
         CHECK(rows_for(false)[0] == G_START && rows_cc(false, false, false, false, 0)[0] == G_START);
         // advice words never print a win / loss count or record (the play numbers stay)
-        CHECK(no_record("In your 6 wins you guarded 31 %.") == "In the matches you won you guarded 31 %.");
-        CHECK(no_record("your 5 losses: 12 % (41 of 340)") == "the matches you lost: 12 % (41 of 340)");
-        CHECK(no_record("your 6 best matches") == "your 6 best matches" && no_record("your 1 win") == "the match you won" && no_record("your 3 winsome") == "your 3 winsome");
+        CHECK(no_record("In your 6 wins you guarded 31 %.") == "In your stronger matches you guarded 31 %.");
+        CHECK(no_record("your 5 losses: 12 % (41 of 340)") == "your tougher matches: 12 % (41 of 340)");
+        CHECK(no_record("your 6 best matches") == "your 6 best matches" && no_record("your 1 win") == "your stronger match" && no_record("your 3 winsome") == "your 3 winsome");
         Panel p; jga::Advice a{}; a.headline = "Close range: your 4 losses 12 %, your 6 wins 31 %."; a.action_word = "Practice: close guard"; p.advice.push_back(a);
         CHECK(adv_help(p, 0).find("wins") == std::string::npos && adv_help(p, 0).find("losses") == std::string::npos && adv_help(p, 0).find("31 %") != std::string::npos);
         CHECK(adv_label(p, 0) == "Close range" && adv_value(p, 0) == "Practice: close guard" && adv_kind(p, 0) == kAction && adv_kind(p, 1) == kInfo);
