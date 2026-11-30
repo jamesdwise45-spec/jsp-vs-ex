@@ -1893,25 +1893,34 @@ inline void ws5c_paint_card(Canvas& c, const Set& S, const WsCard& k, float coun
         int n = 0;
         for (const std::string& l : k.lines)
             for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.66f, 2)) if (n < 2) ws5c_ink(c, S, L, 292 + 28.0f * n++, w, 0.66f, kWs5cWhite);
-    } else if (k.kind == 1) {
-        // "Coming next": each item led by the Options chevrons, yellow to red down the list
-        int n = 0;
-        for (const std::string& l : k.lines) {
-            if (n >= 7) break;
-            const float b = 140 + 29.0f * n++;
-            if (m && m->level[std::min(n, 8)].ok()) c.image(m->level[std::min(n, 8)], L, b - 19, 22, 20, 1.0f);
-            ws5c_ink(c, S, L + 34, b, ws_fit(S, l, R - L - 34, 0.66f), 0.66f, kWs5cWhite);
-        }
     } else {
         int n = 0;
         for (const std::string& l : k.lines)
             for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.74f, 3)) if (n < 6) ws5c_ink(c, S, L, 150 + 33.0f * n++, w, 0.74f, kWs5cWhite);
     }
-    if (k.kind == 1) ws5c_capsules(c, S, W, 352, { { 0, k.act1.empty() ? std::string("OK") : k.act1, 0 } });
-    else ws5c_capsules(c, S, W, 352, { { 0, k.act1, 0 }, { 4, k.act2, 1 }, { 1, "Close", 2 } });
+    ws5c_capsules(c, S, W, 352, { { 0, k.act1, 0 }, { 4, k.act2, 1 }, { 1, "Close", 2 } });
 }
-inline void ws5c_paint_setup(Canvas& c, const Set& S, const WsSetup& s, float count)
+// The "Coming next" card (WsCard kind 1): the next version's items and an OK button (lane 5e)
+inline void ws5c_paint_next(Canvas& c, const Set& S, const WsCard& k, float count)
 {
+    (void)count;
+    const jpart::MenuA* m = S.menu;
+    const float W = float(c.w), L = 56, R = W - 56;
+    ws5c_heading(c, S, k.title, R - L, 1.0f);
+    c.image(S.art->rule, 34, 100, W - 68, 8, 1.0f);
+    // "Coming next": each item led by the Options chevrons, yellow to red down the list
+    int n = 0;
+    for (const std::string& l : k.lines) {
+        if (n >= 7) break;
+        const float b = 140 + 29.0f * n++;
+        if (m && m->level[std::min(n, 8)].ok()) c.image(m->level[std::min(n, 8)], L, b - 19, 22, 20, 1.0f);
+        ws5c_ink(c, S, L + 34, b, ws_fit(S, l, R - L - 34, 0.66f), 0.66f, kWs5cWhite);
+    }
+    ws5c_capsules(c, S, W, 352, { { 0, k.act1.empty() ? std::string("OK") : k.act1, 0 } });
+}
+inline void ws5c_paint_setup(Canvas& c, const Set& S, const WsView& v, float count)
+{
+    const WsSetup& s = v.setup;
     const jpart::Art& a = *S.art; const jpart::MenuA* m = S.menu;
     const float W = float(c.w), L = 56, R = W - 56, e = ws_ease_out(count);
     std::string head = s.title, step;
@@ -1949,8 +1958,9 @@ inline Pic paint_ws_dialog(const Set& S, const WsView& v, float count)
     if (r.w <= 0 || r.h <= 0) return Pic();
     Canvas c = ws5c_window(S, r.w, r.h);
     count = ws_clamp01(count);
-    if (v.screen == 4) ws5c_paint_card(c, S, v.card, count);
-    else ws5c_paint_setup(c, S, v.setup, count);
+    if (v.screen == 4 && v.card.kind == 1) ws5c_paint_next(c, S, v.card, count);
+    else if (v.screen == 4) ws5c_paint_card(c, S, v.card, count);
+    else ws5c_paint_setup(c, S, v, count);
     return finish(c, r.x, r.y);
 }
 inline std::string WsView::key_card() const
