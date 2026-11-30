@@ -308,8 +308,7 @@ jptskin::Resume g_resume;              /* FIX (g4): a re-show after a long blink
  * the overlay layer in the 1280 x 720 layout space (stretched to the output). A paint is about 20-30 ms on the desk (train_skin_test); a
  * re-blit of the cached pictures is a copy. ---- */
 struct Cached { std::string key; jptskin::Pic pic; };
-Cached g_pl, g_pr, g_pg, g_ph;
-std::vector<jptskin::Pic> g_back; std::string g_back_key;   /* STYLE A: the back pictures */
+/* g_pl, g_pr, g_pg, g_ph and g_back / g_back_key (STYLE A: the back pictures) are the paint worker's caches: in PaintShared below */
 
 jptskin::View make_view(const jptskin::Set& S)
 {
@@ -398,9 +397,21 @@ void first_open_ghost()
  * on a worker thread. draw() builds the view (game hooks: pad thread), hands it over and blits the newest finished pictures; the pad
  * read never waits for a paint. The worker keeps the per-picture caches (g_pl ... above). */
 struct Ready { std::vector<jptskin::Pic> back; jptskin::Pic l, r, h, g; bool a = false; };
-std::mutex g_pmu; std::condition_variable g_pcv;
-std::shared_ptr<const jptskin::View> g_pending;              /* the newest view to paint (older ones are skipped) */
-std::shared_ptr<const Ready> g_ready;                        /* the newest painted pictures */
+/* FIX (review S1): everything the detached worker touches lives in one object that is never destroyed (as jsp_online_menu.cpp's
+ * Shared): the port leaves through exit(), and the statics are torn down while a paint may still be running. */
+struct PaintShared {
+    Cached pl, pr, pg, ph;
+    std::vector<jptskin::Pic> back; std::string back_key;
+    std::mutex mu; std::condition_variable cv;
+    std::shared_ptr<const jptskin::View> pending;            /* the newest view to paint (older ones are skipped) */
+    std::shared_ptr<const Ready> ready;                      /* the newest painted pictures */
+};
+PaintShared& g_ps = *new PaintShared;   // never freed (see above)
+Cached &g_pl = g_ps.pl, &g_pr = g_ps.pr, &g_pg = g_ps.pg, &g_ph = g_ps.ph;
+std::vector<jptskin::Pic>& g_back = g_ps.back; std::string& g_back_key = g_ps.back_key;
+std::mutex& g_pmu = g_ps.mu; std::condition_variable& g_pcv = g_ps.cv;
+std::shared_ptr<const jptskin::View>& g_pending = g_ps.pending;
+std::shared_ptr<const Ready>& g_ready = g_ps.ready;
 unsigned long long g_ready_gen = 0, g_blit_gen = 0, g_clear_gen = 0;
 bool g_worker = false;
 void paint_worker()
