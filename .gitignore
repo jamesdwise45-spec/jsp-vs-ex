@@ -215,6 +215,8 @@ __pycache__/
 !/installer/tools/ghost_tune_test.sh
 !/installer/tools/ghost_profile_test.cpp
 !/installer/tools/ghost_profile_test.sh
+!/installer/tools/ghost_drill_test.cpp
+!/installer/tools/ghost_drill_test.sh
 !/installer/tools/ghost_advice_test.cpp
 !/installer/tools/ghost_advice_test.sh
 !/installer/tools/ghost_stats_vectors.csv
