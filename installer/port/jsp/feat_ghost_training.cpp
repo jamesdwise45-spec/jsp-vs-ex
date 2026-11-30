@@ -1219,6 +1219,9 @@ std::string snap_text(const jgt::FighterSnap& s)
     return t.empty() ? std::string("no fighters found") : t;
 }
 jgt::FighterSnap g_snap_yes;          // the fighters at the seen Yes
+jgt::FighterSnap g_snap_run;          // the fighters on the last running tick (the pause holds them so: the Yes falls back on it when the
+                                      // fighters cannot be found under the pause)
+void snap_at_yes() { fighters_snap(&g_snap_yes); if (g_snap_yes.n <= 0) g_snap_yes = g_snap_run; }
 bool g_commit_seen = false;           // the last commit came from a seen Yes
 int g_snap_check = 0;                 // 1: compare with the first running tick after the pause; 2: log again 1 s later
 unsigned long long g_snap_log_at = 0;
@@ -1320,6 +1323,7 @@ extern "C" void jsp_gt_tick(void)
     else if (!gone_at) { gone_at = now; if (!g_commit_at) g_rwatch.begin(now); }   // the reload watch starts when the pause goes
     g_rwatch.see(now, fight, paused);
     if (g_yes_seen && !pend) g_yes_seen = false;
+    { static unsigned k = 0; if (fight && !paused && (k++ & 3) == 0) fighters_snap(&g_snap_run); }   // SGM: the fighters as they run
     if (pend && (g_yes_seen || (gone_at && now - gone_at >= kYesMs))) {   // the Restart happens (the seen Yes, or the old guess)
         const bool seen = g_yes_seen; g_yes_seen = false;
         commit_now(now, seen, seen ? "Cross on Yes, seen" : "guessed: the pause stayed away 400 ms");
@@ -1737,7 +1741,7 @@ extern "C" void jsp_ghost_menu_opened(int game_row)
     waiting = waiting || g_cc_req;
 #endif
     if (game_row == 0 && waiting) {
-        fighters_snap(&g_snap_yes);
+        snap_at_yes();
         commit_now(GetTickCount64(), true, "the pause list back on row 0");
         g_snap_check = g_commit_at ? 1 : 0;
         return;
@@ -1779,7 +1783,7 @@ extern "C" void jsp_gt_pad(uint32_t port, uint16_t* b)
     // SGM: Cross on the box's Yes (in the word the game gets now): the request commits here, before the game runs its Restart, with the
     // fighters taken as they stand (the proof of the Restart is their reset)
     if (g_yes_edge.poll(box && depth == 1, row, *b)) {
-        fighters_snap(&g_snap_yes);
+        snap_at_yes();
         std::printf("[ghostgt] the game's box: Cross on Yes (row %d): committed now; fighters %s\n", row, snap_text(g_snap_yes).c_str()); std::fflush(stdout);
         commit_now(GetTickCount64(), true, "Cross on Yes, seen");
         g_snap_check = g_commit_at ? 1 : 0;
