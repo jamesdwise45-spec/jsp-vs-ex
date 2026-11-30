@@ -261,6 +261,7 @@ struct View {
     std::string help;                                           // the help line of the selected row (focus 1)
     int comic = 0;                                              // STYLE A: the comic strips' colour (0 red: Training, 5 purple: Ghost)
     std::string gold;                                           // STYLE A: the screen title in the gold face ("" = the game's "Pause Menu" plate)
+    std::string tags;                                           // STYLE A: the ghost's style tags (GT1), right of the panel header
     std::string key_back() const { return std::to_string(comic) + "|" + gold; }
     std::vector<jpskin::Guide> guide;
     std::string key_left() const
@@ -271,7 +272,7 @@ struct View {
     }
     std::string key_right() const
     {
-        std::string k = rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
+        std::string k = tags + "|" + rtitle + '\x1f' + std::to_string(focus) + '\x1f' + std::to_string(sel) + '\x1f' + std::to_string(scroll) + '\x1f' + about + '\x1f' + help;
         for (const Row& r : rows) k += '\x1e' + r.label + '\x1d' + r.value + '\x1d' + std::to_string(r.kind) + ',' + std::to_string(r.stars) + (r.locked ? "L" : "") + (r.dim_value ? "D" : "") + (r.noarrows ? "N" : "");
         return k;
     }
@@ -564,7 +565,9 @@ inline Pic paint_panel_a(const Set& S, const View& v)
     Canvas c; c.make(kAPW, kAPH);
     panel(c, a, 0, 0, W, H, 48, dim ? 0.7f : 1.0f);
     if (m.deco.ok()) c.image(m.deco, W - 70, 4, 64, 64, 0.8f);
-    face_say(c, S, &S.faces->off, 30, 48, v.rtitle, kAHeadCap, W - 120, dim ? 0.75f : 1.0f, false);
+    const float tw_ = v.tags.empty() ? 0.0f : std::min(260.0f, P.tw(v.tags, 0.62f));
+    face_say(c, S, &S.faces->off, 30, 48, v.rtitle, kAHeadCap, W - 120 - (tw_ > 0 ? tw_ + 20 : 0), dim ? 0.75f : 1.0f, false);
+    if (tw_ > 0) say(c, a, W - 84 - tw_, 46, P.fit(v.tags, 260.0f, 0.62f), 0.62f, jpskin::AMBER, dim);   // GT1 style tags
     c.image(a.rule, 22, 58, W - 44, 8, dim ? 0.6f : 1.0f);
     if (v.rows.empty()) {
         int k = 0;
@@ -635,7 +638,12 @@ inline Pic paint_help_a(const Set& S, const std::string& help)
     Canvas c; c.make(1280, kAHelpH + 16);
     c.image(m.help_pl, 0, 8, 1280, kAHelpH, 0.95f);
     c.image(m.gold_line, 0, 2, 1280, 10, 0.9f); c.image(m.gold_line, 0, kAHelpH + 4, 1280, 10, 0.9f);
-    if (!help.empty()) {
+    if (help.find('\n') != std::string::npos) {   // GT1's one-card explainer: up to three lines
+        std::vector<std::string> ls; std::string cur;
+        for (char ch : help) { if (ch == '\n') { ls.push_back(cur); cur.clear(); } else cur += ch; }
+        ls.push_back(cur);
+        for (size_t k = 0; k < ls.size() && k < 3; k++) say_shadow(c, a, 120, 8 + 24.0f + 22.0f * k, P.fit(ls[k], 1100.0f, 0.64f), 0.64f);
+    } else if (!help.empty()) {
         const float x = 120, w = 1280 - x - 60;
         if (P.tw(help, 0.86f) <= w) say_shadow(c, a, x, 8 + 46, help, 0.86f);
         else { int k = 0; const std::vector<std::string> ls = wrap(P, help, w, 0.72f, 2);

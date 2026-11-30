@@ -40,6 +40,7 @@
 // leaves null: the feature is simply absent; its lift hooks are in the US lift only (firstrun.py, lift_game_hooks.json).
 #if JSP_US_CODE
 #include "jsp_train_skin.h"   // before windows.h (std::min / std::max)
+#include "jsp_ghost_gt.h"     // GT1: jgt::Panel (the ghost screens' data) and the explainer text
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -89,6 +90,8 @@ extern "C" __attribute__((weak)) int jsp_ghost_menu_kind(int row);      // 0 val
 extern "C" __attribute__((weak)) int jsp_ghost_menu_go(void);
 extern "C" __attribute__((weak)) void jsp_ghost_menu_closed(void);
 extern "C" __attribute__((weak)) void jsp_ghost_menu_opened(int game_row);   // the windows came up: the game's pause list is back on this row
+/* GT1 (feat_ghost_training.cpp): everything the ghost screens show; the "Fight <alias> (Level)" label is set when a ghost can be fought */
+extern "C++" __attribute__((weak)) bool jsp_ghost_gt_panel2(jgt::Panel* p);
 
 static int envi_a(const char* k, int d) { const char* e = std::getenv(k); return e && *e ? std::atoi(e) : d; }
 /* ---- the game's art: read once, kept for the process ---- */
@@ -346,11 +349,18 @@ jptskin::View make_view(const jptskin::Set& S)
     const bool gm = jsp_ghost_menu_match && jsp_ghost_menu_match();
     v.comic = (ghost_cat || gm) ? 5 : 0;
     v.gold = gm ? "Ghost Match" : ghost_cat ? "Ghost" : "";
+    /* GT1 (jsp_ghost_gt_panel2): the ghost's style tags right of the Ghost panel's header; the one-card explainer (first time, on the
+     * "Fight <alias>" row, where GT0 shows it) as three lines in the help bar */
+    jgt::Panel gp; bool have_gp = false;
+    if (ghost_cat && jsp_ghost_gt_panel2) { jsp_ghost_gt_panel2(&gp); have_gp = true; }
+    if (have_gp && !gp.tags.empty()) v.tags = jgt::tags_text(gp.tags);
+    const bool card = have_gp && gp.explainer_due && !gm && g_focus == 1 && g_row == 0 && n && cat.opts[0].kind == K_GHOST;
     if (g_focus == 0) v.help = cat.about;
     if (g_focus == 1 && n) {
         const Opt& so = cat.opts[(size_t)g_row];
         v.help = so.help;
         if (so.kind == K_GHOST && jsp_ghost_menu_help) { const char* h = jsp_ghost_menu_help(so.id - V_GHOST0); if (h) v.help = h; }   /* GT0: live */
+        if (card && S.style_a()) v.help = std::string(jgt::kExplain[0]) + "\n" + jgt::kExplain[1] + "\n" + jgt::kExplain[2];   /* the card (it is marked seen by GT0) */
     }
     /* the game's guide strip: its glyphs and its words (Confirm, Back, Switch, Close menu) */
     const std::string confirm = S.word("BUT_000", "Confirm"), back = S.word("BUT_013", "Back"), sw = S.word("BUT_045", "Switch"), close = S.word("PAU_000", "Close menu");
@@ -358,6 +368,26 @@ jptskin::View make_view(const jptskin::Set& S)
     else if (n && (cat.opts[(size_t)g_row].kind == K_ACTION || (cat.opts[(size_t)g_row].kind == K_GHOST && jsp_ghost_menu_kind && jsp_ghost_menu_kind(cat.opts[(size_t)g_row].id - V_GHOST0) == 1))) v.guide = { { jpart::PG_CROSS, -1, confirm }, { jpart::PG_CIRCLE, -1, back } };
     else v.guide = { { jpart::PG_LEFT, jpart::PG_RIGHT, sw }, { jpart::PG_CIRCLE, -1, back } };
     return v;
+}
+
+/* GT1 (the owner's "3 presses or fewer" first flow, asked by gt0): the first pause of the session in a Training fight opens on the Ghost
+ * category with its first row ("Fight <alias> (Level)") selected, when a ghost can be fought: Start, Cross, Cross on the game's Restart box.
+ * Every later pause opens as before. TRAIN_MENU_GHOST_FIRST=0 turns it off. */
+void first_open_ghost()
+{
+    static bool done = false;
+    if (done || !jsp_tr_active()) return;
+    done = true;
+    if (envi("TRAIN_MENU_GHOST_FIRST", 1) == 0 || !jsp_ghost_gt_panel2 || (jsp_ghost_menu_match && jsp_ghost_menu_match())) return;
+    jgt::Panel p; jsp_ghost_gt_panel2(&p);
+    if (p.fight_label.empty()) return;   /* no ghost that can be fought */
+    const std::vector<Cat>& cs = cats();
+    for (size_t i = 0; i < cs.size(); i++) {
+        if (cs[i].opts.empty() || cs[i].opts[0].kind != K_GHOST) continue;
+        g_cat = (int)i; g_focus = 1; g_row = 0; g_scroll = 0;
+        std::printf("[trainmenu] first pause: opens on the ghost row \"%s\"\n", p.fight_label.c_str()); std::fflush(stdout);
+        return;
+    }
 }
 
 void draw()
@@ -534,7 +564,9 @@ int train_menu_pad(uint32_t port, uint16_t* b, uint16_t* lx, uint16_t* ly)
     if (!g_shown) { if (jsp_ghost_menu_opened) jsp_ghost_menu_opened(row);   /* GT0: the game's No to a Restart asked by a ghost row */
         { static int shown_match = -1; const int gm = jsp_ghost_menu_match ? jsp_ghost_menu_match() : 0;   /* GT0: a ghost match began or ended: */
           if (gm != shown_match) { if (shown_match >= 0) { g_cat = 0; g_row = 0; g_scroll = 0; } shown_match = gm; } }   /* its first category */
-        g_shown = true; g_cover = true; g_focus = g_resume.show(now); g_prev = 0xFFFF; draw();
+        g_shown = true; g_cover = true; g_focus = g_resume.show(now); g_prev = 0xFFFF;
+        first_open_ghost();   /* GT1: the first pause of the session in Training opens on the "Fight <alias>" row */
+        draw();
         if (!g_owner_known) { g_owner_known = true; g_owner = (g_start_ms[1] > g_start_ms[0] && now - g_start_ms[1] < 3000) ? 1 : 0; }
         if (g_owner == 1) { std::printf("[trainmenu] this pause was opened by Player 2's pad: the game's rows are answered on it\n"); std::fflush(stdout); }
         if (logon()) { std::printf("[trainmenu] windows on (pause row %d) at %llu\n", row, now); std::fflush(stdout); } }
