@@ -73,7 +73,7 @@ DENIED_NAMES = {"recent_opponents.txt": "other players' online names (Recent opp
 SETTINGS_NAMES = ("play_settings.txt", "settings_here.txt")
 REPORTS_KEPT = 10   # newest match reports taken from game\run\reports
 GHOST_ZIP_CAP = 16 * 1000 * 1000   # compressed bytes of ghost recordings per bundle (about 60 three-minute fights)
-GHOST_HEAD_KEYS = {"jsp", "build", "date", "stage", "time_limit", "local_slot", "slots"}   # the recorder's '#' lines (jsp_ghost_rec.h header())
+GHOST_HEAD_KEYS = {"jsp", "build", "date", "stage", "time_limit", "local_slot", "slots", "keyconfig", "player"}   # the recorder's '#' lines (jsp_ghost_rec.h header())
 GHOST_SETTING_PATHS = {"JSP_GHOST_PLAY", "JSP_GHOST_HOUSE", "JSP_GHOST_FEED"}   # values that are paths: only the file name goes in
 NOTE = "[support_bundle: the oldest {n} lines ({b} bytes) of this file were cut to keep the bundle under {cap} MB]\n"
 
@@ -179,6 +179,9 @@ def ghost_file_ok(data):
             key = body.split(" ", 1)[0]
             if key not in GHOST_HEAD_KEYS or not re.fullmatch(r"[A-Za-z0-9 _:/.,-]*", body):
                 return False, rows, meta
+            # format 2: a player tag (JSP_GHOST_NAME_P1 / _P2, the players agreed to share it) only in the recorder's exact form
+            if key == "player" and not re.fullmatch(r"player [0-3] [A-Za-z0-9_-]{1,31}", body):
+                return False, rows, meta
             if key in ("build", "date", "stage", "time_limit", "local_slot", "slots"):
                 meta[key] = body.split(" ", 1)[1].strip() if " " in body else ""
         elif _GHOST_COLS.match(line):
@@ -253,7 +256,8 @@ def ghost_collect(app, appdata=None, cap=GHOST_ZIP_CAP):
     st = ghost_settings(app, appdata)
     m += ["", "settings (JSP_GHOST_* lines; a path as its file name only): " + ("" if st else "none")] + [f"  {x}" for x in st]
     m += ["", "Columns: tick, Player 1's pad (buttons, lx, ly, rx, ry, connected), fight timer, both teams' Victory gauges, then per fighter",
-          "slot 0-3: ok, x, y, z, yaw, hp, hpmax, hprec, st, stmax, act, mot (installer/port/jsp/jsp_ghost_rec.h)."]
+          "slot 0-3: ok, x, y, z, yaw, hp, hpmax, hprec, st, stmax, act, mot; format 2 adds each fighter's action word (f0_aw..f3_aw),",
+          "the key config and player tags (installer/port/jsp/jsp_ghost_rec.h)."]
     summary = f"ghost recordings: {len(kept)} file(s) in ghost_rec/" + (f", {len(skipped)} skipped (ghost_rec/MANIFEST.txt says why)" if skipped else "")
     return files, "\n".join(m) + "\n", summary
 

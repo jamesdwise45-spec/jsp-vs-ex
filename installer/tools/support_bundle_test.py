@@ -584,7 +584,7 @@ def main():
         rows = "".join(f"{i},0,128,128,128,128,1,300,0,0,1,-3.250\n" for i in range(400))
         w(appg / "game/run/ghost_rec/20261129-151257_39-17-28-6.csv", head + rows)
         w(appg / "game/run/ghost_rec/20261129-161000_39-39-17-6.csv", head.replace("151257", "161000") + rows)
-        w(appg / "game/run/ghost_rec/20261129-170000_39-17-28-6.csv", head + "# player Bobby\n" + rows)   # a line the recorder never writes
+        w(appg / "game/run/ghost_rec/20261129-170000_39-17-28-6.csv", head + "# name Bobby\n" + rows)   # a line the recorder never writes
         w(appg / "game/run/ghost_rec/notes.txt", "not a recording\n")
         os.utime(appg / "game/run/ghost_rec/20261129-151257_39-17-28-6.csv", (1000000, 1000000))   # the oldest
         w(appg / "play_settings.txt", f"JSP_GHOST_RECORD=1\nJSP_GHOST_PLAY={USERS}\\tester42\\ghosts\\house_39.jghost\nFULLSCREEN=0\n")
@@ -604,6 +604,9 @@ def main():
         check(list(gf) == ["ghost_rec/20261129-161000_39-39-17-6.csv"] and "over the ghost budget" in gm, f"ghost: over the budget the newest stay: {list(gf)}")
         check(sb.ghost_file_ok(b"# date x\n1,2,3\n")[0] and not sb.ghost_file_ok(b"1,2,3\nhost=10.0.0.5\n")[0] and not sb.ghost_file_ok(b"# name Alice\n1,2\n")[0],
               "ghost: only the recorder's own lines")
+        check(sb.ghost_file_ok(b"# player 0 Ann_2\n# keyconfig 1000 80\n1,2,3\n")[0] and not sb.ghost_file_ok(b"# player Bobby\n1,2\n")[0]
+              and not sb.ghost_file_ok(b"# player 0 Ann Lee\n1,2\n")[0] and not sb.ghost_file_ok(b"# player 7 Ann\n1,2\n")[0],
+              "ghost: format 2 player tags only in the recorder's exact form")
 
         # a missing --out folder is made; a non-existent install folder is an error exit
         check(sb.main(["--root", str(t / "nope")]) == 2, "missing install folder: exit 2")

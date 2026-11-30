@@ -277,6 +277,13 @@ private:
     State st_;
 };
 
+// ---- GT1: the player tag the recorder writes (recorder v2: JSP_GHOST_NAME_P1, a play_settings.txt line); shown on the Record row once on
+inline std::string record_name_help(const std::string& tag)
+{
+    if (tag.empty()) return "On. Saved as Player 1. Name yourself: JSP_GHOST_NAME_P1=<name> in play_settings.txt.";
+    return "On. Your fights are saved as " + tag.substr(0, 31) + ". Left: off.";
+}
+
 // ---- the flow: a ghost match always starts as a new standard match --------------------------------------------------------------------
 // The owner 2026-11-29: "Start Ghost Match" restarts the fight in play right away as a standard match (same fighters and stage); a level
 // change in a match asks "Restart the match at <level>?"; "Back to Training" restarts it with the practice rules. All three go through the

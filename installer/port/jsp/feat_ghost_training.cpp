@@ -34,6 +34,7 @@
 #include <map>
 #include <vector>
 #include "jsp_ghost_gt.h"
+#include "jsp_ghost_rec.h"
 #include "jsp_settings.h"
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -475,7 +476,12 @@ extern "C" const char* jsp_ghost_menu_help(int row)
     std::string w;
     if (id == jgt::G_DELETE && g_del.asked()) return "Cross again deletes every fight recording on this PC. Any other button: no.";
     if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = w == "Offline only" ? "Ghost matches are offline only: an online or rollback session is on." : "Ghost matches are for 1 Player Training."; return g_val.c_str(); }
-    if (id == jgt::G_RECORD) { read_consent(); return g_consent.help(); }
+    if (id == jgt::G_RECORD) {
+        read_consent();
+        if (!g_consent.on()) return g_consent.help();
+        char nm[64] = {}; jsp_setting_get("JSP_GHOST_NAME_P1", nm, sizeof nm);   // recorder v2's player tag (cleaned the same way there)
+        g_val = jgt::record_name_help(nm[0] ? jgr::clean_name(nm) : std::string()); return g_val.c_str();
+    }
     if (id == jgt::G_LEVEL) {
         if (g_flow.live() && g_flow.next_level() != g_flow.level()) { g_val = std::string("Cross: Restart the match at ") + jgt::level_name(g_flow.next_level()) + "? (the game asks Yes / No)"; return g_val.c_str(); }
         return jgt::level_help(g_flow.next_level());

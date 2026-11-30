@@ -52,9 +52,10 @@ int main()
     CHECK(cols.rfind("tick,buttons,lx,ly,rx,ry,connected,", 0) == 0);   // the feed CSV prefix
     CHECK(count(cols, ',') + 1 == kColumns);
     CHECK(cols.find("f3_mot") != std::string::npos);
+    CHECK(cols.size() > 6 && cols.compare(cols.size() - 6, 6, ",f3_aw") == 0 && cols.find(",f0_aw,f1_aw,f2_aw,f3_aw") != std::string::npos);   // format 2: at the end
     m.build = "deadbeef"; m.stage = 11; m.time_limit = 300; m.ctl[0] = 0; m.ctl[1] = 2; m.team[0] = 0; m.team[2] = 1;
     const std::string h = header(m);
-    CHECK(h.rfind("# jsp ghost recording, format 1\n", 0) == 0);
+    CHECK(h.rfind("# jsp ghost recording, format 2\n", 0) == 0);
     CHECK(h.find("# build deadbeef\n") != std::string::npos && h.find("# stage 11\n") != std::string::npos);
     CHECK(h.find(" 39/0/0 17/2/-1 28/-1/1 6/-1/-1\n") != std::string::npos);
     CHECK(h.size() > cols.size() && h.compare(h.size() - cols.size() - 1, cols.size(), cols) == 0);
@@ -64,6 +65,7 @@ int main()
     r.timer = 287; r.vg[0] = 1200; r.vg[1] = 7500;
     r.f[0] = Fighter{ true, 1.25f, -0.5f, 30.125f, 271.5f, 81234, 100000, 90000, 1200, 2000, 88, 14 };
     r.f[2] = Fighter{ true, -3.0f, 0.0f, 0.001f, 0.0f, 0, 120000, 0, 0, 1000, 3, 0 };
+    r.f[0].aw = 0x2090; r.f[2].aw = 0x100100;
     char buf[1024];
     const int n = format_row(r, buf, sizeof buf);
     CHECK(n > 0 && buf[n - 1] == '\n' && (int)std::strlen(buf) == n);
@@ -77,6 +79,18 @@ int main()
     CHECK(!q.f[1].ok && q.f[1].act == -1 && q.f[1].mot == -1 && q.f[1].hp == 0);
     CHECK(q.f[2].ok && q.f[2].hp == 0 && q.f[2].hp_max == 120000 && q.f[2].act == 3 && std::fabs(q.f[2].x + 3.0f) < 1e-4f);
     CHECK(!q.f[3].ok);
+    CHECK(q.f[0].aw == 0x2090 && q.f[1].aw == -1 && q.f[2].aw == 0x100100 && q.f[3].aw == -1);   // format 2: the action words
+    CHECK(std::string(buf).find(",8336,-1,1048832,-1\n") != std::string::npos);
+    // a format-1 row (no action words) still parses, with aw unknown
+    { std::string s1(buf); for (int i = 0; i < 4; i++) s1.erase(s1.rfind(',')); s1 += "\n"; Row o; CHECK(parse_row(s1.c_str(), &o) && o.f[0].mot == 14 && o.f[0].aw == -1); }
+    // player tags (format 2)
+    CHECK(clean_name("Ann Lee_2-x!") == "Ann_Lee_2-x" && clean_name(nullptr).empty() && clean_name("\xC3\xA9t\xC3\xA9").size() == 1);
+    CHECK(clean_name("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").size() == 31);
+    { Meta t = m; t.names[0] = "Ann"; t.names[2] = "Bob"; const std::string ht = header(t);
+      CHECK(ht.find("# player 0 Ann\n") != std::string::npos && ht.find("# player 2 Bob\n") != std::string::npos && ht.find("# player 1") == std::string::npos);
+      CHECK(ht.compare(ht.size() - cols.size() - 1, cols.size(), cols) == 0); }
+    // the key config line
+    { const uint32_t t[3] = { 0x1000, 0x2000, 0x80 }; CHECK(keyconfig_line(t, 3) == "# keyconfig 1000 2000 80\n"); }
     // the same line read as a feed row (load_feed's sscanf of the first 7 columns)
     { unsigned t = 0, bt = 0, lx = 0, ly = 0, rx = 0, ry = 0, cn = 0;
       CHECK(std::sscanf(buf, "%u,%u,%u,%u,%u,%u,%u", &t, &bt, &lx, &ly, &rx, &ry, &cn) == 7);

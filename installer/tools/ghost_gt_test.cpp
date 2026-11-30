@@ -211,6 +211,8 @@ int main(int argc, char** argv)
         CHECK(ups == 2 && !box_nudge(0) && !box_nudge(1));                  // one Up, held two polls, then nothing
         CHECK(fight_label("synth test", 2) == std::string("Fight synth test (") + level_name(2) + ")");
         CHECK(fight_label("a very long alias name", 1).find("a very long ") != std::string::npos && fight_label("a very long alias name", 1).find("alias") == std::string::npos);
+        CHECK(record_name_help("").find("JSP_GHOST_NAME_P1") != std::string::npos && record_name_help("ace").find("saved as ace.") != std::string::npos);
+        CHECK(ascii(record_name_help("")) && record_name_help(std::string(80, 'x')).size() < 90);
         Panel pn; CHECK(!pn.match && pn.level == kDefaultLevel && !pn.have_vs);
         std::printf("style tags of the synth ghost: %s (as if from 50 matches: %s)\n", tags_text(t).c_str(), tags_text(t2).c_str());
     }

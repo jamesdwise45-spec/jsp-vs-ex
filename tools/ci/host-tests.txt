@@ -66,6 +66,7 @@ posix   | installer/tools/online_roomdata_test.sh
 posix   | installer/tools/np_room_tag_test.sh {toolkit} {scratch}
 posix   | installer/tools/native_fight_test.sh
 posix   | installer/tools/ghost_rec_test.sh
+all     | installer/tools/ghost_build_test.py
 posix   | installer/tools/ghost_core_test.sh
 posix   | installer/tools/ghost_gt_test.sh
 posix   | installer/tools/train_skin_test.sh

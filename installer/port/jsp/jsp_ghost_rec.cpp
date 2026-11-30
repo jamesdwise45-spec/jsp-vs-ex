@@ -79,6 +79,13 @@ std::vector<std::pair<uint32_t, int32_t>> g_mot;   // motion object -> last moti
 // for units 0, 2, 1, 3), so the fighter is found by address: the state object sits after its fighter's owner object (see owner_of_state).
 struct StateSeen { uint32_t st; int32_t act; int slot; };   // slot -2 = not resolved yet, -1 = not a fighter's
 std::vector<StateSeen> g_state;
+std::vector<uint32_t> g_pads;   // format 2: the fighters' pad objects (vtable 0x00875858; +0x14 battle unit, +0x1EC the input block)
+bool g_keycfg_done = false;     // this fight's "# keyconfig" line is written
+constexpr uint32_t kPadVt = 0x00875858u;
+bool pad_getter(uint32_t t)
+{
+    return t == 0x0009D5ACu || t == 0x0009D680u || t == 0x0009D6A8u || t == 0x0009D6D0u || t == 0x0009D6D8u || t == 0x0009D728u || t == 0x0009D750u;
+}
 
 FILE* g_f = nullptr;
 std::string g_path;
@@ -97,6 +104,14 @@ extern "C" void jsp_ghost_rec_icall(uint32_t target, const uint64_t* gpr)
     if (!g_timer_obj) {   // the fight timer's HUD part (class 0x0087A160): its update (vtable slot 0x10) and draw (0x14) get r3 = itself
         static const uint32_t upd = vm_read32(vm_read32(kTimerVt + 0x10)), drw = vm_read32(vm_read32(kTimerVt + 0x14));
         if (target == upd || target == drw) { const uint32_t o = (uint32_t)gpr[3]; if (plausible(o) && vm_read32(o) == kTimerVt) g_timer_obj = o; }
+    }
+    if (pad_getter(target)) {   // format 2: the fighters' pad objects (read only)
+        const uint32_t o = (uint32_t)gpr[3];
+        if (!plausible(o) || vm_read32(o) != kPadVt) return;
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (uint32_t p : g_pads) if (p == o) return;
+        if (g_pads.size() < 8) g_pads.push_back(o);
+        return;
     }
     if (target == 0x00085CECu) {
         const uint32_t o = (uint32_t)gpr[3];
@@ -185,6 +200,17 @@ void read_state(jgr::Row* r)
     }
     const uint32_t bm = vm_read32(kBurstMgrP);
     if (plausible(bm)) { r->vg[0] = (int32_t)vm_read32(bm + 0x128); r->vg[1] = (int32_t)vm_read32(bm + 0x12C); }
+    {   // format 2: each fighter's mapped action word (its pad object's input block +0x18 = pad +0x204, under the mask +0x214). It is the
+        // word the game made from that fighter's driver (pad + key config, or the AI), so a ghost built from it is keymap-proof.
+        std::vector<uint32_t> pads; { std::lock_guard<std::mutex> lk(g_mu); pads = g_pads; }
+        for (uint32_t p : pads) {
+            if (vm_read32(p) != kPadVt) continue;
+            const int slot = slot_of_unit(vm_read32(p + 0x14));
+            const uint32_t o = vm_read32(p + 0x08);
+            if (slot < 0 || !r->f[slot].ok || !plausible(o) || vm_read32(o) != kOwnerVt) continue;
+            r->f[slot].aw = (int64_t)(vm_read32(p + 0x204) & vm_read32(p + 0x214));
+        }
+    }
 }
 
 std::string run_dir()   // the folder of the game's run files (the exe's folder + \run, as the other logs)
@@ -260,6 +286,12 @@ void open_file()
         if (vm_read32(setup_field(k, 0x08)) == 2) continue;   // +0x08 = 2: the slot is not in the fight
         m.chars[k] = (int)vm_read32(setup_field(k, 0x0C)); m.ctl[k] = (int)vm_read32(setup_field(k, 0x00)); m.team[k] = (int)vm_read32(setup_field(k, 0x10));
     }
+    {   // format 2: player tags of the pad-driven slots: Player 1 is slot 0; in a local 2 Players fight Player 2 is the other team's pad slot
+        char nm[64] = {};
+        if (m.ctl[0] == 0 && jsp_setting_get("JSP_GHOST_NAME_P1", nm, sizeof nm)) m.names[0] = jgr::clean_name(nm);
+        for (int k = 1; k < jgr::kFighters; k++)
+            if (m.ctl[k] == 0 && m.team[k] != m.team[0]) { char n2[64] = {}; if (jsp_setting_get("JSP_GHOST_NAME_P2", n2, sizeof n2)) m.names[k] = jgr::clean_name(n2); break; }
+    }
     const std::string dir = run_dir() + "\\ghost_rec";
 #ifdef _WIN32
     _mkdir(run_dir().c_str()); _mkdir(dir.c_str());
@@ -314,6 +346,20 @@ extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on)
 extern "C" int jsp_ghost_rec_writing(void) { return g_rec_write ? 1 : 0; }
 // GT0 (jsp_ghost.cpp jsp_ghost_gt_begin): the recorder's fight span is open (a fight is going on that the ghost can join now)
 extern "C" int jsp_ghost_rec_span_open(void) { return g_span.open() ? 1 : 0; }
+// format 2: the recorded slot's key table (its pad's input block +0x2F4 = pad +0x4E0, 29 words), as a '#' line once per fight
+static void write_keyconfig(int local_slot)
+{
+    if (g_keycfg_done || !g_f) return;
+    std::vector<uint32_t> pads; { std::lock_guard<std::mutex> lk(g_mu); pads = g_pads; }
+    for (uint32_t p : pads) {
+        if (vm_read32(p) != kPadVt || slot_of_unit(vm_read32(p + 0x14)) != local_slot || vm_read32(p + 0x1FC) != 1) continue;
+        uint32_t t[29]; for (int i = 0; i < 29; i++) t[i] = vm_read32(p + 0x4E0 + 4u * (uint32_t)i);
+        const std::string line = jgr::keyconfig_line(t, 29);
+        jgr::put(g_f, line.data(), line.size(), &g_write_err);
+        g_keycfg_done = true;
+        return;
+    }
+}
 
 // Port 0's pad read, after every other filter: the pad the game reads this frame.
 extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint16_t rx, uint16_t ry)
@@ -325,7 +371,8 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
     bool opened = false;
     switch (g_span.step(fight && gate)) {
     case jgr::Span::Ev::Open:
-        { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); g_state.clear(); }
+        { std::lock_guard<std::mutex> lk(g_mu); g_health.clear(); g_mot.clear(); g_state.clear(); g_pads.clear(); }
+        g_keycfg_done = false;
         g_timer_obj = 0; g_tick = 0; g_fight_no++; opened = true;
         if (g_rec_write) open_file();
         break;
@@ -346,6 +393,7 @@ extern "C" void jsp_ghost_rec_pad(uint16_t* b, uint16_t* lx, uint16_t* ly, uint1
         if (jsp_ghost_play_pad0(b, lx, ly)) { r.pad.buttons = *b; r.pad.lx = (uint8_t)*lx; r.pad.ly = (uint8_t)*ly; }   // slot-0 test mode: the row keeps the ghost's pad
     }
     if (!g_f) return;
+    write_keyconfig(0);   // Player 1's (the recorded pad's) key table, once its pad object is known
     char line[1024];
     const int n = jgr::format_row(r, line, sizeof line);
     if (n > 0) jgr::put(g_f, line, (size_t)n, &g_write_err);
