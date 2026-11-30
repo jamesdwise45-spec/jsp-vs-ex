@@ -331,6 +331,9 @@ jobs:
       - name: Patched ps3recomp folder (audio_lock_test and sys_net_test build the toolkit's own Windows tests from it)
         run: python installer/tools/export_toolkit.py --out "$RUNNER_TEMP/ps3recomp"
 
+      - name: Python cryptography for hdpak_test's pack part (pinned)
+        run: python -m pip install --disable-pip-version-check cryptography==50.0.2
+
       - name: Host tests on Windows (one result per test)
         run: |
           export MINGW_CC="$PWD/build/installer/toolchain-cache/trees/llvm-mingw/bin/x86_64-w64-mingw32-clang.exe"

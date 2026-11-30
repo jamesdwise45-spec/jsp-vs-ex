@@ -18,9 +18,10 @@ if [[ -z "$out" ]]; then out=$(mktemp -d "${TMPDIR:-/tmp}/jsp_hdpak_test.XXXXXX"
 mkdir -p "$out"
 cxx="${MINGW_CXX:-$(command -v x86_64-w64-mingw32-clang++ || command -v x86_64-w64-mingw32-g++ || true)}"
 cc="${MINGW_CC:-$(command -v x86_64-w64-mingw32-clang || command -v x86_64-w64-mingw32-gcc || true)}"
-if [[ -z "$cxx" && -n "$cc" ]]; then cxx="${cc%clang}clang++"; [[ -x "$cxx" || -x "$cxx.exe" ]] || cxx=""; fi
+if [[ -z "$cxx" && -n "$cc" ]]; then b="${cc%.exe}"; cxx="${b%clang}clang++"  # MINGW_CC may end in clang.exe
+    [[ -x "$cxx" || -x "$cxx.exe" ]] || cxx=""; fi
 if [[ -z "$cxx" || -z "$cc" ]]; then
-    [[ "${CI:-}" == 1 ]] && { echo "no Windows C/C++ compiler (set MINGW_CC / MINGW_CXX)" >&2; exit 2; }
+    [[ "${CI:-}" == 1 || "${CI:-}" == true ]] && { echo "no Windows C/C++ compiler (set MINGW_CC / MINGW_CXX)" >&2; exit 2; }
     echo "SKIP hdpak_test: no Windows C/C++ compiler (set MINGW_CC / MINGW_CXX)"; exit 0
 fi
 exe="$out/hdpak_test.exe"
