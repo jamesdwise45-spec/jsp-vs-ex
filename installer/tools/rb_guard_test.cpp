@@ -85,6 +85,16 @@ static void test_regs_skip()
     CHECK(jrg::regs_skip_kind(true, true, 2, 0x4D3D4C, 0, 0x4D3D4C) == RegSkip::Moved);   // running guest code now
     CHECK(jrg::regs_skip_kind(true, true, 1, 0x4D4F30, 1, 0x4D4F30) == RegSkip::None);
     CHECK(std::string(jrg::regs_skip_name(RegSkip::Moved)) == "not parked in the same wait" && std::string(jrg::regs_skip_name(RegSkip::NoSave)) == "no save of that tick");
+    // FIX (test16, t15-e root cause): held + same stack pointer. The CRI wait (lr 0x004D3D4C) idle at sp 0xD00F1EE0, a decompression wait 0x80 deeper
+    const uint64_t idle = 0xD00F1EE0ull, deep = 0xD00F1E60ull;
+    CHECK(jrg::regs_skip_kind(true, true, true, 1, 0x4D3D4C, idle, 1, 0x4D3D4C, idle) == RegSkip::None);
+    CHECK(jrg::regs_skip_kind(true, true, true, 1, 0x4D3D4C, idle, 1, 0x4D3D4C, deep) == RegSkip::Depth);    // same call site, other frame: r1 would move the stack
+    CHECK(jrg::regs_skip_kind(true, true, false, 1, 0x4D3D4C, idle, 1, 0x4D3D4C, idle) == RegSkip::NotHeld); // could not be suspended: never written while it may run
+    CHECK(jrg::regs_skip_kind(true, true, true, 1, 0x4D3D4C, idle, 0, 0, 0) == RegSkip::Moved);             // the older reasons come first
+    CHECK(jrg::regs_skip_kind(false, true, true, 1, 0x4D3D4C, idle, 1, 0x4D3D4C, idle) == RegSkip::NoSave);
+    CHECK(jrg::regs_skip_kind(true, false, true, 1, 0x4D3D4C, idle, 1, 0x4D3D4C, idle) == RegSkip::Ended);
+    CHECK(jrg::regs_save_ok(true, true, 1, false) && !jrg::regs_save_ok(false, true, 1, false) && !jrg::regs_save_ok(true, true, 0, false) && !jrg::regs_save_ok(true, true, 1, true) && !jrg::regs_save_ok(true, false, 1, false));
+    CHECK(std::string(jrg::regs_skip_name(RegSkip::Depth)) == "parked at the same call site at another stack depth" && std::string(jrg::regs_skip_name(RegSkip::NotHeld)) == "could not be suspended for the write-back");
     std::printf("register write-back skips: ok\n");
 }
 
