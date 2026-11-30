@@ -54,6 +54,7 @@ extern "C" int train_opt_value(int what, int set);    // feat_training_opts.cpp:
 extern "C" uint32_t jsp_ghost_mode_vt(void);          // jsp_ghost_rec.cpp: the battle mode object's class
 extern "C" int jsp_ghost_rec_runtime(int play_on, int record_on);
 extern "C" int jsp_tr_undummy(void);                // jsp_game.cpp: the dummy's pads back on the CPU driver
+extern "C" int jsp_tr_pause_info(int* depth, int* row);   // jsp_game.cpp: the game's pause menu (depth 1 = its Yes / No box)
 extern "C" int jsp_setting_get(const char* key, char* out, int n);
 extern "C" void jsp_setting_set_live(const char* key, const char* value);
 extern "C" __attribute__((weak)) int jsp_net_lobby_phase(void);
@@ -212,6 +213,7 @@ std::string g_val;                  // the returned value text
 jgt::Progress g_prog; bool g_prog_read = false;
 std::map<std::string, int> g_lv_mem;   // ghost file -> the level chosen for it (this session)
 jgt::Confirm g_del;
+bool g_explain_shown = false;          // the explainer was on screen in this pause (marked seen when the menu closes)
 int g_rec_files = -1;                  // recordings on this PC (counted when the menu opens; -1 not yet)
 std::string progress_path()
 {
@@ -441,7 +443,16 @@ extern "C" int jsp_ghost_menu_rows(void) { read_consent(); return jsp_tr_active(
 extern "C" int jsp_ghost_menu_cats(void) { return jgt::cats_for(g_flow.live()); }
 extern "C" const char* jsp_ghost_menu_cat_name(int c) { return jgt::cat_name(c); }
 extern "C" int jsp_ghost_menu_cat(int row) { return jgt::cat_of(id_of(row), g_flow.live()); }
-extern "C" const char* jsp_ghost_menu_label(int row) { return jgt::row_label(id_of(row)); }
+extern "C" const char* jsp_ghost_menu_label(int row)
+{
+    const int id = id_of(row);
+    if (id == jgt::G_START) {   // GT1: the default ghost's own row, "Fight <alias> (Normal)"
+        ensure_list();
+        static std::string l;
+        if (picked() && picked()->ok) { l = jgt::fight_label(picked()->e.alias, g_flow.next_level()); return l.c_str(); }
+    }
+    return jgt::row_label(id);
+}
 extern "C" int jsp_ghost_menu_kind(int row)
 {
     std::string w;
@@ -474,8 +485,13 @@ extern "C" const char* jsp_ghost_menu_help(int row)
         const Item* it = picked();
         if (!it) return "No ghost for this fighter yet. Put .jghost files in the ghosts folder beside the game.";
         if (!it->ok) { g_val = it->e.alias + ": " + it->why + ". This file cannot be used."; return g_val.c_str(); }
-        char b[160]; std::snprintf(b, sizeof b, "From %u matches%s. Plays 1 on 1, real KOs, timer on.", it->e.matches, it->e.house ? " (a house ghost)" : "");
+        char b[200]; std::snprintf(b, sizeof b, "Style: %s. From %u matches%s. Plays 1 on 1, real KOs, timer on.", jgt::tags_text(it->e.tags).c_str(),
+                                   it->e.matches, it->e.house ? " (a house ghost)" : "");
         g_val = b; return g_val.c_str();
+    }
+    if (id == jgt::G_START) {   // GT1: the one-card explainer the first time, then the short line
+        read_progress();
+        if (!jgt::explainer_seen(g_prog)) { g_explain_shown = true; g_val = std::string(jgt::kExplain[0]) + " " + jgt::kExplain[2]; return g_val.c_str(); }
     }
     if (id >= jgt::G_THINK1 && id <= jgt::G_SURE) {
         const jgt::Think t = think_now(nullptr);
@@ -532,6 +548,7 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
         if (picked()) g_lv_mem[picked()->e.path] = g_flow.next_level();   // GT1: each ghost keeps its own level this session
         g_pick = (g_pick + (dir < 0 ? (int)g_list.size() - 1 : 1)) % (int)g_list.size();
         if (picked()) { const auto it = g_lv_mem.find(picked()->e.path); g_flow.set_next(it != g_lv_mem.end() ? it->second : jgt::kDefaultLevel); }
+        g_gen++;   // the "Fight <alias>" row label follows
         break;
     case jgt::G_LEVEL:
         if (dir == 2) {   // Cross: in a match with another level chosen, ask the game to restart at it
@@ -540,6 +557,7 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
             return;
         }
         g_flow.set_next(jgt::level_step(g_flow.next_level(), dir));
+        g_gen++;
         if (!g_flow.live() && g_flow.armed()) jsp_ghost_gt_level(g_flow.next_level());
         break;
     case jgt::G_START: {
@@ -567,7 +585,39 @@ extern "C" void jsp_ghost_menu_opened(int game_row)
     g_time_was = -1;
     g_flow.revert();
 }
-extern "C" void jsp_ghost_menu_closed(void) { g_consent.forget_ask(); g_del.forget(); g_rec_files = -1; }
+extern "C" void jsp_ghost_menu_closed(void)
+{
+    g_consent.forget_ask(); g_del.forget(); g_rec_files = -1;
+    if (g_explain_shown) { g_explain_shown = false; read_progress(); if (!jgt::explainer_seen(g_prog)) { jgt::mark_explainer_seen(&g_prog); save_progress(); } }
+}
+
+// GT1: the first-time flow's third press. While a ghost row's Restart request waits for the game's Yes / No box (pause depth 1), its cursor
+// is moved from No to Yes once (jgt::box_nudge), so Cross starts the match. jsp_game.cpp game_pad_filter, port 0, after jsp_gt_tick.
+extern "C" void jsp_gt_pad(uint16_t* b)
+{
+    static int seen = 0;
+    int depth = -1, row = 0;
+    if (!g_flow.pending() || !jsp_tr_pause_info(&depth, &row) || depth < 1) { if (!g_flow.pending()) seen = 0; return; }
+    seen++;
+    if (const uint16_t add = jgt::box_nudge(seen)) *b = (uint16_t)((*b & ~0x0050u) | add);   // Up alone (no Down) for those polls
+}
+
+// GT1: everything the ghost screens show, in one struct (jgt::Panel), for the menu painter (lane menu-a)
+extern "C++" bool jsp_ghost_gt_panel2(jgt::Panel* p)
+{
+    if (!p) return false;
+    *p = jgt::Panel();
+    ensure_list(); read_progress();
+    p->match = g_flow.live();
+    p->level = g_flow.live() ? g_flow.level() : g_flow.next_level();
+    const Item* it = picked();
+    if (it) { p->alias = it->e.alias; p->matches = it->e.matches; p->house = it->e.house; p->tags = it->ok ? it->e.tags : std::vector<std::string>{ it->why }; }
+    p->think = think_now(&p->stats);
+    if (it && it->ok) { if (const jgt::Progress::Row* r = g_prog.find(it->e.alias, it->e.character, p->level)) { p->have_vs = true; p->vs = *r; }
+                        p->fight_label = jgt::fight_label(it->e.alias, p->level); }
+    p->explainer_due = !jgt::explainer_seen(g_prog);
+    return p->match;
+}
 
 /* GT1: the ghost screens' data for the menu painter (lane menu-a styles them; this file keeps the meaning). Pure reads on the pad-read
  * thread. think: "What would they do?" now; st: this match's numbers; vs: your record against this ghost at this level (null when none). */
