@@ -53,6 +53,7 @@ posix   | installer/tools/sys_net_test.sh {toolkit} {scratch}
 posix   | installer/tools/np_nat_test.sh {toolkit} {scratch}
 posix   | installer/tools/version_line_test.sh
 posix   | installer/tools/safemode_test.sh
+posix   | installer/tools/train_skin_test.sh
 posix   | installer/tools/net_badge_test.sh
 posix   | installer/tools/net_delay_rule_test.sh
 posix   | installer/tools/net_perf_test.sh
@@ -115,6 +116,8 @@ windows | installer/tools/audio_lock_test.sh {toolkit} {scratch}
 # toolkit patches 7950/7952: the lwcond signal counters and the WaitOnAddress wake, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/lwcond_track_test.sh {toolkit} {scratch}
 windows | installer/tools/fiber_stale_test.sh {toolkit} {scratch}
+# test16 CRI register hold (jsp_thread_hold.h): real threads and SuspendThread, so Windows only
+windows | installer/tools/thread_hold_test.sh
 # toolkit patch 7928 on the game's own platform (Winsock): the same test_sys_net.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)
 windows | installer/tools/sys_net_test.sh {toolkit} {scratch}
 # toolkit patch 7936 on Winsock: the same test_np_nat.c as the posix row, a Windows exe (MINGW_CC, llvm-mingw)
@@ -138,6 +141,8 @@ exclude | installer/tools/net_repsn_test.cpp | compiled and run by net_repsn_tes
 exclude | installer/tools/net_repsn_client_test.cpp | compiled and run by net_repsn_test.sh
 exclude | installer/tools/version_line_test.cpp | compiled and run by version_line_test.sh
 exclude | installer/tools/safemode_test.cpp | compiled and run by safemode_test.sh
+exclude | installer/tools/train_skin_test.cpp | compiled and run by train_skin_test.sh
+exclude | installer/tools/thread_hold_test.cpp | compiled and run by thread_hold_test.sh
 exclude | installer/tools/net_badge_test.cpp | compiled and run by net_badge_test.sh
 exclude | installer/tools/net_delay_rule_test.cpp | compiled and run by net_delay_rule_test.sh
 exclude | installer/tools/net_perf_test.cpp | compiled and run by net_perf_test.sh
