@@ -1381,3 +1381,138 @@ static int run()
 }
 [[maybe_unused]] static const int registered = run();
 }  // namespace lane5d
+// lane 5e ---- the Ghost Workshop's guided setup and Coming next card (ws5c_paint_setup, ws5c_paint_next and the ws5e_ helpers) -------------
+// Checks: all four setup steps and Coming next render inside the dialog; a 90-letter body, body2 or item is never cut (every word drawn, no
+// "..."); the same count is the same picture and the motion settles by count 1; the art fallback (no 5e pieces, no portrait) still draws
+// every word. Desk renders only with JSP_SHOTS (+ JSP_DATA for the disc's art): private, never committed.
+#include "../port/jsp/jsp_ghost_ui.h"   // lane 5's Coming next lines (jgw::next_card_line)
+namespace lane5e {
+using namespace jptskin;
+static Ws5eArt art5e()
+{
+    Ws5eArt w;
+    for (int i = 0; i < 3; i++) w.chip[i] = solid(64, 32, 160, 200, 170, 255);
+    w.mark = solid(28, 26, 120, 120, 120, 255); w.check = solid(28, 26, 200, 20, 20, 255); w.cleared = solid(512, 11, 200, 60, 20, 255);
+    w.frame = solid(140, 110, 230, 180, 20, 255); w.frame_mask = solid(120, 90, 0, 0, 0, 255);
+    w.name_pl = solid(261, 40, 40, 40, 40, 255);
+    return w;
+}
+static std::string words_of(const std::vector<std::string>& v) { std::string o; for (const std::string& s : v) o += (o.empty() ? "" : " ") + s; return o; }
+static std::string squash(const std::string& s) { std::string o; for (char c : s) if (c != ' ') o += c; return o; }
+static WsView next_view(bool rebuild_row = false)
+{
+    WsView nx; nx.screen = 4; nx.card.kind = 1; nx.card.title = "Coming next"; nx.card.act1 = "OK";
+    for (int i = 0; i < jgw::kNextCount; i++) nx.card.lines.push_back(jgw::next_card_line(i, rebuild_row));   // lane 5's own strings
+    return nx;
+}
+static const char* const kW90 = "Your ghost KAZE plays like you: guards up close, long combos, dashes in when you are open.";
+static const char* const kW90b = "Saved on this PC only and never uploaded anywhere. You can switch it off any time you like";
+static const char* const kN90 = "Wake-up and punish choices: pick what it does on wake-up, after a block and when it is hit";
+static void check_all(const Set& S, const char* tag)
+{
+    const WsRect d = ws_geom(S, lane5c::setup_view(1)).dialog;
+    CHECK(std::strlen(kW90) == 90 && std::strlen(kW90b) == 90 && std::strlen(kN90) == 90);
+    // every step renders, inside the dialog, every word drawn whole (90 letters too), the same count = the same picture
+    for (int st = 1; st <= 4; st++) for (int longer = 0; longer < 2; longer++) for (int face = 0; face < 2; face++) {
+        WsView v = lane5c::setup_view(st); v.name = "KAZE"; v.portrait = face ? 7 : -1;
+        if (longer) { v.setup.body = kW90; v.setup.body2 = kW90b; }
+        std::vector<std::string> sink; ws5c_sink() = &sink;
+        const Pic p = paint_ws_dialog(S, v, 1.0f);
+        ws5c_sink() = nullptr;
+        CHECK(p.w == d.w && p.h == d.h && p.x == d.x && p.y == d.y);
+        const std::string all = squash(words_of(sink));
+        CHECK(all.find(squash(v.setup.body)) != std::string::npos);
+        CHECK(all.find(squash(v.setup.body2)) != std::string::npos);
+        CHECK(all.find("...") == std::string::npos);
+        if (st == 1) CHECK(all.find("KAZE") != std::string::npos);
+        for (const std::string& w : sink) CHECK(!lane5c::has_record(w));
+        const Pic q = paint_ws_dialog(S, v, 1.0f), h0 = paint_ws_dialog(S, v, 0.4f), h1 = paint_ws_dialog(S, v, 0.4f);
+        CHECK(p.px == q.px && h0.px == h1.px);
+    }
+    // Coming next: every item whole (a 90-letter one too), deterministic, the rows settle by count 1
+    WsView nx = next_view();
+    nx.card.lines.back() = kN90;
+    std::vector<std::string> sink; ws5c_sink() = &sink;
+    const Pic a = paint_ws_dialog(S, nx, 1.0f);
+    ws5c_sink() = nullptr;
+    const std::string all = squash(words_of(sink));
+    for (const std::string& l : nx.card.lines) CHECK(all.find(squash(l)) != std::string::npos);
+    CHECK(all.find("...") == std::string::npos);
+    for (const std::string& w : sink) CHECK(!lane5c::has_record(w));
+    CHECK(a.px == paint_ws_dialog(S, nx, 1.0f).px && paint_ws_dialog(S, nx, 0.3f).px == paint_ws_dialog(S, nx, 0.3f).px);
+    CHECK(a.px != paint_ws_dialog(S, nx, 0.0f).px);
+    // every row inside the window's inner panel (between the rule and the button row), in order, none overlapping; the stock list and the long one
+    const WsView qs[3] = { next_view(false), next_view(true), nx };
+    for (int qi = 0; qi < 3; qi++) {
+        const WsView& q = qs[qi];
+        if (qi < 2) {   // lane 5's lines: every word drawn, no "..."
+            std::vector<std::string> sk; ws5c_sink() = &sk; (void)paint_ws_dialog(S, q, 1.0f); ws5c_sink() = nullptr;
+            const std::string got = squash(words_of(sk));
+            for (const std::string& l : q.card.lines) CHECK(!l.empty() && l.find(": ") != std::string::npos && got.find(squash(l)) != std::string::npos);
+            CHECK(got.find("...") == std::string::npos);
+        }
+        const std::vector<Ws5eNextRow> rows = ws5e_next_layout(S, q.card, float(d.w));
+        CHECK(rows.size() == std::min<size_t>(7, q.card.lines.size()));
+        float prev = kWs5eNextTop;
+        for (const Ws5eNextRow& r : rows) { CHECK(r.y >= prev - 0.01f && r.y + r.h <= kWs5eNextBot + 0.01f && r.h > 0 && r.f.sc >= 0.5f); prev = r.y + r.h; }
+        if (qi < 2) for (size_t i = 0; i < rows.size(); i++) CHECK(rows[i].f.l.size() == 1 && rows[i].f.sc >= 0.6f);   // the stock lines: one line each, full size
+    }
+    std::printf("lane 5e checks (%s): done\n", tag);
+}
+static void sheet5e(const Ws5eArt& w, const std::string& path)
+{
+    Canvas c; c.make(1280, 720);
+    float x = 10, y = 10, rh = 0;
+    auto put = [&](const Image& im) { if (!im.ok()) return; if (x + im.w > 1270) { x = 10; y += rh + 10; rh = 0; } c.image(im, x, y, float(im.w), float(im.h), 1.0f); x += im.w + 10; rh = std::max(rh, float(im.h)); };
+    for (const Image& i : w.chip) put(i);
+    put(w.mark); put(w.check); put(w.cleared); put(w.frame); put(w.frame_mask); put(w.name_pl);
+    const Pic p = finish(c, 0, 0); ::ppm(path, { &p }, std::vector<uint8_t>(), 0, 0);
+}
+static void shots(const Set& S, const std::string& d, const char* tag)
+{
+    const Pic gd = paint_ws_guide(S, lane5c::all_keys());
+    auto one = [&](const std::string& name, const WsView& v, float count) {
+        const Pic dl = paint_ws_dialog(S, v, count);
+        ::ppm(d + tag + "_" + name + ".ppm", { &dl, &gd }, std::vector<uint8_t>(), 0, 0);
+    };
+    for (int st = 1; st <= 4; st++) for (float t : { 0.0f, 0.5f, 1.0f }) {
+        WsView v = lane5c::setup_view(st); v.name = "KAZE"; v.portrait = 7;
+        one("setup" + std::to_string(st) + "_c" + std::to_string(int(t * 10)), v, t);
+    }
+    {   WsView v = lane5c::setup_view(1); v.name = "KAZE"; v.portrait = -1; v.setup.body = kW90; v.setup.body2 = kW90b;
+        one("setup1_long", v, 1.0f); }
+    for (float t : { 0.0f, 0.4f, 1.0f }) one("coming_next_c" + std::to_string(int(t * 10)), next_view(), t);
+    one("coming_next_rebuild", next_view(true), 1.0f);
+    {   WsView nx = next_view(); nx.card.lines.back() = kN90; one("coming_next_long", nx, 1.0f); }
+}
+static int run()
+{
+    using namespace lane5c;
+    const jpart::Art a = art5c(); const jpart::MenuA m = menu5c(); const jlface::Faces none;
+    Set S = set5c(a, m, none);
+    check_all(S, "synthetic, no 5e art");
+    S.extra.w5e = art5e(); S.extra.portrait[7] = solid(256, 220, 90, 140, 200, 255);
+    check_all(S, "synthetic, 5e art");
+    const char* dir = std::getenv("JSP_SHOTS");
+    const char* data = std::getenv("JSP_DATA");
+    if (dir && *dir && data && *data) {
+        const std::string d = std::string(dir) + "/";
+        jpart::DirIo io(data); std::vector<std::string> log;
+        jpart::Art da = jpart::load_art(io, log);
+        Set D; D.art = &da; D.extra = load_extra(io, log); load_words(io, D.words, log);
+        const jpart::MenuA ma = jpart::load_menu_a(io, log); const jlface::Faces fa = jlface::build_all(ma, &da.font);
+        D.menu = &ma; D.faces = &fa;
+        const Ws5eArt& w = D.extra.w5e;
+        std::printf("lane 5e desk: chips %d, marks %d, numerals %d, frame %d, name plate %d, cleared %d\n", int(w.chips_ok()), int(w.marks_ok()),
+                    int(D.extra.w5c.steps_ok()), int(w.frame_ok()), int(w.name_pl.ok()), int(w.cleared.ok()));
+        for (const std::string& l : log) std::printf("  %s\n", l.c_str());
+        sheet5e(w, d + "art_5e_sheet.ppm");
+        if (D.usable()) {
+            check_all(D, "disc"); shots(D, d, "disc");
+            Set F = D; F.extra.w5e = Ws5eArt(); F.extra.w5c = Ws5cArt(); check_all(F, "disc, no 5c / 5e art"); shots(F, d, "fallback");
+        }
+    }
+    return 0;
+}
+[[maybe_unused]] static const int registered = run();
+}  // namespace lane5e
