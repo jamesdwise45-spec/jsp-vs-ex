@@ -428,7 +428,7 @@ static WsView simple_view(int sel)
     v.rtitle = "Simple";
     auto row = [](const char* l, const char* val, int kind, int type) { WsRow r; r.label = l; r.value = val; r.kind = kind; r.type = type; return r; };
     v.rows = { row("Style", "Defensive", 0, 0), row("Aggression", "+1  (Suggested +2)", 0, 1), row("Defence", "+2  Suggested", 0, 1), row("Combos", "0", 0, 1),
-               row("Still you", "86%", 2, 2), row("Your ghost here", "Mid, you attack", 0, 3), row("Use suggested", "Apply 2", 1, 4), row("Reset to suggested", "Select", 1, 5) };
+               row("Original play", "86%", 2, 2), row("Your ghost here", "Mid, you attack", 0, 3), row("Use suggested", "Apply 2", 1, 4), row("Reset to suggested", "Select", 1, 5) };
     v.rows[1].step = 1; v.rows[1].sugg_step = 2; v.rows[1].sugg = true;
     v.rows[2].step = 2; v.rows[2].sugg_step = 2; v.rows[2].sugg = true;
     v.rows[3].step = 0;
