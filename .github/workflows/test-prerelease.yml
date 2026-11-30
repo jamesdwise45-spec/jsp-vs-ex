@@ -74,17 +74,49 @@ jobs:
           cat > notes.md <<EOF
           Online test build $VERSION of draft PR Tsamiuy/jsp-vs-ex#248 (rollback for Online Battle). Not an official release of the project.
 
-          ## New in test16
+          ## J-Stars Victory VS+ PC port, test16
 
+          ### Install
           - **Uninstall test15 first** (Start menu > Uninstall JSP Fan Revival), then run the new jsp-setup.exe. The main menu's lower right corner must say 0.7.1-test16 on every PC. **Everyone in the room needs test16.**
-          - **Fixed: the "stuck calling 0x0000000F" end of a fight.** In test15 a long online fight could end with this message. The cause was a race with the game's background file and sound threads during rollback. It is fixed. Please keep sending support bundles.
-          - **Resolution picked for your screen.** On the first start, the game picks a render scale that suits your screen and graphics card. A choice you already made is kept.
-          - **Safe mode for that pick.** If the picked scale runs too slowly in fights, the game steps it down by one for the next start and tells you on the main menu. If you choose a scale yourself, it is never changed.
-          - **Sharper picture at higher scales.** When the render scale is above 1, the picture is now properly scaled down to your window, so edges are smoother. DOWNSAMPLE=0 in play_settings.txt brings back the old look.
-          - **New graphics options, all off.** test16 has new look options (cel shading, effects, shadows, frame pacing). They are all off unless you turn them on, and they only change the picture, never the fight.
-          - **Training menu in the game's own art.** The Training pause menu now uses the game's own pictures and font.
-          - **Ghost Training (new, offline only).** In Training, on the opponent's COM Level row, press Right past 5 stars to pick Ghost. A ghost match is always a standard match: real KOs, the normal timer, no Training cheats. It is 1 player only and gives no rewards. It never runs online.
-          - **Record my fights (off by default).** The Training pause menu has a Record my fights row. It records your offline fights so we can build ghosts. It never records online. Support bundles include the recordings.
+
+          ### Fixes
+          - Online crash fixed: the game could close mid-match. The cause was a race between rollback and the game's background disc threads. Rollback now holds those threads still while it saves and restores, and waits until the disc loader is idle at each frame. Tested in full online matches.
+          - Rematch fix: after a rollback 1v1, if one player picks Leave and the other picks Fight again, the next fight no longer falls back to delay netcode and 2v2.
+          - Training: the ○ button no longer briefly opens the game's pause list on a busy PC.
+          - Training: the "Support Cooldown" row is now "Infinite Support" (On = no cooldown, Off = normal cooldown).
+          - Known: inviting a partner in Ranked doesn't work yet. Use a Friendly Match room to play with a friend.
+          - Known: online, a match can pause briefly while the game loads from disc.
+
+          ### Ghost Training (new)
+          - In Training, the pause menu offers "Fight <ghost> (Level)". The first pause takes you straight there.
+          - A ghost is a CPU opponent built from a real player's recorded matches.
+          - Ghost matches are standard 1v1 matches with no rewards. Your record against each ghost is kept on your PC.
+          - After a match you can see where you lost and practise that spot.
+          - Your own offline matches can be recorded to build your own ghost. It asks first and is off until you turn it on. In local 2-player, both players are recorded under their own names.
+          - Your recordings are included in the support bundle.
+
+          ### New menus
+          - The pause, Training and Ghost menus have a new look, drawn from the game's own art at run time.
+
+          ### Graphics
+          - First start picks a good resolution for your screen, with a safe mode if something goes wrong.
+          - Downsampling is on by default when the render scale is above 1.
+          - New "Remaster (recommended)" box at the top of the launcher's Graphics tab: tick it for the improved look (sharper image, smoother cel edges, softer effects and shadows, colour grading, bloom and lighting), untick it to go back to stock.
+          - Every graphics option only changes how the game looks on your screen. None affects online matches. Ranked stays 16:9.
+
+          ### HD texture pack (separate download, US disc only)
+          - The HD pack is attached below as numbered volume files (jsphd-<version>.pak.000, .001, ...), each with a .sha256 file.
+          - To install:
+            1. Download every volume.
+            2. Optional: check each one with \`certutil -hashfile <file> SHA256\` against its .sha256 file.
+            3. Make a folder named \`hdtex\` next to jsp-launcher.exe and put all the volumes in it.
+          - The pack only unlocks with your own US disc (BLUS31519). With any other disc the game uses the original textures.
+          - HD textures switch on once the pack is in the folder. You can untick "HD textures" in the launcher.
+          - The launcher's Graphics tab shows the pack status.
+          - Some menu screens (Gallery, J-Adventure, Shop, Customize) still use the original textures in this pack.
+
+          ### If something breaks
+          Start menu > "Make a support bundle", then send us the zip.
 
           ## From test15
 
