@@ -504,8 +504,6 @@ inline const char* row_label(int id)
     case G_HOUSE: return "House ghost filled in";
     case G_CPU: return "CPU filled in";
     case G_PUNISH: return "Learned to punish you";
-    case G_WINS: return "Wins - losses";
-    case G_VS: return "Your record";
     case G_DELETE: return "Delete my recordings";
     case G_LOST: return "Where you took damage";
     case G_GOTO: return "Their go-to punish";
@@ -528,8 +526,6 @@ inline const char* row_help(int id)
     case G_RECORD: return kRecordHelp;
     case G_BACK: return "Restarts this fight with the practice rules and your settings as they were.";
     case G_SURE: return "How much of the ghost's play this answer comes from.";
-    case G_WINS: return "Your wins and losses against ghosts this session. No J-Points or records.";
-    case G_VS: return "Your wins and losses against this ghost at this level, kept on this PC (ghost_progress.txt).";
     case G_DELETE: return "Deletes every fight recording on this PC. Cross, then Cross again to confirm.";
     case G_LOST: return "Where the ghost did most of its damage to you in the last match.";
     case G_GOTO: return "The moves the ghost hit you with right after your attacks, most used first.";
@@ -600,6 +596,8 @@ struct Progress {
         else { r->losses++; r->streak = 0; }
     }
 };
+// NEVER SHOWN (the owner 2026-11-30: no win / loss data on screen; G_VS is in no row list). Kept only so the glue's old G_VS case still
+// builds until lane 4 drops it; delete with that case.
 inline std::string vs_value(const Progress::Row* r)
 {
     if (!r) return "No matches yet";
