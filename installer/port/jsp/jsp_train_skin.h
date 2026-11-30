@@ -1490,29 +1490,38 @@ inline const Canvas& ws5c_window(const Set& S, int W, int H)
     bkey = key;
     return base;
 }
-// an action capsule: its glyph and words; primary = the yellow button glow (carsol_000) with ink words, else a faint glow with white words,
+// an action capsule: its glyph and words; primary = the yellow button glow (carsol_000), else the same glow faint,
 // plain = no glow (Circle: back). Returns its width (measure only when c is null).
-inline float ws5c_capsule(Canvas* c, const Set& S, float x, float y, int glyph, const std::string& word, int kind)
+inline float ws5c_capsule(Canvas* c, const Set& S, float x, float y, int glyph, const std::string& word, int kind, float sc = 0.78f)
 {
-    const float sc = 0.78f, gh = 28, h = 42;
+    const float gh = 28 * sc / 0.78f, h = 42;
     const Ws5cGlyph g = ws5c_glyph(S, glyph);
     const std::string w = ws_fit(S, word, 300, sc);
     const float bw = 24 + ws5c_glyph_w(S, g, gh, sc) + 8 + ws_tw(S, w, sc) + 24;
     if (!c) return bw;
     const jpart::Art& a = *S.art;
-    if (kind < 2 && a.carsol.ok()) c->image(a.carsol, 0, 0, float(a.carsol.w), float(a.carsol.h), x, y, bw, h, kind == 0 ? 1.0f : 0.45f, jpskin::GLOW);
+    if (kind < 2 && a.carsol.ok()) {   // the glow and its mirror: bright across the whole capsule, soft at both ends
+        static thread_local std::string mk; static thread_local Image mir;
+        const std::string k = ws5c_fp(a.carsol); if (k != mk) { mir = mirror_x(a.carsol); mk = k; }
+        const float al = kind == 0 ? 1.0f : 0.45f;
+        c->image(a.carsol, 0, 0, float(a.carsol.w), float(a.carsol.h), x, y, bw * 0.5f, h, al, jpskin::GLOW);
+        c->image(mir, 0, 0, float(mir.w), float(mir.h), x + bw * 0.5f, y, bw * 0.5f, h, al, jpskin::GLOW);
+    }
     else if (kind < 2) band(*c, a, x, y, bw, h, 1.0f);
-    const float gx = ws5c_glyph_draw(*c, S, g, x + 24, y + (h - gh) / 2, gh, sc, kind == 0 ? kWsInk : kWsWhite, 1.0f);
-    ws5c_say(*c, S, gx + 8, y + h / 2 + 9, w, sc, kind == 0 ? kWsInk : kind == 1 ? kWsWhite : kWsGrey, 1.0f, kind != 0);
+    // white words with the soft drop on every capsule: carsol_000 is brightest at its ends, so ink words would sink into its dark middle
+    const float gx = ws5c_glyph_draw(*c, S, g, x + 24, y + (h - gh) / 2, gh, sc, kWsWhite, 1.0f);
+    ws5c_say(*c, S, gx + 8, y + h / 2 + 9, w, sc, kind < 2 ? kWsWhite : kWsGrey, 1.0f, true);
     return bw;
 }
 struct Ws5cCap { int glyph; std::string word; int kind; };
 inline void ws5c_capsules(Canvas& c, const Set& S, float W, float y, const std::vector<Ws5cCap>& caps)
 {
     std::vector<Ws5cCap> v; for (const Ws5cCap& k : caps) if (!k.word.empty()) v.push_back(k);
-    float tot = 0; for (const Ws5cCap& k : v) tot += ws5c_capsule(nullptr, S, 0, 0, k.glyph, k.word, k.kind) + 18;
+    // the largest size at which the row fits inside the window's frame (never past its edges)
+    float sc = 0.78f, tot = 0;
+    for (;; sc -= 0.04f) { tot = 0; for (const Ws5cCap& k : v) tot += ws5c_capsule(nullptr, S, 0, 0, k.glyph, k.word, k.kind, sc) + 18; if (tot - 18 <= W - 90 || sc < 0.5f) break; }
     float x = (W - (tot - 18)) / 2;
-    for (const Ws5cCap& k : v) x += ws5c_capsule(&c, S, x, y, k.glyph, k.word, k.kind) + 18;
+    for (const Ws5cCap& k : v) x += ws5c_capsule(&c, S, x, y, k.glyph, k.word, k.kind, sc) + 18;
 }
 // the share's fill on the game's volume bar (grade_ar_000 track, grade_ar_001 fill cut to the share)
 inline void ws5c_bar(Canvas& c, const Set& S, float x, float y, float w, float h, double p)
@@ -1602,7 +1611,7 @@ inline void ws5c_paint_setup(Canvas& c, const Set& S, const WsSetup& s, float co
     // the heading on the Main Menu's gold sweep, which grows with the count; the flame at its head
     const float sw = 260 + 300 * e;
     if (m && m->sweep.ok()) c.image(m->sweep, L - 40, 40, sw, 44, 1.0f);
-    if (m && m->fire.ok()) c.image(m->fire, L - 70, 26, 120, 72, 0.6f + 0.4f * e, jpskin::GLOW);
+    if (m && m->fire.ok()) c.image(m->fire, L - 48, 28, 104, 64, 0.6f + 0.4f * e, jpskin::GLOW);
     const jlface::Face* on = S.faces ? &S.faces->on : nullptr;
     if (on) ws5c_face(c, S, on, L + 40, 74, head, 27, cx0 - L - 70, 1.0f, true);
     else ws5c_say(c, S, L + 40, 72, ws_fit(S, head, cx0 - L - 70, 0.9f), 0.9f, kWsInk);
