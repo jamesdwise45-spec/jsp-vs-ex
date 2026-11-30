@@ -306,6 +306,7 @@ std::vector<Item> scan(int ch)
 jgt::Flow g_flow;
 jgt::Rules g_rules;
 jgt::Consent g_consent;
+jgt::Consent g_online;              // GT1: "Also record online matches" (JSP_GHOST_RECORD_ONLINE), only with g_consent on
 bool g_consent_read = false;
 std::vector<Item> g_list; int g_list_char = -2; int g_pick = 0;
 std::string g_armed_path;           // the ghost the driver holds
@@ -456,22 +457,30 @@ void read_consent()
     g_consent_read = true;
     char v[8] = {};
     g_consent = jgt::Consent(jsp_setting_get("JSP_GHOST_RECORD", v, sizeof v) && v[0] == '1');
+    char o[8] = {};
+    g_online = jgt::Consent(g_consent.on() && jsp_setting_get("JSP_GHOST_RECORD_ONLINE", o, sizeof o) && o[0] == '1');
+}
+// one play_settings.txt key on (1) or removed, and live
+void save_key(const char* key, bool on, const char* what)
+{
+    std::string text, note, err;
+    if (!jps::io_load(text, note)) { say("%s: the settings file cannot be read: %s", what, note.c_str()); }
+    else {
+        jps::File f = jps::File::parse(text);
+        if (on) f.set(key, "1"); else f.erase(key);
+        if (!jps::io_save(f.text(), err)) say("%s: not saved: %s", what, err.c_str());
+    }
+    jsp_setting_set_live(key, on ? "1" : "");
 }
 void save_record(bool on)
 {
-    std::string text, note, err;
-    if (!jps::io_load(text, note)) { say("Record my fights: the settings file cannot be read: %s", note.c_str()); }
-    else {
-        jps::File f = jps::File::parse(text);
-        if (on) f.set("JSP_GHOST_RECORD", "1"); else f.erase("JSP_GHOST_RECORD");
-        if (!jps::io_save(f.text(), err)) say("Record my fights: not saved: %s", err.c_str());
-    }
-    jsp_setting_set_live("JSP_GHOST_RECORD", on ? "1" : "");
+    save_key("JSP_GHOST_RECORD", on, "Record my fights");
     jsp_ghost_rec_runtime(-1, on ? 1 : 0);
     say("Record my fights %s", on ? "on (the player agreed in the Training menu)" : "off");
+    if (!on && g_online.on()) { g_online = jgt::Consent(false); save_key("JSP_GHOST_RECORD_ONLINE", false, "Also record online matches"); say("Also record online matches off (Record my fights is off)"); }
 }
 
-std::vector<int> rows_now() { return jgt::rows_for(g_flow.live(), g_flow.drill(), have_panel()); }
+std::vector<int> rows_now() { return jgt::rows_for(g_flow.live(), g_flow.drill(), have_panel(), jgt::online_row(g_consent)); }
 int id_of(int row) { const std::vector<int> r = rows_now(); return row >= 0 && row < (int)r.size() ? r[(size_t)row] : -1; }
 
 jgt::Think think_now(jgh::Stats* st)
@@ -694,6 +703,7 @@ extern "C" int jsp_ghost_menu_kind(int row)
     std::string w;
     const int id = id_of(row);
     if (id == jgt::G_RECORD) return jgt::kValue;   // the recorder has its own offline gate; the row works in 2 Players too
+    if (id == jgt::G_ONLINE) { read_consent(); return jgt::online_row(g_consent) ? jgt::kValue : jgt::kLocked; }
     if (id == jgt::G_DELETE) return jgt::kAction;  // files on this PC only
     if (!usable(&w)) return jgt::kLocked;
     if (post_match() && (id == jgt::G_START || id == jgt::G_BACK || id == jgt::G_DRILL)) return jgt::kLocked;
@@ -712,6 +722,7 @@ extern "C" const char* jsp_ghost_menu_help(int row)
     const int id = id_of(row);
     std::string w;
     if (id == jgt::G_DELETE && g_del.asked()) return "Cross again deletes every fight recording on this PC. Any other button: no.";
+    if (id == jgt::G_ONLINE) { read_consent(); return jgt::online_row(g_consent) ? jgt::online_help(g_online) : "Turn on Record my fights first."; }
     if (id == jgt::G_LOST) { g_val = jgt::lost_help(panel_report()); return g_val.c_str(); }
     if (id == jgt::G_GOTO) { g_val = jgt::goto_help(panel_report()); return g_val.c_str(); }
     if (post_match() && (id == jgt::G_DRILL || id == jgt::G_START || id == jgt::G_BACK)) return "After the Results: pick the game's Rematch first, then Practice this from the pause menu.";
@@ -753,7 +764,7 @@ extern "C" const char* jsp_ghost_menu_value(int row)
 {
     const int id = id_of(row);
     std::string w;
-    if (id != jgt::G_RECORD && id != jgt::G_DELETE && !usable(&w)) { g_val = w; return g_val.c_str(); }
+    if (id != jgt::G_RECORD && id != jgt::G_ONLINE && id != jgt::G_DELETE && !usable(&w)) { g_val = w; return g_val.c_str(); }
     ensure_list();
     jgh::Stats st; jgt::Think t;
     if (id >= jgt::G_THINK1) t = think_now(&st);
@@ -766,6 +777,7 @@ extern "C" const char* jsp_ghost_menu_value(int row)
     case jgt::G_GOTO: g_val = jgt::goto_value(panel_report()); break;
     case jgt::G_DRILL: g_val = jgt::drill_value(panel_report(), g_flow.drill()); break;
     case jgt::G_RECORD: read_consent(); g_val = g_consent.value(); break;
+    case jgt::G_ONLINE: read_consent(); g_val = jgt::online_row(g_consent) ? g_online.value() : "Off"; break;
     case jgt::G_THINK1: case jgt::G_THINK2: case jgt::G_THINK3: g_val = jgt::reply_value(t, id - jgt::G_THINK1); break;
     case jgt::G_SURE: g_val = jgt::confidence_value(t); break;
     case jgt::G_PLAYED: g_val = jgt::summary_played(st); break;
@@ -785,7 +797,13 @@ extern "C" void jsp_ghost_menu_change(int row, int dir)
 {
     const int id = id_of(row);
     g_go = 0;
-    if (id == jgt::G_RECORD) { read_consent(); if (g_consent.press(dir)) save_record(g_consent.on()); return; }
+    if (id == jgt::G_RECORD) { read_consent(); if (g_consent.press(dir)) save_record(g_consent.on()); g_gen++; return; }
+    if (id == jgt::G_ONLINE) {   // GT1: only once Record my fights is consented; the recorder reads it at the next start
+        read_consent(); if (!jgt::online_row(g_consent)) return;
+        if (g_online.press(dir)) { save_key("JSP_GHOST_RECORD_ONLINE", g_online.on(), "Also record online matches");
+                                   say("Also record online matches %s", g_online.on() ? "on (the player agreed in the Training menu; from the next start)" : "off"); }
+        return;
+    }
     if (id == jgt::G_DELETE) {   // GT1: Cross asks, a second Cross deletes every recording on this PC
         if (g_del.press(dir)) { const int n = recordings(true); char b[16]; std::snprintf(b, sizeof b, "%d", n); say("Delete my recordings: %s files deleted", b); g_rec_files = -1; }
         return;
@@ -851,7 +869,7 @@ extern "C" void jsp_ghost_menu_opened(int game_row)
 }
 extern "C" void jsp_ghost_menu_closed(void)
 {
-    g_consent.forget_ask(); g_del.forget(); g_rec_files = -1;
+    g_consent.forget_ask(); g_online.forget_ask(); g_del.forget(); g_rec_files = -1;
     if (g_explain_shown) { g_explain_shown = false; read_progress(); if (!jgt::explainer_seen(g_prog)) { jgt::mark_explainer_seen(&g_prog); save_progress(); } }
 }
 
