@@ -8,7 +8,7 @@
 //   2. Desync first: when one batch of session events holds a Desync and a Disconnected (the PC that found the split leaves right after it), the Desync is handled
 //      first, so the log and the report name it (room 38: the PC that split saw only "Connection lost").
 //   3. Helper-thread register write-back: why one was skipped (the log line of every skip).
-//   4. Loader boundary wait (JSP_NET_LOADER_WAIT, off by default): the bounded wait for the file loader thread at its idle site, with an off switch for the match after
+//   4. Loader boundary wait (JSP_NET_LOADER_WAIT, on by default since test16): the bounded wait for the file loader thread at its idle site, with an off switch for the match after
 //      kLoaderMissesOff timeouts in a row (a loader that never goes idle at a boundary must not cost every tick its timeout).
 #pragma once
 #include <algorithm>
@@ -94,9 +94,21 @@ inline const char* regs_skip_name(RegSkip s)
 
 // ---- 4. Loader boundary wait ------------------------------------------------------------------------------------------------------------------------------------
 constexpr uint32_t kLoaderIdleLr = 0x0052E658u;   // sp_file_server_load_thread's idle wait (room 34: where it sat at a clean save)
-constexpr double kLoaderWaitMs = 100.0;           // per boundary
+// FIX (test16, loader determinism barrier; crifs-b-2b desync at tick 3908, camera, after "loader still busy after 100 ms" on both PCs): a loader job that spans a
+// tick boundary finishes on the PC's timing, so its result lands on different ticks on the two PCs. The boundary now waits until the loader is idle up to
+// kLoaderWaitMs = 2000 (was 100): a job taken in tick T is done before T + 1 runs, on every PC and in every re-run.
+constexpr double kLoaderWaitMs = 2000.0;          // per boundary
 constexpr int kLoaderMissesOff = 3;               // timeouts in a row that turn the wait off for the rest of the match
 inline bool loader_idle(bool alive, uint32_t kind, uint32_t lr) { return !alive || (kind != 0 && lr == kLoaderIdleLr); }   // an ended loader waits for nothing
+// FIX (test16): the exact test. The idle loop (func at 0x0052E5xx) waits through the call at 0x0052E654, then reads its job word [r24 + 0x34] (r24 = its server
+// object, callee-saved): nonzero = a job is posted and it runs it next. A loader in its wait with the word set is NOT idle (the old test passed it, and the job
+// then ran during the next tick on the PC's timing). word_known = false (r24 not readable): the old test.
+constexpr uint32_t kLoaderJobWord = 0x34u;
+inline bool loader_idle_exact(bool alive, uint32_t kind, uint32_t lr, bool word_known, uint32_t word)
+{
+    if (!loader_idle(alive, kind, lr)) return false;
+    return !alive || !word_known || word == 0;
+}
 struct LoaderGate {
     int misses = 0; bool off = false; uint64_t waits = 0, timeouts = 0;
     // The outcome of one boundary's wait (idle = the loader was seen idle on two samples in a row inside the bound). True when this outcome turned the wait off.

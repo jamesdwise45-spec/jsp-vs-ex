@@ -2091,8 +2091,11 @@ extern "C" int jsp_snapshot_init(uint32_t hash_start, uint32_t hash_n)
     // FIX (test13): a moved thread outside the safe prefixes is waited for up to JSP_SNAPSHOT_SITE_REFUSE_MS, then the restore is refused (0 = off: the give-up above)
     ev = std::getenv("JSP_SNAPSHOT_SITE_REFUSE_MS"); if (ev && *ev) g_cfg.site_refuse_ms = (unsigned)std::strtoul(ev, nullptr, 10);
     ev = std::getenv("JSP_SNAPSHOT_SITE_SAFE"); if (ev) g_site_safe = ev;
+    // FIX (test16, int16-proof-b): the file loader idle at the save and inside a job at the restore comes back when the job ends: the long wait, not the refusal
+    // (jsy::Cfg::idle_lr). JSP_SNAPSHOT_SITE_IDLE=0 = the test15 rule.
+    ev = std::getenv("JSP_SNAPSHOT_SITE_IDLE"); if (!(ev && ev[0] == '0')) for (uint32_t lr : {0x0052E658u, 0x00578568u, 0x00538218u, 0x00644F28u}) g_cfg.add_idle(lr);   // the loader's idle wait (jrg::kLoaderIdleLr), the job server's receive (int16-proof-b host: tid 3 0x00578568 -> 0x00592438), the job workers' and the video server's waits (default_roles)
     if (g_cfg.block_site && g_cfg.site_refuse_ms)
-        std::fprintf(stderr, "[snap] site rule: a restore waits %u ms for a moved thread named \"%s\"*, %u ms for any other, then is refused (the fight ends)\n", g_cfg.site_wait_ms, g_site_safe.c_str(), g_cfg.site_refuse_ms);
+        std::fprintf(stderr, "[snap] site rule: a restore waits %u ms for a moved thread named \"%s\"*, %u ms for any other, then is refused (the fight ends); idle sites that wait the long time: %d (JSP_SNAPSHOT_SITE_IDLE)\n", g_cfg.site_wait_ms, g_site_safe.c_str(), g_cfg.site_refuse_ms, g_cfg.n_idle);
     ev = std::getenv("JSP_SNAPSHOT_SYNC_MS"); if (ev && *ev) g_sync_ms = (unsigned)std::strtoul(ev, nullptr, 10);
     ev = std::getenv("JSP_SNAPSHOT_SYNC_TRIES"); if (ev && *ev) g_sync_tries = (unsigned)std::strtoul(ev, nullptr, 10);
     ev = std::getenv("JSP_SNAPSHOT_QUIESCE"); g_quiesce = ev && *ev ? (ev[0] == '2' ? 2 : ev[0] == '1' ? 1 : 0) : 0;
