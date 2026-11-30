@@ -462,6 +462,7 @@ int main(int argc, char** argv)
         if (w.screen() == kScrWhy) { const std::vector<Model::GuideKey> k = w.guide(); CHECK(dialog_ok(k) && k.back().glyph == 1 && k.back().word == "Close" && k.front().glyph == 0); }
         else CHECK(!"the Why? card did not open");
         std::printf("  guide strip: setup %d steps, Coming next \"%s\", Why? card: dialog keys only\n", steps, next_keys.c_str());
+    }
     // rebuild: Rebuild my ghost (the owner 2026-11-30). Only the player's own side of their recordings counts (online _net ones too, never
     // the _opp side, another player's tag, another fighter or a quit); the row only for the player's own ghost where the glue allows it;
     // confirm, progress (screen 3, Circle cancels), the result card in plain words, never a win / loss word
