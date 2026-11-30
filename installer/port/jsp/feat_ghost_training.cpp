@@ -214,6 +214,7 @@ std::string g_val;                  // the returned value text
 jgt::Progress g_prog; bool g_prog_read = false;
 std::map<std::string, int> g_lv_mem;   // ghost file -> the level chosen for it (this session)
 jgt::Confirm g_del;
+jgt::BoxNudge g_nudge;                 // the game's Restart box: its cursor moved to Yes once per request (jsp_gt_pad)
 bool g_explain_shown = false;          // the explainer was on screen in this pause (marked seen when the menu closes)
 int g_rec_files = -1;                  // recordings on this PC (counted when the menu opens; -1 not yet)
 std::string progress_path()
@@ -585,6 +586,7 @@ extern "C" int jsp_ghost_menu_go(void) { const int r = g_go; g_go = 0; return r;
 // Restart row. Only the latter is a No.
 extern "C" void jsp_ghost_menu_opened(int game_row)
 {
+    g_nudge.reset();   // g7: the menu takes the pad while its windows are on, so the pad hook may not see the request end
     if (!g_flow.pending() || game_row != jgt::kGameRestart) return;
     say("the game's Restart was declined: nothing changes");
     if (g_time_was >= 0) set_time(g_time_was, nullptr);
@@ -601,7 +603,7 @@ extern "C" void jsp_ghost_menu_closed(void)
 // is moved from No to Yes once (jgt::box_nudge), so Cross starts the match. jsp_game.cpp game_pad_filter, port 0, after jsp_gt_tick.
 extern "C" void jsp_gt_pad(uint32_t port, uint16_t* b)
 {
-    static jgt::BoxNudge nudge;
+    jgt::BoxNudge& nudge = g_nudge;
     if (port != 0) return;
     if (!g_flow.pending()) { nudge.reset(); return; }
     int depth = -1, row = 0;
