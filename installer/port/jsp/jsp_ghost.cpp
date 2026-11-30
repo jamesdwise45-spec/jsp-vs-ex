@@ -67,6 +67,7 @@ int g_level = 4, g_slot = 2;
 uint32_t g_home = 3;   // the slot's own driver (3 CPU; 1 for Player 1 in the slot-0 test mode), put back when the ghost lets go
 unsigned g_modes = jgh::kAllowFreeBattle;   // JSP_GHOST_MODES
 bool g_trace_on = false;
+bool g_ngram_on = true;   // JSP_GHOST_NGRAM ("0" = off): the sequence layer when the ghost file has an ngrm section
 int g_norepeat = 0;     // JSP_GHOST_NOREPEAT (off = 0): jgh::Policy::set_no_repeat
 bool g_stars_on = false;   // JSP_GHOST_CPU_STARS=1: the CPU fallback's COM level follows the ghost level (jgh::fallback_com_level)
 int g_stars_saved = -1;    // the slot's own COM level (setup +0x18) while the ghost's is written, -1 = nothing written
@@ -141,6 +142,7 @@ void release(const char* why)
                     g.fight, why, s.ticks, s.decisions, 100 * s.src[0] / n, 100 * s.src[1] / n, 100 * s.src[2] / n, 100 * s.src[3] / n, 100 * s.src[4] / n,
                     100 * s.src[5] / n, 100 * s.src[6] / n, s.interrupts, s.punished, s.cpu_ticks, s.cls[0], s.cls[1], s.cls[2], s.cls[3], s.cls[4], s.cls[5],
                     s.cls[6], g.cam_miss, g.served, g.ai_calls, g.ai_served, g.ai_other, g.ticks ? g.us_sum / g.ticks : 0.0, g.us_max);
+        if (!g_ghost.ngram.empty()) std::printf("[ghost] fight %u: sequence layer %s: %u of %u decisions right after a hit used it\n", g.fight, g_ngram_on ? "on" : "off (JSP_GHOST_NGRAM=0)", s.ngram, s.decisions);
         if (g_norepeat) std::printf("[ghost] fight %u: anti-repetition (%d in a row) left out a repeated pick %u times\n", g.fight, g_norepeat, s.no_repeat);
         if (g.chk_n) std::printf("[ghost] fight %u: key map check on Player 1's input block (%u ticks): the block's word matched the mapped pad "
                                  "%.1f%% (same tick) / %.1f%% (tick before); stick mean error %.3f over %u ticks\n", g.fight, g.chk_n,
@@ -215,6 +217,7 @@ void start(uint32_t fight_no)
     const uint32_t seed = plausible(sp) ? vm_read32(sp + 0x1C) : 0;
     g.pol.reset(&g_ghost, (g_have_house && g_house.character == g_ghost.character) ? &g_house : nullptr, g_level, jgh::fight_seed(seed, g_ghost.sha, fight_no));
     g.pol.set_no_repeat(g_norepeat);
+    g.pol.set_ngram(g_ngram_on);
     g.refused = false; g.on = true;
     if (g_stars_on && g_slot != 0) {   // the CPU fallback (a miss: 30 ticks of the game's AI) at the ghost level's stars. ASSUMPTION: the AI reads the
         // setup slot's COM level (+0x18, 0..4 = 1..5 stars, feat_3v3.cpp) while the fight runs; a run must show it (offline only: a ghost never plays online)
@@ -299,6 +302,7 @@ extern "C" int jsp_ghost_play_install(void)
     if (jsp_setting_get(jgh::kLevelKey, v, sizeof v) && v[0] >= '1' && v[0] <= '4') g_level = v[0] - '0';
     if (jsp_setting_get(jgh::kSlotKey, v, sizeof v) && v[0] >= '0' && v[0] <= '3') g_slot = v[0] - '0';
     g_trace_on = jsp_setting_get(jgh::kTraceKey, v, sizeof v) && v[0] == '1';
+    g_ngram_on = !(jsp_setting_get(jgh::kNgramKey, v, sizeof v) && v[0] == '0');
     g_norepeat = jgh::parse_norepeat(jsp_setting_get(jgh::kNoRepeatKey, v, sizeof v) ? v : nullptr);
     g_stars_on = jsp_setting_get(jgh::kStarsKey, v, sizeof v) && v[0] == '1';
     { char mv[64] = {}; g_modes = jgh::parse_modes(jsp_setting_get(jgh::kModesKey, mv, sizeof mv) ? mv : nullptr); }

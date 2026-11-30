@@ -251,6 +251,41 @@ int main(int argc, char** argv)
         CHECK(lo < 3 || (sn.no_repeat > 0 && ln < lo));   // the plain ghost repeated 3+ times: the cap stepped in and shortened the run
         std::printf("anti-repetition (one situation): longest run %d off, %d with 2 (left out %u times in %u decisions)\n", lo, ln, sn.no_repeat, sn.decisions);
     }
+    // ---- the sequence layer (ngrm, test17): on by default when the file has one; off = the plain ghost exactly
+    {
+        CHECK(!g.ngram.empty());   // the synth build writes one
+        Ghost plain = g; plain.ngram.clear();
+        auto hits = [&](const Ghost& gh, bool on, std::vector<uint32_t>* stream, Stats* st) {
+            Policy p; p.reset(&gh, nullptr, 4, 99); p.set_ngram(on);
+            std::srand(11);
+            Obs me, op; me.ok = op.ok = true; me.hp = op.hp = me.hp_max = op.hp_max = 400000;
+            const int32_t acts[] = { 0, 10, 23, 35, 88, 60, 50 };
+            for (int t = 0; t < 8000; t++) {
+                if (t % 7 == 0) { me.act = acts[std::rand() % 7]; op.act = acts[std::rand() % 7]; }
+                me.x = (float)(std::rand() % 600) / 100.0f - 3; me.z = 0; op.x = 0; op.z = 1.5f; me.yaw = 90;
+                if (t % 23 == 0) op.hp -= 500;   // my hits land now and then
+                const Out o = p.tick(me, op, 0);
+                stream->push_back(((uint32_t)o.buttons << 16) | ((uint32_t)o.dir << 8) | ((uint32_t)o.mag << 4) | (o.cpu ? 1u : 0u));
+            }
+            *st = p.stats();
+        };
+        std::vector<uint32_t> on1, on2, off, pl; Stats a1, a2, a3, a4;
+        hits(g, true, &on1, &a1); hits(g, true, &on2, &a2); hits(g, false, &off, &a3); hits(plain, true, &pl, &a4);
+        CHECK(on1 == on2);                                     // deterministic
+        CHECK(off == pl && a3.ngram == 0 && a4.ngram == 0);   // off = a ghost without the section
+        std::printf("sequence layer: used in %u of %u decisions; stream %s the plain ghost's\n", a1.ngram, a1.decisions, on1 == off ? "SAME as" : "differs from");
+        CHECK(a1.ngram > 0 || on1 == off);
+        uint32_t ctx = 0; const Ghost::Ngram e0 = g.ngram[0];
+        CHECK(g.ngram_count(e0.prev, e0.next, &ctx) == e0.count && ctx >= e0.count && g.ngram_count(0xFFFE, 0, &ctx) == 0 && ctx == 0);
+        // a corrupt ngrm refuses the whole file (a known optional section is validated)
+        auto ng_off = [&](const std::vector<uint8_t>& d) { const uint8_t* b = d.data() + kHeader;
+            for (uint32_t i = 0; i < rd16(b); i++) if (rd32(b + 4 + 12 * i) == tag("ngrm")) return std::pair<size_t, uint32_t>(kHeader + rd32(b + 8 + 12 * i), rd32(b + 12 + 12 * i));
+            return std::pair<size_t, uint32_t>(0, 0); };
+        { auto d = good; auto o = ng_off(d); CHECK(o.first > 0); d[o.first] = 0xFF; d[o.first + 1] = 0xFF; reseal(d); CHECK(refused(d, "ngrm entry")); }
+        { auto d = good; auto o = ng_off(d); d[o.first + 6] = 1; reseal(d); CHECK(refused(d, "ngrm entry")); }
+        { auto d = good; auto o = ng_off(d); if (o.second >= 16) { std::swap_ranges(d.begin() + o.first, d.begin() + o.first + 8, d.begin() + o.first + 8); reseal(d); CHECK(refused(d, "ngrm order")); } }
+        CHECK(std::string(kNgramKey) == "JSP_GHOST_NGRAM" && kNgramBeta == 2.0);
+    }
     CHECK(parse_norepeat(nullptr) == 0 && parse_norepeat("") == 0 && parse_norepeat("0") == 0 && parse_norepeat("x") == 0 && parse_norepeat("12") == 0);
     CHECK(parse_norepeat("1") == 2 && parse_norepeat("3") == 3 && parse_norepeat("3\r\n") == 3 && parse_norepeat("9") == 9);
     CHECK(std::string(kNoRepeatKey) == "JSP_GHOST_NOREPEAT" && std::string(kStarsKey) == "JSP_GHOST_CPU_STARS");
