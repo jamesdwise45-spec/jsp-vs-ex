@@ -117,6 +117,30 @@ static void go_row(jgw::Model& m, int row)   // walk the cursor there with the p
     for (int k = 0; k < 40 && m.sel_row() != row; k++) m.press(jgw::kDown);
 }
 
+// a house-like ghost (the practice ghost): tables at level 2 only, no live fight to read (the glue answers nothing for "Right now");
+// keys: Mid range while you attack (guard / light / move) and Point blank while you move (light / move)
+struct HouseFake : Fake {
+    bool frozen_live = false;   // the glue reads another ghost live: an answer that never moves with the edits
+    PreviewOut preview(const jgd::DrillSpec* s) override {
+        previews++; last_preview = s; PreviewOut o;
+        if (!s && frozen_live) { o = Fake::preview(s); o.edited = o.plain; return o; }
+        o.situation = s ? "" : "Nothing to read yet: the match has not started."; return o; }
+    explicit HouseFake(bool tables = true) {
+        g.alias = "House"; g.mask = 0x1FF; g.matches = 0;
+        const int cls[3] = { jgh::kGuard, jgh::kLight, jgh::kMove };
+        for (int c : cls) { jgh::Action a; a.cls = uint8_t(c); a.ticks = 24; g.act.push_back(a); }
+        if (!tables) return;
+        auto key = [&](uint8_t d, uint8_t sv, uint8_t ov, std::vector<jgh::Choice> ch) {
+            uint8_t f[jgh::kFeats]; for (int i = 0; i < jgh::kFeats; i++) f[i] = jgh::kU;
+            f[jgh::fD] = d; f[jgh::fS] = sv; f[jgh::fO] = ov;
+            jgh::KeyEnt k; k.key = jgh::make_key(2, f); k.first = uint32_t(g.choi.size()); k.n = uint16_t(ch.size()); k.total = 0;
+            for (const jgh::Choice& c : ch) { g.choi.push_back(c); k.total = uint16_t(k.total + c.count); }
+            g.keys[2].push_back(k); };
+        key(2, jgh::kNeutral, jgh::kLight, { { 0, 30 }, { 1, 50 }, { 2, 20 } });
+        key(0, jgh::kNeutral, jgh::kMove, { { 1, 12 }, { 2, 8 } });
+        std::sort(g.keys[2].begin(), g.keys[2].end(), [](const jgh::KeyEnt& x, const jgh::KeyEnt& y) { return x.key < y.key; });
+    }
+};
 static bool read_file(const char* path, std::vector<uint8_t>* out)
 {
     FILE* fp = std::fopen(path, "rb"); if (!fp) return false;
@@ -579,6 +603,30 @@ int main(int argc, char** argv)
                                 std::printf("  rebuild: the synth ghost against itself changed %.0f%%\n", 100 * ghost_change(s, s)); } }
         }
         std::printf("  rebuild: own-side rules, row, confirm, progress, cancel, result and refusals checked\n");
+    }
+    // the Preview on the practice (house) ghost with no live situation (in-game walkthrough, test17): the showcase spots from its own tables
+    // fill the bars, a slider moves them, and "No preview yet" stays only for a ghost with no usable tables
+    {
+        HouseFake f; f.setup = true; f.own = false; Model m(&f); m.open();
+        const std::vector<Model::Spot> sc = m.showcase();
+        CHECK(sc.size() == 2 && sc[0].total == 100 && sc[0].f[jgh::fD] == 2 && sc[0].f[jgh::fO] == jgh::kLight);
+        const Model::Bars b0 = m.bars();
+        CHECK(b0.ok && b0.n == 3 && b0.situation.find("Nothing to read") == std::string::npos && b0.situation.find("you are attacking") != std::string::npos);
+        double g0 = -1; for (int i = 0; i < b0.n; i++) if (b0.words[i].find("Guard") == 0) g0 = b0.edited[i];
+        CHECK(g0 > 0);
+        go_row(m, find_row(m, R_SLIDER, jgh::kDef)); m.press(kRight); m.press(kRight);   // Defence +2
+        CHECK(f.prof.step[jgh::kDef] == 2);
+        const Model::Bars b1 = m.bars(); double g1 = -1, p1 = -1;
+        for (int i = 0; i < b1.n; i++) if (b1.words[i].find("Guard") == 0) { g1 = b1.edited[i]; p1 = b1.plain[i]; }
+        CHECK(b1.ok && g1 > g0 + 0.01 && std::fabs(p1 - g0) < 1e-9);                   // the edited bar grows, the plain one stays
+        go_row(m, find_row(m, R_PREVIEW)); m.press(kRight);                               // another spot: still bars (the glue's or the showcase)
+        CHECK(m.bars().ok);
+        std::printf("  house ghost, no live spot: \"%s\" guard %s to %s with Defence +2\n", b1.situation.c_str(), jgt::pct_word(g0).c_str(), jgt::pct_word(g1).c_str());
+        HouseFake z; z.frozen_live = true; z.setup = true; z.prof.step[jgh::kDef] = 2; Model mz(&z); mz.open();
+        const Model::Bars bz = mz.bars(); bool moved = false; for (int i = 0; i < bz.n; i++) moved |= std::fabs(bz.edited[i] - bz.plain[i]) > 0.005;
+        CHECK(bz.ok && moved);                                                             // another ghost read live: the showcase answers instead
+        HouseFake e(false); e.setup = true; Model me(&e); me.open();
+        CHECK(me.showcase().empty() && !me.bars().ok);                                    // no tables: "No preview yet" is the truth
     }
     std::printf("ghost_ui_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
