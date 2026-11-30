@@ -1422,11 +1422,13 @@ inline Pic ws_scale(const Pic& p, float kx, float ky)
 inline Pic scale_pic(const Pic& p, float k) { return ws_scale(p, k, k); }      // a copy scaled by k about its centre (the dialog's scale-in)
 inline Pic scale_pic_x(const Pic& p, float k) { return ws_scale(p, k, 1.0f); } // scaled in X only about its centre (the card flip)
 // ---- lane 5c: the dialog (Why? card, "Coming next", the 4-step guided setup), the help bar, the guide strip and the toast -------------
-// Design 10 / 10A.2 / 10A.3 / 7.6-7.9. Every picture is the game's own (the general dialog hanyou_window with its halftone ef_000 and swirl
-// fire_000, the yellow button glow carsol_000, the Options chevrons level_001..004, the Main Menu's gold sweep and flame, the help bar
-// main_pl_000 between gold lines, the guide strip main_guide_000..002, the notice window save_load_pl_* with load_icon_000, the pad
-// glyphs) and every word SpFt. Motion is the caller's (scale-in, slide) except what paint_ws_dialog's `count` drives: the big numbers
-// count up and the bars fill (Why? card), the current step's chevron lights and the gold sweep grows (setup). Same count = same picture.
+// Design 10 / 10A.2 / 10A.3 / 7.6-7.9. Every picture is the game's own: the general dialog hanyou_window with its halftone ef_000 and swirl
+// fire_000, the Main Menu's title slab main_title_bar_000 under each heading (words in the game's gold title face), pause-panel sub-frames,
+// the Options gauge grade_ar_000 / 001 seated in the pause row band, Options' value arrow and chevrons level_001..008, the guide-strip
+// plates main_guide_000..002 as the action buttons (glyph + dark words, as the game's own legends), the help bar main_pl_000 between gold
+// lines, the notice window save_load_pl_*, the pad glyphs. Words are SpFt lettered like the game's titles (two-tone fill, dark rim, drop;
+// owner 2026-11-30: no yellow highlight behind words, no basic text). Motion is the caller's (scale-in, slide) except what `count` drives:
+// the big numbers count up and the gauges fill (Why? card), the step chevron lights and the title slab slides in (setup). Same count = same picture.
 // The owner 2026-11-30 "i dont want the win vs loss data on the ghost showing": every word these painters draw passes ws5c_no_record
 // (a count of wins / losses or a W-L record becomes "the matches you won / lost"), on top of jgt::no_record in the model.
 // Test hook: words drawn (a host test sets this to collect every string the four painters put on screen; nullptr in the game)
@@ -1502,6 +1504,82 @@ inline void ws5c_face(Canvas& c, const Set& S, const jlface::Face* f, float x, f
     if (ws5c_sink()) ws5c_sink()->push_back(w);
     face_say(c, S, f, x, base, w, cap, maxw, al, dark);
 }
+// The game's menu lettering on SpFt (owner 2026-11-30: "the text looking so basic"): a two-tone fill (light at the cap line, deeper at the
+// base line), a dark rim and a soft drop, as the game's own title plates and gauge numbers are set. Each set line is kept (a count-up
+// frame re-sets only the number that moved); the layer is premultiplied and blitted with its pad so the rim and drop are never cut.
+struct Ws5cInk { WsTone top, bot, rim; float rim_px, drop; };
+constexpr Ws5cInk kWs5cWhite{ { 255, 255, 255 }, { 208, 212, 222 }, { 10, 10, 14 }, 2.0f, 3.0f };
+constexpr Ws5cInk kWs5cGold{ { 255, 240, 150 }, { 238, 150, 22 }, { 56, 22, 0 }, 2.5f, 3.0f };
+constexpr Ws5cInk kWs5cGrey{ { 222, 222, 228 }, { 168, 170, 180 }, { 10, 10, 14 }, 1.5f, 2.0f };
+constexpr Ws5cInk kWs5cAmber{ { 255, 226, 110 }, { 255, 170, 20 }, { 40, 16, 0 }, 2.0f, 3.0f };
+struct Ws5cLayer { int w = 0, h = 0, pad = 0; float lb = 0, tw = 0; std::vector<float> px; };   // premultiplied RGBA; lb = base line in the layer
+inline const Ws5cLayer& ws5c_layer(const Set& S, const std::string& s, float sc, const Ws5cInk& k)
+{
+    static thread_local std::map<std::string, Ws5cLayer> memo;
+    const jpart::Font& F = S.art->font;
+    std::string key = ws5c_fp(F.atlas) + "|" + std::to_string(int(sc * 1000)) + "|" + std::to_string(k.top.r) + std::to_string(k.top.g) + std::to_string(k.bot.g) +
+                      std::to_string(k.rim.r) + std::to_string(int(k.rim_px * 10)) + "|" + s;
+    const auto it = memo.find(key);
+    if (it != memo.end()) return it->second;
+    if (memo.size() > 160) memo.clear();
+    Ws5cLayer L;
+    L.tw = F.width(s, sc);
+    L.pad = int(std::ceil(k.rim_px + k.drop)) + 2;
+    L.w = int(std::ceil(L.tw)) + 2 * L.pad; L.h = int(std::ceil(F.line * sc)) + 2 * L.pad;
+    L.lb = L.pad + F.base * sc;
+    Canvas t; t.make(L.w, L.h);
+    t.text(F, float(L.pad), L.lb, s, sc, 255, 255, 255, 1.0f);
+    const int W = t.w, H = t.h;
+    std::vector<float> cov(size_t(W) * H), rim(size_t(W) * H, 0.0f);
+    for (size_t i = 0; i < cov.size(); i++) cov[i] = std::min(1.0f, t.c[i * 4 + 3]);
+    const int R = int(std::ceil(k.rim_px));
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        float best = 0;
+        for (int dy = -R; dy <= R && best < 1.0f; dy++) for (int dx = -R; dx <= R; dx++) {
+            const int xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+            const float v = cov[size_t(yy) * W + xx]; if (v <= best) continue;
+            best = std::max(best, v * std::clamp(k.rim_px + 0.5f - std::sqrt(float(dx * dx + dy * dy)), 0.0f, 1.0f));
+        }
+        rim[size_t(y) * W + x] = best;
+    }
+    L.px.assign(size_t(W) * H * 4, 0.0f);
+    auto over = [&](int x, int y, float r, float g, float b, float a) {
+        float* d = &L.px[(size_t(y) * W + x) * 4]; const float q = 1 - std::min(a, 1.0f);
+        d[0] = r + d[0] * q; d[1] = g + d[1] * q; d[2] = b + d[2] * q; d[3] = std::min(a, 1.0f) + d[3] * q;
+    };
+    const float cap_top = L.lb - F.cap * sc, cap_h = std::max(1.0f, F.cap * sc);
+    const int dd = int(std::lround(k.drop));
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        const int sx = x - 1, sy = y - dd;
+        const float sh = (sx >= 0 && sy >= 0) ? rim[size_t(sy) * W + sx] * 0.45f : 0.0f;   // the soft drop
+        if (sh > 0) over(x, y, 0, 0, 0, sh);
+        const float r = rim[size_t(y) * W + x];
+        if (r > 0) over(x, y, k.rim.r / 255.0f * r, k.rim.g / 255.0f * r, k.rim.b / 255.0f * r, r);
+        const float b = cov[size_t(y) * W + x];
+        if (b > 0) {
+            const float g = std::clamp((y + 0.5f - cap_top) / cap_h, 0.0f, 1.0f);
+            const float cr = ws_lerp(k.top.r, k.bot.r, g) / 255.0f, cg = ws_lerp(k.top.g, k.bot.g, g) / 255.0f, cb = ws_lerp(k.top.b, k.bot.b, g) / 255.0f;
+            over(x, y, cr * b, cg * b, cb * b, b);
+        }
+    }
+    return memo[key] = std::move(L);
+}
+// draws `s` lettered at (x, base line); returns its advance
+inline float ws5c_ink(Canvas& c, const Set& S, float x, float base, const std::string& s_in, float sc, const Ws5cInk& k, float al = 1.0f)
+{
+    const std::string s = ws5c_no_record(s_in);
+    if (ws5c_sink()) ws5c_sink()->push_back(s);
+    if (s.empty() || !S.art || !S.art->font.ok()) return 0;
+    const Ws5cLayer& L = ws5c_layer(S, s, sc, k);
+    const int ox = int(std::lround(x)) - L.pad, oy = int(std::lround(base - L.lb));
+    for (int y = 0; y < L.h; y++) for (int xx = 0; xx < L.w; xx++) {
+        const float* p = &L.px[(size_t(y) * L.w + xx) * 4];
+        if (p[3] > 0) c.over(ox + xx, oy + y, p[0] * al, p[1] * al, p[2] * al, p[3] * al);
+    }
+    return L.tw;
+}
+inline float ws5c_ink_r(Canvas& c, const Set& S, float rx, float base, const std::string& s, float sc, const Ws5cInk& k, float al = 1.0f)
+{ return ws5c_ink(c, S, rx - ws_tw(S, ws5c_no_record(s), sc), base, s, sc, k, al); }
 // ---- glyphs: WsKey.glyph 0 Cross, 1 Circle, 2 Up / Down, 3 Left / Right, 4 Square, 5 Triangle, 6 Select, 7 L1 / R1, 8 Start
 struct Ws5cGlyph { const Image* a = nullptr; const Image* b = nullptr; bool overlay = false; std::string pre; };   // pre: words before (L1 missing)
 inline Ws5cGlyph ws5c_glyph(const Set& S, int g)
@@ -1633,7 +1711,7 @@ inline Pic paint_ws_help(const Set& S, const std::string& help)
         float x = kWs5cHelpX; const float b = base0 + k * pitch;
         for (const Ws5cUnit& u : h.lines[size_t(k)]) {
             if (u.glyph >= 0) x = ws5c_glyph_draw(c, S, ws5c_glyph(S, u.glyph), x, b - gh * 0.8f, gh, sc, kWsWhite, 1.0f) + sp;
-            else { ws5c_say(c, S, x, b, u.s, sc, h.warn ? kWsAmber : kWsWhite, 1.0f, true); x += ws_tw(S, u.s, sc) + sp; }
+            else { ws5c_ink(c, S, x, b, u.s, sc, h.warn ? kWs5cAmber : kWs5cWhite); x += ws_tw(S, u.s, sc) + sp; }
         }
     }
     return finish(c, 0, kAHelpY - 8);
@@ -1695,9 +1773,9 @@ inline Pic paint_ws_toast(const Set& S, const std::string& text_in)
     if (colon != std::string::npos && colon < 32) { head = text.substr(0, colon + 1); rest = text.substr(colon + 1); }
     const size_t sy = rest.rfind("Still you");
     if (sy != std::string::npos) { still = rest.substr(sy); rest = rest.substr(0, sy); }
-    if (!head.empty()) { ws5c_say(c, S, x, b, head, sc, kWsAmber, 1.0f, true); x += ws_tw(S, head, sc); }
-    if (!rest.empty()) { ws5c_say(c, S, x, b, rest, sc, kWsWhite, 1.0f, true); x += ws_tw(S, rest, sc); }
-    if (!still.empty()) ws5c_say(c, S, x, b, still, sc, kWsGold, 1.0f, true);
+    if (!head.empty()) { ws5c_ink(c, S, x, b, head, sc, kWs5cAmber); x += ws_tw(S, head, sc); }
+    if (!rest.empty()) { ws5c_ink(c, S, x, b, rest, sc, kWs5cWhite); x += ws_tw(S, rest, sc); }
+    if (!still.empty()) ws5c_ink(c, S, x, b, still, sc, kWs5cGold);
     return finish(c, r.x, r.y);
 }
 // ---- the dialog ---------------------------------------------------------------------------------------------------------------------------
@@ -1720,27 +1798,26 @@ inline const Canvas& ws5c_window(const Set& S, int W, int H)
     bkey = key;
     return base;
 }
-// an action capsule: its glyph and words; primary = the yellow button glow (carsol_000), else the same glow faint,
-// plain = no glow (Circle: back). Returns its width (measure only when c is null).
-inline float ws5c_capsule(Canvas* c, const Set& S, float x, float y, int glyph, const std::string& word, int kind, float sc = 0.78f)
+// An action button: the game's own button legend plate (the guide strip main_guide_000..002, light, with its glyph and dark words, as the
+// game's menus show "Cross Confirm"). primary = full plate with the pause cursor line under it; else the plate a little darker (the game's
+// way to show the window not in use). Returns its width (measure only when c is null).
+inline float ws5c_capsule(Canvas* c, const Set& S, float x, float y, int glyph, const std::string& word, int kind, float sc = 0.74f)
 {
-    const float gh = 28 * sc / 0.78f, h = 42;
+    const float H = 39, gh = 26;
     const Ws5cGlyph g = ws5c_glyph(S, glyph);
     const std::string w = ws_fit(S, word, 300, sc);
-    const float bw = 24 + ws5c_glyph_w(S, g, gh, sc) + 8 + ws_tw(S, w, sc) + 24;
+    const float bw = 30 + ws5c_glyph_w(S, g, gh, sc) + 7 + ws_tw(S, w, sc) + 30;
     if (!c) return bw;
     const jpart::Art& a = *S.art;
-    if (kind < 2 && a.carsol.ok()) {   // the glow and its mirror: bright across the whole capsule, soft at both ends
-        static thread_local std::string mk; static thread_local Image mir;
-        const std::string k = ws5c_fp(a.carsol); if (k != mk) { mir = mirror_x(a.carsol); mk = k; }
-        const float al = kind == 0 ? 1.0f : 0.45f;
-        c->image(a.carsol, 0, 0, float(a.carsol.w), float(a.carsol.h), x, y, bw * 0.5f, h, al, jpskin::GLOW);
-        c->image(mir, 0, 0, float(mir.w), float(mir.h), x + bw * 0.5f, y, bw * 0.5f, h, al, jpskin::GLOW);
-    }
-    else if (kind < 2) band(*c, a, x, y, bw, h, 1.0f);
-    // white words with the soft drop on every capsule: carsol_000 is brightest at its ends, so ink words would sink into its dark middle
-    const float gx = ws5c_glyph_draw(*c, S, g, x + 24, y + (h - gh) / 2, gh, sc, kWsWhite, 1.0f);
-    ws5c_say(*c, S, gx + 8, y + h / 2 + 9, w, sc, kind < 2 ? kWsWhite : kWsGrey, 1.0f, true);
+    const float tint = kind == 0 ? 1.0f : 0.8f;
+    if (a.guide_ok()) {
+        c->image(a.guide[0], 0, 0, float(a.guide[0].w), float(a.guide[0].h), x, y, 32, H, 1.0f, jpskin::OVER, tint, tint, tint);
+        c->image(a.guide[1], 0, 0, float(a.guide[1].w), float(a.guide[1].h), x + 32, y, bw - 64, H, 1.0f, jpskin::OVER, tint, tint, tint);
+        c->image(a.guide[2], 0, 0, float(a.guide[2].w), float(a.guide[2].h), x + bw - 32, y, 32, H, 1.0f, jpskin::OVER, tint, tint, tint);
+    } else panel(*c, a, x, y, bw, H, 16, tint);
+    if (kind == 0 && a.cursorline.ok()) c->image(a.cursorline, 0, 0, float(a.cursorline.w), 26, x + 14, y + H - 10, bw - 28, 20, 0.9f, jpskin::GLOW);
+    const float gx = ws5c_glyph_draw(*c, S, g, x + 30, y + (H - gh) / 2, gh, sc, kWsInk, 1.0f);
+    ws5c_say(*c, S, gx + 7, y + 28, w, sc, kWsInk, 1.0f, false);
     return bw;
 }
 struct Ws5cCap { int glyph; std::string word; int kind; };
@@ -1748,70 +1825,87 @@ inline void ws5c_capsules(Canvas& c, const Set& S, float W, float y, const std::
 {
     std::vector<Ws5cCap> v; for (const Ws5cCap& k : caps) if (!k.word.empty()) v.push_back(k);
     // the largest size at which the row fits inside the window's frame (never past its edges)
-    float sc = 0.78f, tot = 0;
-    for (;; sc -= 0.04f) { tot = 0; for (const Ws5cCap& k : v) tot += ws5c_capsule(nullptr, S, 0, 0, k.glyph, k.word, k.kind, sc) + 18; if (tot - 18 <= W - 90 || sc < 0.5f) break; }
-    float x = (W - (tot - 18)) / 2;
-    for (const Ws5cCap& k : v) x += ws5c_capsule(&c, S, x, y, k.glyph, k.word, k.kind, sc) + 18;
+    float sc = 0.74f, tot = 0;
+    for (;; sc -= 0.04f) { tot = 0; for (const Ws5cCap& k : v) tot += ws5c_capsule(nullptr, S, 0, 0, k.glyph, k.word, k.kind, sc) + 16; if (tot - 16 <= W - 90 || sc < 0.5f) break; }
+    float x = (W - (tot - 16)) / 2;
+    for (const Ws5cCap& k : v) x += ws5c_capsule(&c, S, x, y, k.glyph, k.word, k.kind, sc) + 16;
 }
-// the share's fill on the game's volume bar (grade_ar_000 track, grade_ar_001 fill cut to the share)
+// a share on the game's gauge: the volume bar of Options (grade_ar_000 track, grade_ar_001 fill cut to the share) seated in the pause
+// panel's row band, with the panel's header rule as its top edge
 inline void ws5c_bar(Canvas& c, const Set& S, float x, float y, float w, float h, double p)
 {
-    const jpart::MenuA* m = S.menu;
+    const jpart::MenuA* m = S.menu; const jpart::Art& a = *S.art;
     if (!m || !m->grade0.ok() || !m->grade1.ok()) return;
+    if (a.band.ok()) c.image(a.band, 0, 0, float(a.band.w), 50, x - 6, y - 5, w + 12, h + 10, 0.9f);
     c.image(m->grade0, x, y, w, h, 1.0f);
     const float f = std::clamp(float(p), 0.0f, 1.0f);
     if (f > 0) c.image(m->grade1, 0, 0, m->grade1.w * f, float(m->grade1.h), x, y, w * f, h, 1.0f);
 }
-// the title in the chrome face (SpFt when the face is missing), left; returns nothing
-inline void ws5c_title(Canvas& c, const Set& S, const std::string& s, float x, float base, float cap, float maxw, bool gold)
+// The heading: the Main Menu's title slab (main_title_bar_000, the dark diagonal plate) with the words in the game's gold title face
+// (lettered SpFt when the face is missing); `slide` 0..1 brings the slab in from the left (setup cards)
+inline void ws5c_heading(Canvas& c, const Set& S, const std::string& s, float maxw, float slide)
 {
-    const jlface::Face* f = S.faces ? (gold ? &S.faces->gold : &S.faces->off) : nullptr;
-    if (f) { ws5c_face(c, S, f, x, base, s, cap, maxw, 1.0f, false); return; }
-    float sc = 1.0f; while (ws_tw(S, s, sc) > maxw && sc > 0.5f) sc -= 0.04f;
-    ws5c_say(c, S, x, base, ws_fit(S, s, maxw, sc), sc, gold ? kWsGold : kWsWhite, 1.0f, true);
+    const jpart::MenuA* m = S.menu;
+    const float dx = -80.0f * (1.0f - ws_ease_out(slide));
+    if (m && m->title_bar.ok()) c.image(m->title_bar, 22 + dx, 20, 600, 74, ws_lerp(0.4f, 1.0f, ws_ease_out(slide)));
+    const jlface::Face* f = S.faces ? &S.faces->gold : nullptr;
+    // the face has only the letters of the game's own titles: a heading it cannot set whole is lettered in SpFt gold instead (never a plain
+    // white fallback next to gold headings)
+    if (f) {
+        static thread_local std::map<std::string, bool> can;
+        const std::string k = std::to_string(reinterpret_cast<uintptr_t>(f)) + "|" + std::to_string(int(maxw)) + "|" + s;
+        auto it = can.find(k);
+        if (it == can.end()) { if (can.size() > 64) can.clear(); it = can.emplace(k, jlface::render_fit(*f, ws5c_no_record(s), 31, maxw).ok()).first; }
+        if (it->second) { ws5c_face(c, S, f, 52 + dx, 74, s, 31, maxw, 1.0f, false); return; }
+    }
+    float sc = 1.05f; while (ws_tw(S, s, sc) > maxw && sc > 0.5f) sc -= 0.04f;
+    ws5c_ink(c, S, 52 + dx, 72, ws_fit(S, s, maxw, sc), sc, kWs5cGold);
 }
+// a framed block: the pause panel 9-slice, small corners, as the game's sub-windows
+inline void ws5c_frame(Canvas& c, const Set& S, float x, float y, float w, float h) { panel(c, *S.art, x, y, w, h, 22, 0.92f); }
 inline void ws5c_paint_card(Canvas& c, const Set& S, const WsCard& k, float count)
 {
     const jpart::Art& a = *S.art; const jpart::MenuA* m = S.menu;
     const float W = float(c.w), L = 56, R = W - 56;
     const float e = ws_ease_out(count);
-    const float fw = k.from.empty() ? 0.0f : std::min(300.0f, ws_tw(S, k.from, 0.6f));
-    ws5c_title(c, S, k.title, L, 70, 28, R - L - (fw > 0 ? fw + 24 : 0), false);
-    if (fw > 0) ws5c_say(c, S, R - fw, 66, ws_fit(S, k.from, 300, 0.6f), 0.6f, kWsGrey);
-    c.image(a.rule, 40, 84, W - 80, 8, 1.0f);
+    const float fw = k.from.empty() ? 0.0f : std::min(260.0f, ws_tw(S, k.from, 0.58f));
+    ws5c_heading(c, S, k.title, std::min(540.0f, R - L - (fw > 0 ? fw + 30 : 0)), 1.0f);
+    if (fw > 0) ws5c_ink_r(c, S, R, 66, ws_fit(S, k.from, 260, 0.58f), 0.58f, kWs5cGrey);
+    c.image(a.rule, 34, 100, W - 68, 8, 1.0f);
     if (k.kind == 0 && k.bars) {
-        // two columns: the recent number (white) and the comparison (gold), counting up; their labels, bars and sample sizes
-        const float cw = (R - L - 48) / 2, xa = L, xb = L + cw + 48;
+        // two framed columns: recent (white) and the comparison (gold), numbers counting up, gauges filling, labels and sample sizes
+        const float cw = (R - L - 64) / 2, xa = L, xb = L + cw + 64;
         const std::string big[2] = { ws_count_word(k.big_a, count), ws_count_word(k.big_b, count) };
         const std::string lab[2] = { k.label_a, k.label_b }, sz[2] = { k.size_a, k.size_b };
         const double p[2] = { k.pa * e, k.pb * e };
         for (int i = 0; i < 2; i++) {
             const float x = i ? xb : xa;
-            ws5c_say(c, S, x, 156, big[i], 1.4f, i ? kWsGold : kWsWhite, 1.0f, true);
-            ws5c_say(c, S, x, 186, ws_fit(S, lab[i], cw, 0.64f), 0.64f, kWsGrey);
-            ws5c_bar(c, S, x, 198, cw, 14, p[i]);
-            ws5c_say(c, S, x, 236, ws_fit(S, sz[i], cw, 0.6f), 0.6f, kWsGrey);
+            ws5c_frame(c, S, x - 16, 116, cw + 32, 140);
+            ws5c_ink(c, S, x, 170, big[i], 1.5f, i ? kWs5cGold : kWs5cWhite);
+            ws5c_ink_r(c, S, x + cw, 166, ws_fit(S, sz[i], cw * 0.45f, 0.56f), 0.56f, kWs5cGrey);
+            ws5c_bar(c, S, x, 190, cw, 16, p[i]);
+            ws5c_ink(c, S, x, 238, ws_fit(S, lab[i], cw, 0.62f), 0.62f, kWs5cGrey);
         }
-        if (m && m->level[1].ok()) {   // a chevron between the columns: "then compare with"
-            const float s = 30; c.image(m->level[1], (xa + cw + xb) / 2 - s / 2, 132, s, s, 0.85f);
+        if (m && m->yaz.ok()) {   // Options' value arrow between them: "compared with"
+            const float ah = 34, aw = m->yaz.w * (ah / m->yaz.h);
+            c.image(m->yaz, (xa + cw + xb) / 2 - aw / 2, 170, aw, ah, 1.0f);
         }
-        const float y = 278;
         int n = 0;
         for (const std::string& l : k.lines)
-            for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.7f, 3)) if (n < 3) { ws5c_say(c, S, L, y + 28.0f * n++, w, 0.7f, kWsWhite, 1.0f, true); }
+            for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.66f, 2)) if (n < 2) ws5c_ink(c, S, L, 292 + 28.0f * n++, w, 0.66f, kWs5cWhite);
     } else if (k.kind == 1) {
-        // "Coming next": one line per item, each led by the Options chevron
+        // "Coming next": each item led by the Options chevrons, yellow to red down the list
         int n = 0;
         for (const std::string& l : k.lines) {
             if (n >= 7) break;
-            const float b = 126 + 31.0f * n++;
-            if (m && m->level[1].ok()) c.image(m->level[std::min(n, 8)], L, b - 20, 22, 22, 1.0f);
-            ws5c_say(c, S, L + 34, b, ws_fit(S, l, R - L - 34, 0.7f), 0.7f, kWsWhite, 1.0f, true);
+            const float b = 140 + 29.0f * n++;
+            if (m && m->level[std::min(n, 8)].ok()) c.image(m->level[std::min(n, 8)], L, b - 19, 22, 20, 1.0f);
+            ws5c_ink(c, S, L + 34, b, ws_fit(S, l, R - L - 34, 0.66f), 0.66f, kWs5cWhite);
         }
     } else {
         int n = 0;
         for (const std::string& l : k.lines)
-            for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.76f, 3)) if (n < 6) ws5c_say(c, S, L, 140 + 34.0f * n++, w, 0.76f, kWsWhite, 1.0f, true);
+            for (const std::string& w : ws_wrap(S, ws5c_no_record(l), R - L, 0.74f, 3)) if (n < 6) ws5c_ink(c, S, L, 150 + 33.0f * n++, w, 0.74f, kWs5cWhite);
     }
     if (k.kind == 1) ws5c_capsules(c, S, W, 352, { { 0, k.act1.empty() ? std::string("OK") : k.act1, 0 } });
     else ws5c_capsules(c, S, W, 352, { { 0, k.act1, 0 }, { 4, k.act2, 1 }, { 1, "Close", 2 } });
@@ -1823,13 +1917,13 @@ inline void ws5c_paint_setup(Canvas& c, const Set& S, const WsSetup& s, float co
     std::string head = s.title, step;
     const size_t colon = s.title.find(": ");
     if (colon != std::string::npos) { step = s.title.substr(0, colon); head = s.title.substr(colon + 2); }
-    // the step chevrons (level_001..004, yellow to red): done = lit, this one lights up with the count (a cursor-line flash), next = grey
+    // the step chevrons (level_001..004, yellow to red): done = lit, this one lights with the count (a cursor-line flash), next = grey
     const int steps = std::clamp(s.steps, 1, 8), at = std::clamp(s.step, 1, steps);
     const float cs = 30, cp = 36, cx0 = R - steps * cp + (cp - cs);
     for (int i = 0; i < steps; i++) {
         const Image* im = m ? &m->level[std::min(i + 1, 9)] : nullptr;
         if (!im || !im->ok()) continue;
-        const float x = cx0 + i * cp, y = 40;
+        const float x = cx0 + i * cp, y = 36;
         if (i + 1 < at) c.image(*im, x, y, cs, cs, 1.0f);
         else if (i + 1 == at) {
             c.image(*im, 0, 0, float(im->w), float(im->h), x, y, cs, cs, 1.0f, jpskin::OVER, 0.35f, 0.35f, 0.35f);
@@ -1837,19 +1931,14 @@ inline void ws5c_paint_setup(Canvas& c, const Set& S, const WsSetup& s, float co
             if (a.cursorline.ok()) c.image(a.cursorline, 0, 0, float(a.cursorline.w), 26, x - 10, y + cs - 13, cs + 20, 26, 1.0f - 0.7f * e, jpskin::GLOW);
         } else c.image(*im, 0, 0, float(im->w), float(im->h), x, y, cs, cs, 0.8f, jpskin::OVER, 0.35f, 0.35f, 0.35f);
     }
-    if (!step.empty()) ws5c_say(c, S, R - ws_tw(S, step, 0.56f), 92, step, 0.56f, kWsGrey);
-    // the heading on the Main Menu's gold sweep, which grows with the count; the flame at its head
-    const float sw = 260 + 300 * e;
-    if (m && m->sweep.ok()) c.image(m->sweep, L - 40, 40, sw, 44, 1.0f);
-    if (m && m->fire.ok()) c.image(m->fire, L - 48, 28, 104, 64, 0.6f + 0.4f * e, jpskin::GLOW);
-    const jlface::Face* on = S.faces ? &S.faces->on : nullptr;
-    if (on) ws5c_face(c, S, on, L + 40, 74, head, 27, cx0 - L - 70, 1.0f, true);
-    else ws5c_say(c, S, L + 40, 72, ws_fit(S, head, cx0 - L - 70, 0.9f), 0.9f, kWsInk);
-    c.image(a.rule, 40, 100, W - 80, 8, 1.0f);
-    float y = 152;
-    for (const std::string& l : ws_wrap(S, ws5c_no_record(s.body), R - L, 0.8f, 3)) { ws5c_say(c, S, L, y, l, 0.8f, kWsWhite, 1.0f, true); y += 33; }
-    y += 10;
-    for (const std::string& l : ws_wrap(S, ws5c_no_record(s.body2), R - L, 0.66f, 2)) { ws5c_say(c, S, L, y, l, 0.66f, kWsGrey, 1.0f, true); y += 28; }
+    if (!step.empty()) ws5c_ink_r(c, S, R, 88, step, 0.56f, kWs5cGrey);
+    ws5c_heading(c, S, head, cx0 - 52 - 30, count);
+    c.image(a.rule, 34, 104, W - 68, 8, 1.0f);
+    ws5c_frame(c, S, L - 18, 120, R - L + 36, 196);
+    float y = 166;
+    for (const std::string& l : ws_wrap(S, ws5c_no_record(s.body), R - L - 16, 0.8f, 3)) { ws5c_ink(c, S, L + 4, y, l, 0.8f, kWs5cWhite); y += 34; }
+    y += 8;
+    for (const std::string& l : ws_wrap(S, ws5c_no_record(s.body2), R - L - 16, 0.64f, 2)) { ws5c_ink(c, S, L + 4, y, l, 0.64f, kWs5cGrey); y += 28; }
     ws5c_capsules(c, S, W, 352, { { 0, s.take, 0 }, { 4, s.change, 1 }, { 1, s.back, 2 } });
 }
 // The Why? card (screen 4) or a setup step (screen 5) at WsGeom.dialog; count 0..1: the numbers count up, the step lights (deterministic)
