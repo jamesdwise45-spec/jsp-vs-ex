@@ -1,9 +1,0 @@
-// TEST-ONLY STUB of lane 3's jsp_ghost_reclist.h (L.2 signatures).
-#pragma once
-#include <cstdint>
-#include <string>
-#include <vector>
-namespace jgp {
-struct RecInfo { std::string file; uint32_t day = 0; int chars[4] = { -1, -1, -1, -1 }, local = 0, stage = 0, secs = 0; bool online = false, opp_side = false, vs_human = false; std::string tag; };
-inline std::vector<RecInfo> scan_headers(const std::vector<std::string>&) { return {}; }
-}  // namespace jgp

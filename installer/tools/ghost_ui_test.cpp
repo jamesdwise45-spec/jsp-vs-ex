@@ -9,7 +9,7 @@
 #include <set>
 #include <string>
 #include <vector>
-#include "jsp_ghost_ui.h"   // from the -I tree of ghost_ui_test.sh (installer/port/jsp + the lane headers)
+#include "../port/jsp/jsp_ghost_ui.h"
 
 static int checks = 0, fails = 0;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
