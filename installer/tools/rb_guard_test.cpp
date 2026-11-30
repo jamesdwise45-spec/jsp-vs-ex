@@ -102,6 +102,10 @@ static void test_loader_gate()
 {
     using namespace jrg;
     CHECK(loader_idle(true, 2, kLoaderIdleLr) && !loader_idle(true, 0, kLoaderIdleLr) && !loader_idle(true, 2, 0x00538404u) && loader_idle(false, 0, 0));
+    // FIX (test16): the exact test: in its wait with a job posted is busy; an unreadable job word falls back to the old test; the bound is now 2 s
+    CHECK(loader_idle_exact(true, 1, kLoaderIdleLr, true, 0) && !loader_idle_exact(true, 1, kLoaderIdleLr, true, 1) && loader_idle_exact(true, 1, kLoaderIdleLr, false, 7));
+    CHECK(!loader_idle_exact(true, 1, 0x00538404u, true, 0) && !loader_idle_exact(true, 0, kLoaderIdleLr, true, 0) && loader_idle_exact(false, 0, 0, true, 5));
+    CHECK(kLoaderWaitMs >= 2000.0);
     LoaderGate g;
     CHECK(!g.result(false) && !g.result(false) && !g.off);
     CHECK(!g.result(true) && g.misses == 0);                   // an idle boundary resets the run of timeouts

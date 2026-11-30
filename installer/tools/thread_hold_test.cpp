@@ -15,7 +15,7 @@ static int fails = 0;
 struct FakeCtx { volatile uint64_t sp, r31; };
 static FakeCtx g_ctx;
 static std::atomic<int> g_parked{0}, g_stop{0};
-static std::atomic<uint32_t> g_seen_torn{0};
+static std::atomic<uint32_t> g_seen_torn{0}, g_cycles{0};   // g_cycles: the worker's finished loop passes (each ends with its tear check)
 constexpr uint64_t kWaitSp = 0xD00F1EE0, kWaitR31 = 0x009683E0, kLoopSp = 0xD00F1FD0, kLoopR31 = 0x00968358;   // the two frames of the t15-e crash
 
 static void spin_us(int us) { LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a); do { QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart < us); }
@@ -32,10 +32,14 @@ static DWORD WINAPI worker(void*)
         spin_us(1000);                               // the loop's work (a request), about as long as the wait
         if (g_ctx.sp != kLoopSp || g_ctx.r31 != kLoopR31) g_seen_torn++;   // a write-back of the wait frame landed in the loop (the t15-e crash)
         g_ctx.sp = kLoopSp; g_ctx.r31 = kLoopR31;
+        g_cycles++;
     }
     return 0;
 }
 static void gap(int us) { spin_us(us); }
+// FIX (int16 flake under load: 1 tear counted WITH the hold): a write-back of the unheld phase lands in the loop and is only checked at the loop's end, up to a
+// cycle later, so it could be counted in the held phase. A phase ends only after the worker finished 2 more full passes (every earlier write is checked by then).
+static bool settle() { const uint32_t c = g_cycles.load(); for (int i = 0; i < 5000; i++) { if (g_cycles.load() >= c + 2) return true; Sleep(1); } return false; }
 static uint32_t g_lcg = 12345;
 static void jitter() { g_lcg = g_lcg * 1103515245u + 12345u; spin_us((int)((g_lcg >> 8) % 3000u)); }   // a random phase against the worker's ~3 ms cycle (no lock-step)
 static bool consistent(uint64_t sp, uint64_t r31) { return (sp == kWaitSp && r31 == kWaitR31) || (sp == kLoopSp && r31 == kLoopR31); }
@@ -85,9 +89,10 @@ int main()
 
     g_seen_torn.store(0);
     for (int i = 0; i < kRuns; i++) restore_once(tid, false, 1500);
+    CHECK(settle());
     const uint32_t wb_old = g_seen_torn.exchange(0);
     for (int i = 0; i < kRuns; i++) restore_once(tid, true, 1500);
-    Sleep(5);
+    CHECK(settle());
     const uint32_t wb_held = g_seen_torn.load();
     std::printf("write-back: the thread ran with a half-written frame %u times without the hold, %u with it\n", wb_old, wb_held);
     CHECK(wb_old > 0);
